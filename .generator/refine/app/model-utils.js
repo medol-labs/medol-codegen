@@ -53,9 +53,24 @@ function uniqueChapters(chapters) {
     return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function buildI18nModel(source, chapters, resources) {
+function buildI18nModel(source, chapters, resources, projectTitle, backendModules = []) {
     const entries = [
         ['resources.dashboard.label', 'Dashboard'],
+        ['header.switchModule', 'Switch backend module'],
+        ['header.changeLanguage', 'Change language'],
+        ['header.userMenu', 'Account menu'],
+        ['header.logout', 'Sign out'],
+        ['header.loggingOut', 'Signing out…'],
+        ['header.toggleTheme', 'Toggle theme (Light → Dark → System)'],
+        ['dashboard.summary', '{{services}} and {{resources}} available'],
+        ['dashboard.service.one', '{{count}} service'],
+        ['dashboard.service.other', '{{count}} services'],
+        ['dashboard.resource.one', '{{count}} resource'],
+        ['dashboard.resource.other', '{{count}} resources'],
+        ['dashboard.services', 'Services'],
+        ['dashboard.resources', 'Resources'],
+        ['dashboard.open', 'Open'],
+        ['dashboard.empty', 'No navigable resources are available for this service.'],
         ['buttons.submit', 'Submit'],
         ['buttons.submitting', 'Submitting...'],
         ['buttons.cancel', 'Cancel'],
@@ -141,6 +156,12 @@ function buildI18nModel(source, chapters, resources) {
         ['table.pagination.nextPage', 'Go to next page'],
         ['table.pagination.lastPage', 'Go to last page'],
         ['table.empty.noResults', 'No results.'],
+        ['grid.search.placeholder', 'Find in table...'],
+        ['grid.search.previous', 'Previous match'],
+        ['grid.search.next', 'Next match'],
+        ['grid.search.close', 'Close search'],
+        ['grid.search.position', '{{position}} of {{total}}'],
+        ['grid.search.prompt', 'Type to search'],
         ['table.empty.noResultsFound', 'No results found.'],
         ['table.empty.noDataTitle', 'No data to display'],
         ['table.empty.noDataDescription', 'This table is empty for the time being.'],
@@ -269,17 +290,27 @@ function buildI18nModel(source, chapters, resources) {
         });
     });
 
+    if (projectTitle) entries.push(['app.brand.title', projectTitle]);
+    for (const module of backendModules) {
+        entries.push([`backendModules.${module.name}.label`, module.label]);
+    }
+
     addDictionaryI18nEntries(entries, source);
     addGeneratedErrorI18nEntries(entries, source);
 
     const translations = normalizeTranslations(source.translations ?? source.i18n?.translations ?? {});
     addDictionaryTranslations(translations, source);
+    for (const [key, label] of Object.entries(translations.en ?? {})) {
+        if (key.startsWith('extensions.')) entries.push([key, label]);
+    }
     const defaultLocale = source.defaultLocale ?? source.i18n?.defaultLocale ?? 'en';
     const locales = unique(['en', defaultLocale, ...(source.locales ?? source.i18n?.locales ?? []), ...Object.keys(translations)]);
     const messages = Object.fromEntries(locales.map((locale) => [locale, {}]));
 
     entries.forEach(([key, defaultValue]) => {
-        messages.en[key] = defaultValue;
+        messages.en[key] = (key === 'app.brand.title' || key.startsWith('backendModules.'))
+            ? translations.en?.[key] ?? defaultValue
+            : defaultValue;
         locales
             .filter((locale) => locale !== 'en')
             .forEach((locale) => {
@@ -518,6 +549,22 @@ function builtinTranslations(locale) {
         return {};
     }
     return {
+        'header.switchModule': '切换后端服务',
+        'header.changeLanguage': '切换语言',
+        'header.userMenu': '账号菜单',
+        'header.logout': '退出登录',
+        'header.loggingOut': '正在退出登录…',
+        'header.toggleTheme': '切换主题（浅色 → 深色 → 跟随系统）',
+        'dashboard.summary': '共有 {{services}}，{{resources}}可用',
+        'dashboard.service.one': '{{count}} 个服务',
+        'dashboard.service.other': '{{count}} 个服务',
+        'dashboard.resource.one': '{{count}} 个资源',
+        'dashboard.resource.other': '{{count}} 个资源',
+        'dashboard.services': '服务',
+        'dashboard.resources': '资源',
+        'dashboard.open': '打开',
+        'dashboard.empty': '此服务暂无可访问的资源。',
+        'backendModules.default.label': '后端',
         'tenancy.select': '选择租户',
         'errors.commandAssertionFailed': '命令校验未通过。',
         'tenancy.controlPlane': '平台管理',
@@ -552,6 +599,14 @@ function builtinTranslations(locale) {
         'Previous': '上一页',
         'Next': '下一页',
         'More pages': '更多页',
+        'table.empty.noResults': '暂无数据。',
+        'table.empty.noResultsFound': '未找到匹配结果。',
+        'grid.search.placeholder': '在表格中查找…',
+        'grid.search.previous': '上一个匹配项',
+        'grid.search.next': '下一个匹配项',
+        'grid.search.close': '关闭搜索',
+        'grid.search.position': '第 {{position}} 项，共 {{total}} 项',
+        'grid.search.prompt': '输入内容开始搜索',
         'No data to display': '暂无数据',
         'This table is empty for the time being.': '当前表格暂无数据。',
         'buttons.show': '查看明细',

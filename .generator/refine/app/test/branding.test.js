@@ -33,12 +33,20 @@ test('handles legacy models, Unicode names and long initials without a fixed bra
 });
 
 test('renders safe domain-derived branding into HTML, React and the same SVG asset', () => {
-    const brand = domainBranding({domain: 'Orders <script>alert(1)</script> "Support"'});
+    const {buildFrontendModel} = require('../model-builder');
+    const source = {
+        domain: 'Orders',
+        domains: [{name: 'Orders', title: 'Orders & Support'}],
+        defaultLocale: 'zh-CN',
+        translations: {'zh-CN': {'app.brand.title': '订单与支持'}, en: {'app.brand.title': 'Orders & Support'}}
+    };
+    const {brand, i18n} = buildFrontendModel(source);
+    assert.equal(i18n.messages.en['app.brand.title'], 'Orders & Support');
+    assert.equal(i18n.messages['zh-CN']['app.brand.title'], '订单与支持');
     const data = {
-        appTitle: brand.initials,
-        appTitleLiteral: JSON.stringify(brand.initials),
+        appTitle: i18n.messages[i18n.defaultLocale]['app.brand.title'],
+        appTitleLiteral: JSON.stringify(brand.title),
         domainTitle: brand.title,
-        domainTitleLiteral: JSON.stringify(brand.title),
         brandIconSvg: brand.icon,
         backendModules: [], authBackendModule: {name: 'default'}, tenancyEnabled: false
     };
@@ -47,11 +55,14 @@ test('renders safe domain-derived branding into HTML, React and the same SVG ass
     const html = render('index.html');
     const app = render('src/App.tsx');
     const icon = render('public/domain-icon.svg');
-    assert.ok(html.includes(`<title>${brand.initials}</title>`));
+    assert.ok(html.includes("<title>订单与支持</title>"));
+    assert.ok(html.includes("Orders &amp; Support"));
     assert.match(html, /%BASE_URL%domain-icon.svg/);
     assert.doesNotMatch(html, /refine_social|medol-logo|<script>alert/);
     assert.match(app, /BASE_URL}domain-icon.svg/);
-    assert.ok(app.includes(`DocumentTitleHandler handler={() => ${JSON.stringify(brand.initials)}}`));
+    assert.match(app, /i18nProvider\.translate\("app\.brand\.title"/);
+    assert.match(app, /text: projectTitle/);
+    assert.match(app, /DocumentTitleHandler handler=\{\(\) => projectTitle\}/);
     assert.equal(icon.trim(), brand.icon.trim());
     assert.doesNotMatch(icon, /<script|\bonload=/);
 });

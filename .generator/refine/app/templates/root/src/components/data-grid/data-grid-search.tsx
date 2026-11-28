@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslate } from "@refinedev/core";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
@@ -52,6 +53,7 @@ function DataGridSearchImpl({
   onNavigateToNextMatch,
   onNavigateToPrevMatch,
 }: DataGridSearchProps) {
+  const t = useTranslate();
   const propsRef = useAsRef({
     onSearchOpenChange,
     onSearchQueryChange,
@@ -174,7 +176,7 @@ function DataGridSearchImpl({
           autoCorrect="off"
           autoCapitalize="off"
           spellCheck={false}
-          placeholder="Find in table..."
+          placeholder={t("grid.search.placeholder", "Find in table...")}
           className="h-8 w-64"
           ref={inputRef}
           value={searchQuery}
@@ -183,7 +185,7 @@ function DataGridSearchImpl({
         />
         <div className="flex items-center gap-1">
           <Button
-            aria-label="Previous match"
+            aria-label={t("grid.search.previous", "Previous match")}
             variant="ghost"
             size="icon"
             className="size-7"
@@ -194,7 +196,7 @@ function DataGridSearchImpl({
             <ChevronUp />
           </Button>
           <Button
-            aria-label="Next match"
+            aria-label={t("grid.search.next", "Next match")}
             variant="ghost"
             size="icon"
             className="size-7"
@@ -205,7 +207,7 @@ function DataGridSearchImpl({
             <ChevronDown />
           </Button>
           <Button
-            aria-label="Close search"
+            aria-label={t("grid.search.close", "Close search")}
             variant="ghost"
             size="icon"
             className="size-7"
@@ -218,12 +220,12 @@ function DataGridSearchImpl({
       <div className="flex items-center gap-1 whitespace-nowrap text-muted-foreground text-xs">
         {searchMatches.length > 0 ? (
           <span>
-            {matchIndex + 1} of {searchMatches.length}
+            {t("grid.search.position", { position: matchIndex + 1, total: searchMatches.length }, "{{position}} of {{total}}")}
           </span>
         ) : searchQuery ? (
-          <span>No results</span>
+          <span>{t("table.empty.noResultsFound", "No results found.")}</span>
         ) : (
-          <span>Type to search</span>
+          <span>{t("grid.search.prompt", "Type to search")}</span>
         )}
       </div>
     </div>

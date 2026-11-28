@@ -8,7 +8,6 @@ const Generator = YeomanGenerator.default ?? YeomanGenerator;
 var path = require('path');
 const fs = require('fs');
 const {loadGeneratorModel} = require("../../common/core/config-loader");
-const {domainBranding} = require('./branding');
 const {generatorOutputRoot, loadMedolWorkspace} = require("../../common/core/medol-workspace");
 const {
     buildFrontendModel,
@@ -515,15 +514,14 @@ const RefineGenerator = class extends Generator {
     _writeSkeleton(frontendApp) {
         const model = buildFrontendModel(codegenModel, undefined, { frontendApp });
         const appName = model.frontendApplication?.name ?? codegenModel?.domain ?? 'frontend-foundation';
-        const brand = domainBranding(codegenModel, model.frontendApplication);
-        const appTitle = brand.initials;
+        const {brand, i18n} = model;
+        const appTitle = i18n.messages[i18n.defaultLocale]?.['app.brand.title'] ?? brand.title;
         const imageName = toKebab(appName);
         const skeletonModel = {
             appName,
             appTitle,
-            appTitleLiteral: JSON.stringify(appTitle),
+            appTitleLiteral: JSON.stringify(brand.title),
             domainTitle: brand.title,
-            domainTitleLiteral: JSON.stringify(brand.title),
             brandIconSvg: brand.icon,
             imageName,
             imageTarName: `${imageName}-images.tar`,

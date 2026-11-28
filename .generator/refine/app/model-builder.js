@@ -8,6 +8,7 @@ const {buildBackendModules, backendModuleForContext, withModuleResourceRoutes} =
 const {buildDomainModel, withResolvedValueTypes} = require('./domain-model');
 const {buildWorkflowModel} = require('./workflow-model');
 const {toReadModelResource, uniqueResourceNames} = require('./resource-model');
+const {domainBranding} = require('./branding');
 const {withChapterI18n, withResourceI18n} = require('./i18n-model');
 const {buildCommandChoices, normalizeSelectedCommands} = require('./command-selection');
 const {aggregateName} = require('./resource-naming');
@@ -50,13 +51,15 @@ function buildFrontendModel(source, selectedCommandKeys, options = {}) {
     }
     const modules = withModuleResourceRoutes(backendModules, resources);
     const chapters = withChapterI18n(uniqueChapters(resources.map((resource) => resource.chapter).filter(Boolean)));
-    const i18n = buildI18nModel(frontendSource, chapters, resources);
+    const brand = domainBranding(source, frontendApplication);
+    const i18n = buildI18nModel(frontendSource, chapters, resources, brand.title, modules);
     const fileUploadCapability = buildFileUploadCapability(slices, allAggregates, allContexts, backendModules, backendModuleForSlice);
     const authBackendModule = buildAuthBackendModule(modules, frontendApplication);
 
     return {
         appName: frontendApplication?.title ?? source.domain ?? 'Event Sourcing App',
         frontendApplication,
+        brand,
         frontendSource,
         generationWarnings: workflow.warnings,
         backendModules: modules,

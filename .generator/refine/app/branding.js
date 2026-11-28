@@ -10,7 +10,8 @@ function domainBranding(model, frontendApplication) {
         .split(/[^\p{L}\p{N}]+/u)
         .filter(Boolean);
     const initials = words.map((word) => Array.from(word)[0].toUpperCase()).join('') || 'A';
-    const title = words.join(' ') || 'Application';
+    const domain = model.domains?.find((item) => item.name === domainName);
+    const title = domain?.title || words.join(' ') || 'Application';
     const fontSize = Math.min(22, 24 / (Array.from(initials).length * 0.72));
     const escapeXml = (value) => value.replace(/[&<>"']/g, (character) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;'

@@ -3,6 +3,7 @@
 import { useTheme } from "@/components/refine-ui/theme/theme-provider";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useTranslate } from "@refinedev/core";
 import { Monitor, Moon, Sun } from "lucide-react";
 
 type ThemeToggleProps = {
@@ -11,6 +12,7 @@ type ThemeToggleProps = {
 
 export function ThemeToggle({ className }: ThemeToggleProps) {
   const { theme, setTheme } = useTheme();
+  const translate = useTranslate();
 
   const cycleTheme = () => {
     switch (theme) {
@@ -85,7 +87,7 @@ export function ThemeToggle({ className }: ThemeToggleProps) {
           }
         )}
       />
-      <span className="sr-only">Toggle theme (Light → Dark → System)</span>
+      <span className="sr-only">{translate("header.toggleTheme", "Toggle theme (Light → Dark → System)")}</span>
     </Button>
   );
 }

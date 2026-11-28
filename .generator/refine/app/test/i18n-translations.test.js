@@ -178,3 +178,22 @@ test('generates i18n messages for read model enum field options', () => {
     assert.equal(messages['resources.order_catalog.fields.state.options.Active'], '已启用');
     assert.equal(messages['resources.order_catalog.fields.state.options.Draft'], '草稿');
 });
+
+test('localizes shared dashboard and menu copy alongside model deployment and extension labels', () => {
+    const {i18n} = buildFrontendModel({
+        domain: 'Demo',
+        deployments: [{name: 'SampleBackend', title: 'Sample Backend'}],
+        translations: {
+            en: {'extensions.sample.choose': 'Choose'},
+            'zh-CN': {
+                'backendModules.sample-backend.label': '示例后端',
+                'extensions.sample.choose': '选择'
+            }
+        }
+    });
+    assert.equal(i18n.messages.en['backendModules.sample-backend.label'], 'Sample Backend');
+    assert.equal(i18n.messages['zh-CN']['backendModules.sample-backend.label'], '示例后端');
+    assert.equal(i18n.messages['zh-CN']['extensions.sample.choose'], '选择');
+    assert.equal(i18n.messages['zh-CN']['header.logout'], '退出登录');
+    assert.equal(i18n.messages['zh-CN']['dashboard.resource.other'], '{{count}} 个资源');
+});

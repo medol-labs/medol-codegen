@@ -19,6 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
+import { useAdminSetupStatus } from "@/hooks/use-admin-setup-status";
 import { cn } from "@/lib/utils";
 import { authProviderMode } from "@/providers/api-auth";
 import { useLink, useLogin, useRefineOptions, useTranslate } from "@refinedev/core";
@@ -35,6 +36,7 @@ export const SignInForm = () => {
 
   const { mutate: login } = useLogin();
   const isLocalAuth = authProviderMode() === "local";
+  const adminSetup = useAdminSetupStatus();
 
   const handleSignIn = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -255,25 +257,16 @@ export const SignInForm = () => {
           </form>
         </CardContent>
 
-        <Separator />
-
-        <CardFooter>
-          <div className={cn("w-full", "text-center text-sm")}>
-            <span className={cn("text-sm", "text-muted-foreground")}>
-              {isLocalAuth ? t("auth.signIn.needInitialization", "Need initialization? ") : t("auth.signIn.noAccount", "No account? ")}
-            </span>
-            <Link
-              to="/register"
-              className={cn(
-                "text-primary",
-                "font-semibold",
-                "underline"
-              )}
-            >
-              {isLocalAuth ? t("auth.signIn.setupAdmin", "Setup admin") : t("auth.signIn.signUp", "Sign up")}
-            </Link>
-          </div>
-        </CardFooter>
+        {adminSetup.isFetchedAfterMount && adminSetup.data === true && !adminSetup.isError && (
+          <>
+            <Separator />
+            <CardFooter className="justify-center">
+              <Link to="/setup/admin" className="text-primary text-sm font-semibold underline">
+                {t("auth.adminSetup.firstDeployment", "First deployment · Set up administrator")}
+              </Link>
+            </CardFooter>
+          </>
+        )}
       </Card>
     </div>
   );

@@ -4,7 +4,7 @@ import {
   NavigateToResource,
 } from "@refinedev/react-router";
 import { NuqsAdapter } from "nuqs/adapters/react-router/v7";
-import { Outlet, Route, Routes } from "react-router";
+import { Navigate, Outlet, Route, Routes } from "react-router";
 
 import { contextRoutes } from "@/contexts/routes";
 import { ErrorComponent } from "@/components/refine-ui/layout/error-component";
@@ -12,7 +12,7 @@ import { Layout } from "@/components/refine-ui/layout/layout";
 import { Dashboard } from "@/pages/dashboard";
 import { ForgotPassword } from "@/pages/forgot-password";
 import { Login } from "@/pages/login";
-import { Register } from "@/pages/register";
+import { AdminSetup } from "@/pages/setup/admin";
 import { PortalSso } from "@/pages/sso/portal";
 import { AuthenticatedRouteExtension } from "@/domain/app-extensions";
 
@@ -20,6 +20,8 @@ export const AppRouter = () => {
   return (
     <Routes>
       <Route path="/sso/portal" element={<PortalSso />} />
+      <Route path="/setup/admin" element={<AdminSetup />} />
+      <Route path="/register" element={<Navigate to="/login" replace />} />
       <Route
         element={
           <Authenticated
@@ -49,7 +51,6 @@ export const AppRouter = () => {
         }
       >
         <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
       </Route>
     </Routes>

@@ -24,11 +24,14 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority
 import org.springframework.security.crypto.factory.PasswordEncoderFactories
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
 import org.springframework.security.oauth2.jwt.Jwt
 import org.springframework.security.oauth2.jwt.JwtDecoder
-import org.springframework.security.oauth2.jwt.JwtDecoders
+import org.springframework.security.oauth2.jwt.JwtValidators
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder
+import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher
 import org.springframework.security.web.SecurityFilterChain
 import org.springframework.web.cors.CorsConfiguration
 import org.springframework.web.cors.CorsConfigurationSource
@@ -43,24 +46,17 @@ class MedolSecurityConfiguration {
     fun passwordEncoder(): PasswordEncoder = PasswordEncoderFactories.createDelegatingPasswordEncoder()
 
     @Bean
-    fun medolJwtDecoder(properties: MedolSecurityProperties): JwtDecoder {
+    fun supabaseJwtVerifier(properties: MedolSecurityProperties): SupabaseJwtVerifier =
+        SupabaseJwtVerifier(properties.supabase)
+
+    @Bean
+    fun medolJwtDecoder(properties: MedolSecurityProperties, supabase: SupabaseJwtVerifier): JwtDecoder {
         if (!properties.enabled || properties.provider.equals("local", ignoreCase = true)) {
             return localJwtDecoder(properties)
         }
 
         if (properties.provider.equals("supabase", ignoreCase = true)) {
-            val jwkSetUri = properties.supabase.jwkSetUri.trim()
-            if (jwkSetUri.isNotBlank()) {
-                val supabaseDecoder: JwtDecoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build()
-                return if (properties.portalSso.enabled) compositeJwtDecoder(supabaseDecoder, localJwtDecoder(properties)) else supabaseDecoder
-            }
-
-            val issuerUri = properties.supabase.issuerUri.trim()
-            require(issuerUri.isNotBlank()) {
-                "medol.security.supabase.issuer-uri or jwk-set-uri is required when Supabase auth is enabled."
-            }
-
-            val supabaseDecoder: JwtDecoder = JwtDecoders.fromIssuerLocation(issuerUri)
+            val supabaseDecoder = supabase.decoder
             return if (properties.portalSso.enabled) compositeJwtDecoder(supabaseDecoder, localJwtDecoder(properties)) else supabaseDecoder
         }
 
@@ -124,6 +120,7 @@ class MedolSecurityConfiguration {
         http.authorizeHttpRequests { requests ->
             requests
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/auth/admin-setup-status").permitAll()
                 .requestMatchers(
                     "/api/auth/login",
                     "/api/auth/exchange-portal-jwt",
@@ -148,7 +145,14 @@ class MedolSecurityConfiguration {
                 internalTokenAuthenticationFilter,
                 BearerTokenAuthenticationFilter::class.java,
             )
+            val bearerTokens = DefaultBearerTokenResolver()
+            val supabaseSetup = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, "/api/auth/setup-supabase-admin")
             http.oauth2ResourceServer { oauth2 ->
+                // The setup controller verifies the external JWT before an IAM identity exists.
+                oauth2.bearerTokenResolver { request ->
+                    if (supabaseSetup.matches(request)) null else bearerTokens.resolve(request)
+                }
                 oauth2.jwt { jwt ->
                     jwt.decoder(jwtDecoder)
                     jwt.jwtAuthenticationConverter(jwtAuthenticationConverter)
@@ -218,4 +222,26 @@ class MedolSecurityConfiguration {
         characterEncoding = StandardCharsets.UTF_8.name()
         writer.write("""{"type":"about:blank","title":"$title","status":$statusCode,"detail":"$detail"}""")
     }
+}
+
+class SupabaseJwtVerifier(properties: MedolSecurityProperties.Supabase) {
+    internal val decoder: JwtDecoder by lazy {
+        val issuer = properties.issuerUri.trim()
+        val jwkSetUri = properties.jwkSetUri.trim()
+        val builder = if (jwkSetUri.isNotBlank()) {
+            NimbusJwtDecoder.withJwkSetUri(jwkSetUri)
+        } else {
+            require(issuer.isNotBlank()) {
+                "medol.security.supabase.issuer-uri or jwk-set-uri is required when Supabase auth is enabled."
+            }
+            NimbusJwtDecoder.withIssuerLocation(issuer)
+        }
+        builder.jwsAlgorithm(SignatureAlgorithm.RS256)
+            .jwsAlgorithm(SignatureAlgorithm.ES256)
+            .build().also { decoder ->
+                if (issuer.isNotBlank()) decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuer))
+            }
+    }
+
+    fun decode(token: String): Jwt = decoder.decode(token)
 }

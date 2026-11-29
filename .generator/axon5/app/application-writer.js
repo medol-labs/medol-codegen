@@ -447,11 +447,18 @@ ${beanMethods}
             security,
             iam
         });
+        const adminSetupMigration = 'V20261129_01__iam_admin_setup.sql';
+        this.fs.copy(
+            this.templatePath(`identity-access-management/src/main/resources/db/migration/${adminSetupMigration}`),
+            this.destinationPath(`${modulePrefix}src/main/resources/db/migration/${adminSetupMigration}`)
+        );
         [
             'AuthIdentityRepository.kt',
             'BuiltinReadModelAuthIdentityRepository.kt',
             'IamAuthorizationBootstrap.kt',
             'IamAdminSetupResource.kt',
+            'IamAdminSetupStore.kt',
+            'InitializeIamAdminCommandHandler.kt',
             'IamPermissionService.kt',
             'IamAuthResource.kt'
         ].forEach((fileName) => {

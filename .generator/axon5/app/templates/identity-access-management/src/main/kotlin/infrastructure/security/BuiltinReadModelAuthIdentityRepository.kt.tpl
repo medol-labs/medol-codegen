@@ -1,10 +1,13 @@
 package <%= rootPackage %>.iam.infrastructure.security
 
+import java.util.Locale
 import java.util.UUID
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.data.domain.PageRequest
+import org.springframework.data.jpa.domain.Specification
 import org.springframework.stereotype.Component
 import tech.jhipster.service.filter.StringFilter
+import <%= rootPackage %>.identityaccessmanagement.infrastructure.secondary.persistence.userroleassignmentcatalogreadmodel.SpringDataUserRoleAssignmentCatalogReadModelRepository
 import <%= rootPackage %>.identityaccessmanagement.useraccountcatalogs.UserAccountCatalogReadModel
 import <%= rootPackage %>.identityaccessmanagement.useraccountcatalogs.UserAccountCatalogReadModelCriteria
 import <%= rootPackage %>.identityaccessmanagement.useraccountcatalogs.UserAccountCatalogReadModelRepository
@@ -21,6 +24,7 @@ import <%= rootPackage %>.identityaccessmanagement.userroleassignmentcatalog.Use
 class BuiltinReadModelAuthIdentityRepository(
     private val userAccounts: UserAccountCatalogReadModelRepository,
     private val userRoleAssignments: UserRoleAssignmentCatalogReadModelRepository,
+    private val roleAssignmentEntities: SpringDataUserRoleAssignmentCatalogReadModelRepository,
     private val rolePermissionGrants: RolePermissionGrantCatalogReadModelRepository,
 ) : AuthIdentityRepository {
     override fun findByUsername(username: String): AuthIdentity? =
@@ -37,9 +41,9 @@ class BuiltinReadModelAuthIdentityRepository(
         userAccounts.findById(id)?.toAuthIdentity()
 
     override fun hasUserWithRole(roleCode: String): Boolean =
-        userRoleAssignments.findAll(PageRequest.of(0, 1000))
-            .content
-            .any { assignment -> assignment.roleCode?.equals(roleCode, ignoreCase = true) == true }
+        roleAssignmentEntities.exists(Specification { root, _, criteria ->
+            criteria.equal(criteria.upper(root.get("roleCode")), roleCode.uppercase(Locale.ROOT))
+        })
 
     private fun findBest(criteria: UserAccountCatalogReadModelCriteria): AuthIdentity? =
         userAccounts.findAllByCriteria(criteria, PageRequest.of(0, 1000))

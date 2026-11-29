@@ -1124,7 +1124,7 @@ function renderKubernetesReadme(name, model) {
         '```',
         '',
         ...(iamApplication ? [
-        'After the administrator is created, set `MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED` to `"false"`, reapply the environment, and restart the IAM application.',
+        'The IAM database records completed setup and the login page automatically hides the setup entry. You can disable bootstrap and remove its Secret value after installation.',
             ''
         ] : []),
         '## Environment Configuration',

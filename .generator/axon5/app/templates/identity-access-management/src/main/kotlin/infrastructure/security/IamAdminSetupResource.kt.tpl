@@ -2,44 +2,68 @@ package <%= rootPackage %>.iam.infrastructure.security
 
 import jakarta.servlet.http.HttpServletRequest
 import java.nio.charset.StandardCharsets
+import java.sql.SQLException
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import org.axonframework.messaging.commandhandling.gateway.CommandGateway
+import org.slf4j.LoggerFactory
+import org.springframework.dao.DataAccessException
+import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
+import org.springframework.http.ProblemDetail
+import org.springframework.http.ResponseEntity
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.security.oauth2.jwt.Jwt
-import org.springframework.security.oauth2.jwt.JwtDecoder
+import org.springframework.web.bind.annotation.ExceptionHandler
+import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
-import <%= rootPackage %>.identityaccessmanagement.assignroletouser.AssignRoleToUserCommand
-import <%= rootPackage %>.identityaccessmanagement.registeruseraccount.RegisterUserAccountCommand
 import <%= rootPackage %>.shared.application.metadata.MetadataFactory
 import <%= rootPackage %>.shared.security.MedolSecurityProperties
+import <%= rootPackage %>.shared.security.SupabaseJwtVerifier
 
 @RestController
 @RequestMapping("/api/auth")
 class IamAdminSetupResource(
     private val properties: MedolSecurityProperties,
-    private val authIdentityRepository: AuthIdentityRepository,
+    private val setupStore: IamAdminSetupStore,
     private val authorizationBootstrap: IamAuthorizationBootstrap,
     private val commandGateway: CommandGateway,
     private val passwordEncoder: PasswordEncoder,
-    private val jwtDecoder: JwtDecoder,
+    private val supabase: SupabaseJwtVerifier,
 ) {
+    private val logger = LoggerFactory.getLogger(javaClass)
+
+    @ExceptionHandler(DataAccessException::class, SQLException::class, CompletionException::class)
+    fun setupUnavailable(failure: Exception): ProblemDetail {
+        logger.error("Administrator setup could not be completed", failure)
+        return ProblemDetail.forStatusAndDetail(
+            HttpStatus.SERVICE_UNAVAILABLE, "Administrator setup is temporarily unavailable.",
+        )
+    }
+
+    @GetMapping("/admin-setup-status")
+    fun status(): ResponseEntity<AdminSetupStatus> {
+        val supported = properties.provider.equals("local", ignoreCase = true) ||
+            properties.provider.equals("supabase", ignoreCase = true)
+        val available = supported && properties.adminBootstrap.enabled &&
+            properties.adminBootstrap.setupToken.isNotBlank() && !setupStore.isCompleted()
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(AdminSetupStatus(available))
+    }
+
     @PostMapping("/setup-admin")
     @ResponseStatus(HttpStatus.OK)
     fun setupLocalAdmin(
         @RequestBody request: LocalAdminSetupRequest,
         servletRequest: HttpServletRequest,
-    ): CompletableFuture<AdminSetupResponse> {
+    ): AdminSetupResponse {
         requireProvider("local", "Local admin setup is only available when local auth is enabled.")
         validateSetupToken(request.setupToken)
-        ensureAdminIsNotInitialized()
 
         val userId = UUID.randomUUID()
         val username = request.username.trim().ifBlank {
@@ -50,11 +74,8 @@ class IamAdminSetupResource(
         }
 
         return initializeAdmin(
-            userAccountId = userId,
-            username = username,
-            providerSubject = userId.toString(),
-            userSource = "LOCAL",
-            passwordHash = passwordEncoder.encode(password),
+            requestedAdmin = InitialAdmin(userId, username, userId.toString(), "LOCAL"),
+            passwordHash = { passwordEncoder.encode(password) },
             servletRequest = servletRequest,
         )
     }
@@ -64,10 +85,9 @@ class IamAdminSetupResource(
     fun setupSupabaseAdmin(
         @RequestBody request: SupabaseAdminSetupRequest,
         servletRequest: HttpServletRequest,
-    ): CompletableFuture<AdminSetupResponse> {
+    ): AdminSetupResponse {
         requireProvider("supabase", "Supabase admin setup is only available when Supabase auth is enabled.")
         validateSetupToken(request.setupToken)
-        ensureAdminIsNotInitialized()
 
         val jwt = decodeBearerJwt(servletRequest)
         val subject = jwt.subject?.trim().orEmpty().ifBlank {
@@ -78,51 +98,29 @@ class IamAdminSetupResource(
             ?: subject
 
         return initializeAdmin(
-            userAccountId = subject.toStableUserId(),
-            username = username,
-            providerSubject = subject,
-            userSource = "SUPABASE",
-            passwordHash = null,
+            requestedAdmin = InitialAdmin(subject.toStableUserId(), username, subject, "SUPABASE"),
+            passwordHash = { null },
             servletRequest = servletRequest,
         )
     }
 
     private fun initializeAdmin(
-        userAccountId: UUID,
-        username: String,
-        providerSubject: String,
-        userSource: String,
-        passwordHash: String?,
+        requestedAdmin: InitialAdmin,
+        passwordHash: () -> String?,
         servletRequest: HttpServletRequest,
-    ): CompletableFuture<AdminSetupResponse> {
+    ): AdminSetupResponse {
+        val admin = setupStore.claim(requestedAdmin)
         val metadata = MetadataFactory.from(servletRequest)
-        val commands = listOf(
-            RegisterUserAccountCommand(
-                userAccountId = userAccountId,
-                username = username,
-                providerSubject = providerSubject,
-                userSource = userSource,
-                passwordHash = passwordHash,
-            ),
-            AssignRoleToUserCommand(
-                userAccountId = userAccountId,
-                roleCodes = listOf(ADMIN_ROLE),
-            ),
-        )
-
-        return authorizationBootstrap.initialize(metadata).thenCompose {
-            commands.fold(CompletableFuture.completedFuture(Unit)) { future, command ->
-                future.thenCompose {
-                    commandGateway.send(command, metadata).resultMessage.thenApply { Unit }
-                }
-            }
-        }.thenApply {
-            AdminSetupResponse(
-                userAccountId = userAccountId,
-                username = username,
-                roleCode = ADMIN_ROLE,
-            )
+        setupStore.seedAuthorization(admin) { authorizationBootstrap.initialize(metadata).join() }
+        setupStore.complete(admin) {
+            commandGateway.send(
+                InitializeIamAdminCommand(
+                    admin.userAccountId, admin.username, admin.providerSubject, admin.userSource, passwordHash(),
+                ),
+                metadata,
+            ).resultMessage.join()
         }
+        return AdminSetupResponse(admin.userAccountId, admin.username, ADMIN_ROLE)
     }
 
     private fun validateSetupToken(actual: String) {
@@ -144,30 +142,22 @@ class IamAdminSetupResource(
         }
     }
 
-    private fun ensureAdminIsNotInitialized() {
-        if (authIdentityRepository.hasUserWithRole(ADMIN_ROLE)) {
-            throw ResponseStatusException(HttpStatus.CONFLICT, "Admin account is already initialized.")
-        }
-    }
-
     private fun decodeBearerJwt(request: HttpServletRequest): Jwt {
         val header = request.getHeader(HttpHeaders.AUTHORIZATION).orEmpty()
         val token = header.removePrefix("Bearer").trim()
         if (!header.startsWith("Bearer ", ignoreCase = true) || token.isBlank()) {
             throw ResponseStatusException(HttpStatus.UNAUTHORIZED, "Bearer token is required.")
         }
-        return runCatching { jwtDecoder.decode(token) }
+        return runCatching { supabase.decode(token) }
             .getOrElse { throw ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid bearer token.", it) }
     }
 
     private fun String.toStableUserId(): UUID =
         runCatching { UUID.fromString(this) }
             .getOrElse { UUID.nameUUIDFromBytes(toByteArray(StandardCharsets.UTF_8)) }
-
-    companion object {
-        private const val ADMIN_ROLE = "ADMIN"
-    }
 }
+
+data class AdminSetupStatus(val available: Boolean)
 
 data class LocalAdminSetupRequest(
     val setupToken: String = "",

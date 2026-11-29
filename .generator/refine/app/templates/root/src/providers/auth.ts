@@ -42,6 +42,9 @@ const adminSetupResponseFailure = async (response: Response) => {
   if (detail === "Admin setup token is not configured.") {
     return adminSetupFailure(t("auth.adminSetup.missingTokenConfig", detail));
   }
+  if (detail === "Retry setup with the original administrator account.") {
+    return adminSetupFailure(t("auth.adminSetup.retryOriginalAccount", detail));
+  }
   switch (response.status) {
     case 400:
       return adminSetupFailure(t("auth.adminSetup.invalidInput", "Check the administrator details and try again."));
@@ -199,8 +202,12 @@ const authProvider: AuthProvider = {
 
     try {
       const { data } = await supabaseClient.auth.getSession();
-      const token = data.session?.access_token;
+      let token = data.session?.access_token;
 
+      if (!token && email && password) {
+        const signIn = await supabaseClient.auth.signInWithPassword({ email, password });
+        token = signIn.data.session?.access_token;
+      }
       if (!token) {
         return adminSetupFailure(t("auth.adminSetup.signInToSupabase", "Sign in with the Supabase administrator account first."));
       }
@@ -220,14 +227,19 @@ const authProvider: AuthProvider = {
         return await adminSetupResponseFailure(response);
       }
 
-      await fetchCurrentUser();
+      clearLocalAuth();
+      const currentUser = await fetchCurrentUser().catch(() => null);
+      const adminReady = currentUser?.roles.includes("ADMIN") === true;
+      if (!adminReady) clearLocalAuth();
 
       return {
         success: true,
-        redirectTo: "/",
+        redirectTo: adminReady ? "/" : "/login",
         successNotification: {
           message: t("auth.adminSetup.success", "Admin account initialized"),
-          description: t("auth.adminSetup.supabaseSuccess", "The current Supabase user is now the administrator."),
+          description: adminReady
+            ? t("auth.adminSetup.supabaseSuccess", "The current Supabase user is now the administrator.")
+            : t("auth.adminSetup.supabaseRefreshPending", "The administrator is initialized. Sign in to continue."),
         },
       };
     } catch {

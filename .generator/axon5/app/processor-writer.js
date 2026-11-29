@@ -21,6 +21,7 @@ const {
 const {automationProcessingGroup, integrationProcessingGroup} = require('./axon-processing');
 const {contextPackage, valueTypeImport} = require('../../common/util/value-types');
 const {_commandTitle, _eventTitle, _readmodelTitle, _sliceTitle} = require('../../common/util/naming');
+const {isCriteriaField, criteriaFilterType} = require('./read-model-writer');
 const {tenantScoped} = require('./tenant-support');
 
 function lowerCamel(value) {
@@ -192,12 +193,53 @@ function conditionExpression(processor, sourceElement, sourceParameter = 'todo')
     return rendered;
 }
 
-function readModelRepositoryPageCall(readmodel) {
-    const filterFields = (readmodel.fields ?? []).filter((field) => field.query);
-    const nullFilters = filterFields.map(() => 'null');
-    return filterFields.length > 0
-        ? `findAllByFilter(${[...nullFilters, 'PageRequest.of(0, 100)'].join(', ')})`
-        : 'findAll(PageRequest.of(0, 100))';
+function todoCondition(processor, readmodel) {
+    const fields = new Map(readmodel.fields.filter(isCriteriaField).map((field) => [field.name, field]));
+    return conditionExpression(processor, readmodel).replace(
+        /\btodo\.([A-Za-z_]\w*)\s*(==|!=|<=|>=|<|>)\s*(-?\d+)(?![.\w])/g,
+        (match, name, operator, literal) => {
+            const field = fields.get(name);
+            if (!field) return match;
+            const type = criteriaFilterType(field);
+            if (!['IntegerFilter', 'LongFilter'].includes(type)) return match;
+            const comparison = `todo.${name} ${operator} ${literal}${type === 'LongFilter' ? 'L' : ''}`;
+            return ['==', '!='].includes(operator) ? comparison : `(todo.${name} != null && ${comparison})`;
+        },
+    );
+}
+
+function todoCriteria(readmodel, expression, requiredPredicates) {
+    const fields = new Map(readmodel.fields.filter(isCriteriaField).map((field) => [field.name, field]));
+    const comparisons = String(expression ?? '');
+    const terms = /[()|]/.test(comparisons) ? [] : comparisons.split('&&');
+    terms.push(...requiredPredicates.map((predicate) => predicate.replace(/^todo\./, '')));
+    const criteria = new Map();
+    for (const term of terms) {
+        const match = term.trim().match(/^([A-Za-z_]\w*)\s*(==|!=|<=|>=|<|>)\s*(null|true|false|[A-Z][A-Z0-9_]*|-?\d+)$/);
+        if (!match) continue;
+        const [, name, operator, literal] = match;
+        const field = fields.get(name);
+        if (!field) continue;
+        const type = criteriaFilterType(field);
+        let assignment;
+        if (literal === 'null' && (operator === '==' || operator === '!=')) {
+            assignment = `specified = ${operator === '!='}`;
+        } else if (operator === '==' && type === 'BooleanFilter' && /^(true|false)$/.test(literal)) {
+            assignment = `equals = ${literal}`;
+        } else if (operator === '==' && type === 'StringFilter' && /^[A-Z]/.test(literal) && !fields.has(literal)) {
+            assignment = `equals = "${literal}"`;
+        } else if (['IntegerFilter', 'LongFilter'].includes(type) && /^-?\d+$/.test(literal) && operator !== '!=') {
+            const property = {'==': 'equals', '<': 'lessThan', '<=': 'lessThanOrEqual', '>': 'greaterThan', '>=': 'greaterThanOrEqual'}[operator];
+            const value = Number(literal);
+            if (!Number.isSafeInteger(value) || (type === 'IntegerFilter' && (value < -2147483648 || value > 2147483647))) continue;
+            assignment = `${property} = ${value}${type === 'LongFilter' ? 'L' : ''}`;
+        }
+        if (!assignment) continue;
+        if (!criteria.has(name)) criteria.set(name, {type, assignments: new Map()});
+        criteria.get(name).assignments.set(assignment.split(' ')[0], assignment);
+    }
+    return [...criteria].map(([name, {type, assignments}]) =>
+        `            ${name} = ${type}().apply {\n                ${[...assignments.values()].join('\n                ')}\n            }`);
 }
 
 function defaultToastPolicy(severity) {
@@ -432,22 +474,25 @@ class ${className}(
         const commandImport = `${this.model.rootPackage}.${contextPackage(commandRef.slice.context)}.${_sliceTitle(commandRef.slice.title)}.${commandClass}`;
         const commandFields = commandFieldsWithSelection(command, selection);
         const fieldImports = kotlinFieldImports(commandFields, this.model.rootPackage);
+        const requiredPredicates = requiredSourcePredicates(command, readmodelRef.readmodel, 'todo', selection, true);
+        const condition = [`(${todoCondition(processor, readmodelRef.readmodel)})`, ...requiredPredicates].join(' && ');
+        const criteria = todoCriteria(readmodelRef.readmodel, processor.metadata?.condition, requiredPredicates);
+        const ids = readmodelRef.readmodel.fields.filter((field) => field.idAttribute);
+        const sortFields = (ids.length > 0 ? ids : readmodelRef.readmodel.fields.slice(0, 1))
+            .map((field) => `"${escapeKotlin(field.name)}"`).join(', ');
         const imports = importLines([
-            `${readmodelPackage}.${readmodelClass}`,
             `${readmodelPackage}.${readmodelClass}Repository`,
+            criteria.length ? `${readmodelPackage}.${readmodelClass}Criteria` : '',
+            criteria.length ? 'tech.jhipster.service.filter.*' : '',
             commandImport,
             fieldImports
         ]).join('\n');
-        const predicates = [
-            conditionExpression(processor, readmodelRef.readmodel),
-            ...requiredSourcePredicates(command, readmodelRef.readmodel, 'todo', selection, true)
-        ];
-        const condition = predicates.filter(Boolean).join(' && ');
         this.fs.write(this._kotlinPath(`${context}/${slicePackage}/${processorClass}.kt`), `package ${packageName}
 
 ${imports}
 import org.axonframework.messaging.commandhandling.gateway.CommandGateway
 import org.springframework.data.domain.PageRequest
+import org.springframework.data.domain.Sort
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 
@@ -459,13 +504,19 @@ class ${processorClass}(
     @Scheduled(fixedDelayString = "\\${'${'}automation.${kebab(processor.name)}.fixed-delay-ms:5000}")
     fun processTodo() {
 ${tenantScoped(this.model, readmodelRef.slice.context) ? '        tenants.forEachTenant {\n' : ''}
-        repository.${readModelRepositoryPageCall(readmodelRef.readmodel)}
-            .content
-            .asSequence()
-            .filter { todo -> ${condition} }
-            .forEach { todo ->
-                commandGateway.send(${commandExpression(command, readmodelRef.readmodel, 'todo', selection, true)})
-            }
+        val criteria = ${criteria.length ? `${readmodelClass}Criteria().apply {
+${criteria.join('\n')}
+        }` : 'null'}
+        var pageable = PageRequest.of(0, 100${sortFields ? `, Sort.by(${sortFields})` : ''})
+        val commands = mutableListOf<${commandClass}>()
+        do {
+            val page = repository.findAllByCriteria(criteria, pageable)
+            page.content.asSequence()
+                .filter { todo -> ${condition} }
+                .mapTo(commands) { todo -> ${commandExpression(command, readmodelRef.readmodel, 'todo', selection, true)} }
+            pageable = pageable.next()
+        } while (page.hasNext())
+        commands.forEach { commandGateway.send(it) }
 ${tenantScoped(this.model, readmodelRef.slice.context) ? '        }' : ''}
     }
 }

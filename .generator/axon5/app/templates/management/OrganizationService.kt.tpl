@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.springframework.stereotype.Service
+import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
 
@@ -27,13 +28,21 @@ class OrganizationService(private val store:ManagementStore,private val mapper:O
  private fun record(kind:String,id:UUID):ObjectNode=store.record(capability,id)?.takeIf {it.path(definitions.getValue(kind).first()).asText()==id.toString()} ?: throw IllegalArgumentException("$kind does not exist")
  private fun active(kind:String,id:UUID)=record(kind,id).also {require(it.path("state").asText()=="Active") {"$kind must be Active"}}
  private fun revision(row:JsonNode,input:JsonNode) {require(input.path("expectedRevision").isIntegralNumber && row.path("revision").asLong()==input.path("expectedRevision").asLong()) {"Revision conflict"}}
- private fun stillAssigned(row:JsonNode)=row.path("state").asText()!="Cancelled" && (at(row,"validUntil") ?: Instant.MAX)>Instant.now()
+ private val state get()=store.jsonText("state")
+ // Compare the fractional part separately so database timestamp precision never rounds a boundary.
+ private fun instantValue(field:String):String {
+  val text=store.jsonText(field)
+  return "(extract(epoch from cast(regexp_replace($text,'[.][0-9]+','') as timestamp with time zone))" +
+   " + coalesce(cast(regexp_substr($text,'[.][0-9]+') as decimal(10,9)),0))"
+ }
+ private fun Instant.epochValue():BigDecimal = BigDecimal.valueOf(epochSecond).add(BigDecimal.valueOf(nano.toLong(),9))
+ private val validFrom get()=instantValue("validFrom")
+ private val validUntil get()=instantValue("validUntil")
  private fun eligiblePosition(id:UUID) {val p=active("OrganizationPosition",id);active("OrganizationUnit",uuid(p,"organizationId"));active("PositionDefinition",uuid(p,"positionId"))}
  private fun validate(kind:String,row:ObjectNode,id:UUID) {
-  val others=store.rows(capability,kind).filter {uuid(it,definitions.getValue(kind).first())!=id}
   definitions.getValue(kind).filter {it.endsWith("Code") || it.endsWith("Name") || it=="organizationType"}.forEach {key->require(required(row,key).length<=160) {"$key is too long"}}
   val code=definitions.getValue(kind).firstOrNull {it.endsWith("Code")}
-  if(code!=null) require(others.none {it.path(code).asText()==row.path(code).asText()}) {"Code already exists"}
+  if(code!=null) require(!store.exists(capability,kind,"id<>? and ${store.jsonText(code)}=?",id,required(row,code))) {"Code already exists"}
   when(kind) {
    "OrganizationUnit" -> {
     val visited=mutableSetOf(id);var parent=row["parentOrganizationId"]?.takeUnless {it.isNull}?.asText()?.let(UUID::fromString)
@@ -41,32 +50,41 @@ class OrganizationService(private val store:ManagementStore,private val mapper:O
    }
    "OrganizationPosition" -> {
     active("OrganizationUnit",uuid(row,"organizationId"));active("PositionDefinition",uuid(row,"positionId"))
-    require(others.none {it.path("organizationId")==row.path("organizationId") && it.path("positionId")==row.path("positionId")}) {"Organization position already exists; reactivate it instead"}
+    require(!store.exists(capability,kind,"id<>? and ${store.jsonText("organizationId")}=? and ${store.jsonText("positionId")}=?", id,required(row,"organizationId"),required(row,"positionId"))) {"Organization position already exists; reactivate it instead"}
    }
-   "OrganizationMember" -> row["userAccountId"]?.takeUnless {it.isNull}?.let {account->UUID.fromString(account.asText());require(others.none {it["userAccountId"]==account}) {"Account is already linked to another member"}}
+   "OrganizationMember" -> row["userAccountId"]?.takeUnless {it.isNull}?.let {account->UUID.fromString(account.asText());require(!store.exists(capability,kind,"id<>? and ${store.jsonText("userAccountId")}=?",id,account.asText())) {"Account is already linked to another member"}}
    "PositionAssignment" -> {
     active("OrganizationMember",uuid(row,"memberId"));eligiblePosition(uuid(row,"organizationPositionId"))
     val start=requireNotNull(at(row,"validFrom"));val end=at(row,"validUntil") ?: Instant.MAX
     require(start<end) {"Assignment must have a positive half-open interval"}
     require(row.path("primaryAssignment").isBoolean)
-    require(others.none {other -> other.path("state").asText()!="Cancelled" && other.path("memberId")==row.path("memberId") &&
-     requireNotNull(at(other,"validFrom"))<end && start<(at(other,"validUntil") ?: Instant.MAX) &&
-     (other.path("organizationPositionId")==row.path("organizationPositionId") || (other.path("primaryAssignment").asBoolean() && row.path("primaryAssignment").asBoolean()))
-    }) {"Overlapping assignment or primary appointment"}
+    val until = at(row,"validUntil")?.epochValue()
+    require(!store.exists(capability,kind,
+     """id<>? and $state<>'Cancelled' and ${store.jsonText("memberId")}=?
+       and (cast(? as decimal(29,9)) is null or $validFrom<cast(? as decimal(29,9)))
+       and ($validUntil is null or cast(? as decimal(29,9))<$validUntil)
+       and (${store.jsonText("organizationPositionId")}=? or (${store.jsonText("primaryAssignment")}='true' and ?))""",
+     id,required(row,"memberId"),until,until,start.epochValue(),required(row,"organizationPositionId"),row.path("primaryAssignment").asBoolean(),
+    )) {"Overlapping assignment or primary appointment"}
    }
   }
  }
  private fun canDeactivate(kind:String,id:UUID) {
-  val assignments=store.rows(capability,"PositionAssignment").filter(::stillAssigned)
-  val positions=store.rows(capability,"OrganizationPosition")
+  fun hasActive(kind:String,field:String):Boolean =
+   store.exists(capability,kind,"${store.jsonText(field)}=? and $state='Active'",id.toString())
+  fun hasOutstandingAssignment(field:String):Boolean =
+   store.exists(capability,"PositionAssignment",
+    "${store.jsonText(field)}=? and $state<>'Cancelled' and ($validUntil is null or $validUntil>cast(? as decimal(29,9)))",
+    id.toString(),Instant.now().epochValue(),
+   )
   when(kind) {
    "OrganizationUnit" -> {
-    require(store.rows(capability,kind).none {it.path("parentOrganizationId").asText()==id.toString() && it.path("state").asText()=="Active"}) {"Active child organizations exist"}
-    require(positions.none {it.path("organizationId").asText()==id.toString() && it.path("state").asText()=="Active"}) {"Active organization positions exist"}
+    require(!hasActive(kind,"parentOrganizationId")) {"Active child organizations exist"}
+    require(!hasActive("OrganizationPosition","organizationId")) {"Active organization positions exist"}
    }
-   "PositionDefinition" -> require(positions.none {it.path("positionId").asText()==id.toString() && it.path("state").asText()=="Active"}) {"Active organization positions exist"}
-   "OrganizationPosition" -> require(assignments.none {it.path("organizationPositionId").asText()==id.toString()}) {"Current or future assignments exist"}
-   "OrganizationMember" -> require(assignments.none {it.path("memberId").asText()==id.toString()}) {"Current or future assignments exist"}
+   "PositionDefinition" -> require(!hasActive("OrganizationPosition","positionId")) {"Active organization positions exist"}
+   "OrganizationPosition" -> require(!hasOutstandingAssignment("organizationPositionId")) {"Current or future assignments exist"}
+   "OrganizationMember" -> require(!hasOutstandingAssignment("memberId")) {"Current or future assignments exist"}
   }
  }
  fun execute(operation:String,input:JsonNode,actor:String):Unit=store.locked(capability) {
@@ -109,12 +127,15 @@ class OrganizationService(private val store:ManagementStore,private val mapper:O
  }
  fun currentAssignments(memberId:UUID,at:Instant=Instant.now()):List<ObjectNode> =store.locked(capability) {
   active("OrganizationMember",memberId)
-  store.rows(capability,"PositionAssignment").filter {it.path("memberId").asText()==memberId.toString() && it.path("state").asText()!="Cancelled" && requireNotNull(at(it,"validFrom"))<=at && at<(at(it,"validUntil") ?: Instant.MAX)}
-   .onEach {eligiblePosition(uuid(it,"organizationPositionId"))}
+  val instant=at.epochValue()
+  store.matching(capability,"PositionAssignment",
+   """${store.jsonText("memberId")}=? and $state<>'Cancelled' and $validFrom<=cast(? as decimal(29,9))
+      and ($validUntil is null or cast(? as decimal(29,9))<$validUntil)""",
+   memberId.toString(),instant,instant,
+  ).onEach {eligiblePosition(uuid(it,"organizationPositionId"))}
  }
  fun subtree(root:UUID):List<UUID> =store.locked(capability) {
-  record("OrganizationUnit",root);val rows=store.rows(capability,"OrganizationUnit");val ids=linkedSetOf(root)
-  do {val before=ids.size;rows.filter {it.path("parentOrganizationId").asText() in ids.map(UUID::toString)}.forEach {ids.add(uuid(it,"organizationId"))}} while(ids.size>before)
-  ids.toList()
+  record("OrganizationUnit",root)
+  store.descendants(capability,"OrganizationUnit","parentOrganizationId",root)
  }
 }

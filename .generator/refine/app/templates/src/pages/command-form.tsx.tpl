@@ -7,7 +7,7 @@ import { useTranslate } from "@refinedev/core";
 <% if (command.hasFileFields) { -%>
 import { useNotification } from "@refinedev/core";
 <% } -%>
-<% const reactImports = []; if (command.hasFileFields || command.hasResultFields) reactImports.push('useState'); if (command.hasHistoryPrefillFields) reactImports.push('useEffect'); -%>
+<% const reactImports = []; if (command.hasFileFields || command.hasResultFields) reactImports.push('useState'); if (command.hasHistoryPrefillFields) reactImports.push('useEffect', 'useRef'); -%>
 <% if (reactImports.length) { -%>
 import { <%= reactImports.join(', ') %> } from "react";
 <% } -%>
@@ -241,12 +241,15 @@ export const <%= command.pageComponent %> = () => {
   });
 <% } -%>
 <% command.historyPrefillFields.forEach((field) => { -%>
+  const <%= field.fieldName %>Target = form.watch("<%= field.contextField %>" as never) as unknown;
+  const <%= field.fieldName %>PreviousTarget = useRef(<%= field.fieldName %>Target);
   const <%= field.fieldName %>History = useList<Record<string, unknown>>({
     resource: "<%= field.resource %>",
     dataProviderName: "<%= field.dataProviderName %>",
-    pagination: { currentPage: 1, pageSize: 1000, mode: "server" },
-    filters: defaultValues.<%= field.contextField %>
-      ? [{ field: "<%= field.contextField %>", operator: "eq", value: defaultValues.<%= field.contextField %> }]
+    pagination: { mode: "off" },
+    sorters: [{ field: "<%= field.valueField %>", order: "asc" }],
+    filters: <%= field.fieldName %>Target
+      ? [{ field: "<%= field.contextField %>", operator: "eq", value: <%= field.fieldName %>Target }]
       : [],
     meta: {
       tableName: "<%= field.meta.tableName %>",
@@ -257,19 +260,30 @@ export const <%= command.pageComponent %> = () => {
       queryFields: <%- JSON.stringify(field.meta.queryFields ?? []) %>,
     },
     queryOptions: {
-      enabled: Boolean(defaultValues.<%= field.contextField %>),
+      enabled: Boolean(<%= field.fieldName %>Target),
+      placeholderData: () => undefined,
     },
   });
 
   useEffect(() => {
-    const values = (<%= field.fieldName %>History.result.data ?? [])
-      .map((item: Record<string, unknown>) => item.<%= field.valueField %>)
-      .filter((value: unknown): value is string => typeof value === "string" && value.trim().length > 0);
-    const current = form.getValues("<%= field.fieldName %>" as never) as unknown;
-    if (values.length > 0 && (!Array.isArray(current) || current.length === 0)) {
-      form.setValue("<%= field.fieldName %>" as never, Array.from(new Set(values)) as never, { shouldDirty: false });
+    const name = "<%= field.fieldName %>" as never;
+    if (<%= field.fieldName %>PreviousTarget.current !== <%= field.fieldName %>Target) {
+      <%= field.fieldName %>PreviousTarget.current = <%= field.fieldName %>Target;
+      form.resetField(name, { defaultValue: [] as never });
     }
-  }, [<%= field.fieldName %>History.result.data, form]);
+    if (!<%= field.fieldName %>Target || form.getFieldState(name).isDirty) return;
+
+    const current = form.getValues(name) as unknown;
+    if (Array.isArray(current) && current.length > 0) return;
+
+    const values = (<%= field.fieldName %>History.result.data ?? [])
+      .filter((item) => String(item.<%= field.contextField %>) === String(<%= field.fieldName %>Target))
+      .map((item) => item.<%= field.valueField %>)
+      .filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+    if (values.length > 0) {
+      form.resetField(name, { defaultValue: Array.from(new Set(values)) as never });
+    }
+  }, [<%= field.fieldName %>Target, <%= field.fieldName %>History.result.data, form]);
 <% }) -%>
 <% command.fields.filter((field) => field.object && field.list).forEach((field) => { -%>
   const <%= field.fieldArrayName %> = useFieldArray({

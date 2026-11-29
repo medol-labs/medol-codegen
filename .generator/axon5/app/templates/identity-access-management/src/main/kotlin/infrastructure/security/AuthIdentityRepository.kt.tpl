@@ -6,6 +6,7 @@ interface AuthIdentityRepository {
     fun findByUsername(username: String): AuthIdentity?
     fun findBySubject(subject: String): AuthIdentity?
     fun findById(id: UUID): AuthIdentity?
+    fun findForServiceAccount(id: UUID): AuthIdentity? = findById(id)
     fun hasUserWithRole(roleCode: String): Boolean
 }
 

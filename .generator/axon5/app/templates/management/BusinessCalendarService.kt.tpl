@@ -65,7 +65,7 @@ class BusinessCalendarService(private val store:ManagementStore,private val mapp
     if(!create) require(text(input,"calendarCode")==text(row,"calendarCode")) {"Calendar code is immutable"}
     fields.forEach {key->row.set<JsonNode>(key,input.path(key))}
     require(text(row,"calendarCode").matches(Regex("[A-Za-z0-9_.-]{1,100}")) && text(row,"calendarName").length<=160)
-    require(store.rows("calendar","CalendarDefinition").none {it.path("calendarId").asText()!=id.toString() && it.path("calendarCode")==row.path("calendarCode")}) {"Calendar code already exists"}
+    require(!store.exists("calendar","CalendarDefinition","id<>? and ${store.jsonText("calendarCode")}=?",id,text(row,"calendarCode"))) {"Calendar code already exists"}
     decode(row);row.put("state","Draft")
    }
    "ActivateBusinessCalendar" -> {

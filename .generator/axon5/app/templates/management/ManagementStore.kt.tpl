@@ -3,7 +3,10 @@ package <%= rootPackage %>.management.infrastructure
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.PreparedStatementCreator
+import org.springframework.jdbc.core.RowCallbackHandler
 import org.springframework.stereotype.Component
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
@@ -30,7 +33,64 @@ class ManagementStore(private val jdbc:JdbcTemplate,private val mapper:ObjectMap
   @Suppress("UNCHECKED_CAST") return result as T
  }
  fun record(capability:String,id:UUID):ObjectNode?=jdbc.queryForList("select payload_json from medol_management_records where capability=? and id=?",capability,id).firstOrNull()?.let {mapper.readTree(it["payload_json"] as String) as ObjectNode}
- fun rows(capability:String,kind:String):List<ObjectNode> = jdbc.queryForList("select payload_json from medol_management_records where capability=? and kind=? order by id",capability,kind).map {mapper.readTree(it["payload_json"] as String) as ObjectNode}
+ private val h2 by lazy {
+  jdbc.execute(ConnectionCallback { connection -> connection.metaData.databaseProductName == "H2" }) == true
+ }
+
+ // Only generated runtime code supplies column names and SQL predicates. Values are bound separately.
+ internal fun jsonText(field:String, column:String="payload_json"):String {
+  require(field.matches(Regex("[A-Za-z][A-Za-z0-9_]*")))
+  if(!h2) return "jsonb_extract_path_text(cast($column as jsonb), '$field')"
+  val json = "cast(($column format json).\"$field\" as varchar)"
+  return "(case when $json = 'null' then null when left($json, 1) = '\"' " +
+   "then stringdecode(substring($json, 2, char_length($json) - 2)) else $json end)"
+ }
+
+ internal fun exists(capability:String, kind:String, predicate:String, vararg values:Any?):Boolean =
+  jdbc.queryForObject(
+   "select exists(select 1 from medol_management_records where capability=? and kind=? and ($predicate))",
+   Boolean::class.java, capability, kind, *values,
+  ) == true
+
+ internal fun first(capability:String, kind:String, predicate:String, vararg values:Any?):ObjectNode? =
+  jdbc.query(
+   "select payload_json from medol_management_records where capability=? and kind=? and ($predicate) order by id limit 1",
+   {rs, _ -> mapper.readTree(rs.getString(1)) as ObjectNode}, capability, kind, *values,
+  ).firstOrNull()
+
+ internal fun matching(capability:String, kind:String, predicate:String, vararg values:Any?):List<ObjectNode> =
+  buildList { forEachMatching(capability, kind, predicate, *values) {add(it)} }
+
+ internal fun forEachMatching(capability:String, kind:String, predicate:String, vararg values:Any?, accept:(ObjectNode)->Unit) {
+  jdbc.query(
+   PreparedStatementCreator {connection ->
+    connection.prepareStatement(
+     "select payload_json from medol_management_records where capability=? and kind=? and ($predicate) order by id",
+    ).apply {
+     fetchSize=200
+     setString(1,capability)
+     setString(2,kind)
+     values.forEachIndexed {index,value -> setObject(index+3,value)}
+    }
+   },
+   RowCallbackHandler {rs -> accept(mapper.readTree(rs.getString(1)) as ObjectNode)},
+  )
+ }
+
+ internal fun descendants(capability:String, kind:String, parentField:String, root:UUID):List<UUID> {
+  val parent = jsonText(parentField, "record.payload_json")
+  return jdbc.query(
+   """with recursive descendants(id) as (
+        select cast(? as uuid)
+        union
+        select record.id from medol_management_records record join descendants ancestor
+          on $parent = cast(ancestor.id as varchar)
+        where record.capability=? and record.kind=?
+      )
+      select id from descendants order by case when id=? then 0 else 1 end, id""",
+   {rs, _ -> rs.getObject(1,UUID::class.java)}, root, capability, kind, root,
+  )
+ }
  fun historical(capability:String,id:UUID,revision:Long):ObjectNode = jdbc.queryForList("select payload_json from medol_management_history where capability=? and id=? and revision=?",capability,id,revision).firstOrNull()?.let {mapper.readTree(it["payload_json"] as String) as ObjectNode} ?: throw IllegalArgumentException("Revision does not exist")
  fun history(capability:String,id:UUID,after:Long,limit:Int):List<Map<String,Any>> {
   require(after>=0 && limit in 1..200)

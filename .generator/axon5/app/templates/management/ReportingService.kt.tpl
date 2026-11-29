@@ -50,7 +50,7 @@ class ReportingService(private val store:ManagementStore,private val mapper:Obje
     definitionFields.forEach {row.set<JsonNode>(it,input.path(it))}
     for(key in listOf("reportKey","versionLabel","providerKey","contractVersion")) require(text(row,key).matches(Regex("[A-Za-z0-9_.-]{1,100}")))
     require(text(row,"reportName").length<=160)
-    require(store.rows("reporting","ReportDefinition").none {it.path("reportVersionId").asText()!=id.toString() && it["reportKey"]==row["reportKey"] && it["versionLabel"]==row["versionLabel"]}) {"Report version already exists"}
+    require(!store.exists("reporting","ReportDefinition","id<>? and ${store.jsonText("reportKey")}=? and ${store.jsonText("versionLabel")}=?",id,row.path("reportKey").asText(),row.path("versionLabel").asText())) {"Report version already exists"}
     val p=requireNotNull(providers[text(row,"providerKey")]) {"Report provider is not installed"};validateReportContract(p.contract)
     require(p.contract.version==text(row,"contractVersion"));require(p.fingerprint.isNotBlank() && p.fingerprint.length<=200);row.put("providerFingerprint",p.fingerprint);row.put("contractJson",mapper.writeValueAsString(p.contract));row.put("state","Draft")
    }

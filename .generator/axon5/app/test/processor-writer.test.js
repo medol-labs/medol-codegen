@@ -85,3 +85,46 @@ for (const tenantEnabled of [false, true]) for (const businessCategory of [true,
     assert.match(processor, /targetId = event\.trainingJobId\.toString\(\)/);
     assert.match(processor, /toastPolicy = NotificationToastPolicy\.DEFAULT/);
 });
+
+test('scheduled processors filter candidates and advance beyond the first page', () => {
+    const fields = [
+        {name: 'itemId', type: 'UUID', cardinality: 'Single', idAttribute: true},
+        {name: 'status', type: 'String', cardinality: 'Single'},
+        {name: 'retryCount', type: 'Int', cardinality: 'Single'},
+    ];
+    const slice = {
+        name: 'ProcessItem', title: 'Process Item', context: 'Operations',
+        commands: [{id: 'process-command', name: 'ProcessItem', title: 'Process Item', fields: [fields[0]]}],
+        events: [],
+        readmodels: [{id: 'items', name: 'Items', title: 'Items', fields}],
+    };
+    const model = {rootPackage: 'tech.medo', contexts: [{name: 'Operations'}], slices: [slice]};
+    configureValueTypes([], model.rootPackage, []);
+    const writes = [];
+    const writer = {
+        ...processorWriterMethods,
+        model,
+        fs: {write: (_, content) => writes.push(content)},
+        _kotlinPath: (path) => path,
+    };
+    const dependencies = [
+        {direction: 'INBOUND', elementType: 'READMODEL', id: 'items'},
+        {direction: 'OUTBOUND', elementType: 'COMMAND', id: 'process-command'},
+    ];
+    writer._writeTodoProcessor(slice, {
+        name: 'ProcessReadyItems', dependencies, metadata: {condition: 'status == READY && retryCount < 3'},
+    });
+
+    assert.match(writes[0], /Sort\.by\("itemId"\)/);
+    assert.match(writes[0], /equals = "READY"/);
+    assert.match(writes[0], /lessThan = 3/);
+    assert.match(writes[0], /todo\.retryCount != null && todo\.retryCount < 3/);
+    assert.match(writes[0], /pageable = pageable\.next\(\)\s+} while \(page\.hasNext\(\)\)/);
+    assert.match(writes[0], /commands\.forEach \{ commandGateway\.send\(it\) \}/);
+
+    writer._writeTodoProcessor(slice, {
+        name: 'ProcessWaitingItems', dependencies, metadata: {condition: 'status == READY || status == WAITING'},
+    });
+    assert.doesNotMatch(writes[1], /equals = "(READY|WAITING)"/);
+    assert.match(writes[1], /todo\.status == "READY" \|\| todo\.status == "WAITING"/);
+});

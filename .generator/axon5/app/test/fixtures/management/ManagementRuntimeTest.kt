@@ -66,6 +66,19 @@ class ManagementRuntimeTest @Autowired constructor(private val organizations:Org
   execute("CancelPositionAssignment","assignmentId" to a,"expectedRevision" to 1)
   assertEquals(1,organizations.currentAssignments(m,end).size)
  }
+ @Test fun assignmentChecksPreserveAdjacentNanosecondIntervals() {
+  setup()
+  val m=member()
+  val p=organizationPosition()
+  val start=Instant.now().plusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusNanos(100)
+  val boundary=start.plusNanos(1)
+  val first=assignment(m,p,start,boundary)
+  val second=assignment(m,p,boundary,boundary.plusNanos(1))
+  assertEquals(first.toString(),organizations.currentAssignments(m,start).single().path("assignmentId").asText())
+  assertEquals(second.toString(),organizations.currentAssignments(m,boundary).single().path("assignmentId").asText())
+  assertThrows(IllegalArgumentException::class.java){assignment(m,p,start,boundary.plusNanos(1))}
+ }
+
  @Test fun transferIsAtomicAndKeepsOldHistory() {
   setup();val m=member();val pos=organizationPosition();val a=assignment(m,pos);val next=UUID.randomUUID();val whenAt=Instant.now().plusSeconds(60)
   assertThrows(IllegalArgumentException::class.java){execute("TransferPositionAssignment","assignmentId" to a,"expectedRevision" to 1,"newAssignmentId" to next,"organizationPositionId" to UUID.randomUUID(),"effectiveAt" to whenAt,"primaryAssignment" to true)}

@@ -3486,4 +3486,4 @@ function syncOptionalValueExpression(field, valueExpression) {
     }
 }
 
-module.exports = {readModelWriterMethods};
+module.exports = {readModelWriterMethods, isCriteriaField, criteriaFilterType};

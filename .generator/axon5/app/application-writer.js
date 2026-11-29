@@ -11,7 +11,7 @@ const {pascal, kebab, safeDatabaseName, safeDatabaseIdentifier, safeIdentifier, 
 const {manualInfrastructurePortPathForCommand} = require('./infrastructure-port-writer');
 const {writeMetadataSupport} = require('./metadata-support');
 const {cleanupOperationAudit} = require('./operation-audit-writer');
-const {tenantTestFixture, writeTenantRuntimeContract, writeTenantBootstrap} = require('./tenant-support');
+const {tenantScoped, tenantTestFixture, writeTenantRuntimeContract, writeTenantBootstrap} = require('./tenant-support');
 const {writeTenantMigrations} = require('./tenant-schema');
 const {actorSecurityModel, iamSecurityContract} = require('./security-model');
 const {
@@ -466,6 +466,8 @@ ${beanMethods}
                 rootPackage: this.model.rootPackage,
                 security,
                 dataAccessEnabled: require('./access-policy').dataAccessEnabled(model),
+                iamTenantScoped: tenantScoped(model, IAM_CONTEXT),
+                iamControlScoped: Boolean(model.tenancy) && !tenantScoped(model, IAM_CONTEXT),
                 iam
             });
         });

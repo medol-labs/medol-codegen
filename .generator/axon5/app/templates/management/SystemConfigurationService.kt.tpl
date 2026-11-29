@@ -78,15 +78,24 @@ class SystemConfigurationService(private val store:ManagementStore,private val m
   p.validate(values.mapValues {it.value.deepCopy<JsonNode>()})
   return ConfigurationSnapshot(p.groupKey,p.version,app?.path("revision")?.asLong() ?: 0,tenant?.path("revision")?.asLong() ?: 0,values,sources)
  }
- private fun sets(group:String)=store.rows(capability,"ConfigurationSet").filter {it.path("groupKey").asText()==group}
+ private val scopePredicate get() =
+  "${store.jsonText("groupKey")}=? and ${store.jsonText("scopeType")}=? and ${store.jsonText("scopeId")}=?"
+
+ private fun applicationSet(group:String):ObjectNode? =
+  store.first(capability,"ConfigurationSet",scopePredicate,group,"APPLICATION","application")
+
  private fun checkAll(p:ConfigurationDefinitionProvider,candidate:ObjectNode) {
-  val rows=sets(p.groupKey).filter {it.path("configurationSetId")!=candidate.path("configurationSetId")}+listOf(candidate)
-  val app=rows.firstOrNull {it.path("scopeType").asText()=="APPLICATION"}
-  // Validate compatibility under the current definition without silently migrating other sets.
-  // Reads still require their stored definitionVersion to match.
+  val applicationChange=candidate.path("scopeType").asText()=="APPLICATION"
+  val app=if(applicationChange) candidate else applicationSet(p.groupKey)
+  // Providers can validate arbitrary merged values. Only affected tenant overrides are streamed.
   effective(p,app,null,false)
-  val tenants=if(candidate.path("scopeType").asText()=="TENANT") listOf(candidate) else rows.filter {it.path("scopeType").asText()=="TENANT"}
-  tenants.forEach {effective(p,app,it,false)}
+  if(applicationChange) {
+   store.forEachMatching(capability,"ConfigurationSet",
+    "${store.jsonText("groupKey")}=? and ${store.jsonText("scopeType")}='TENANT'",p.groupKey,
+   ) {effective(p,app,it,false)}
+  } else {
+   effective(p,app,candidate,false)
+  }
  }
  fun execute(operation:String,input:JsonNode,actor:String):Unit=store.locked(capability) {
   val id=UUID.fromString(required(input,"configurationSetId"));val reason=required(input,"reason");require(reason.length<=1000)
@@ -100,7 +109,7 @@ class SystemConfigurationService(private val store:ManagementStore,private val m
   if(create) {
    row.put("definitionVersion",p.version);row.put("valuesJson",mapper.writeValueAsString(parse(row.path("valuesJson").asText())))
    if(existing!=null) {require(listOf("groupKey","scopeType","scopeId","valuesJson","definitionVersion").all {existing[it]==row[it]}) {"Configuration ID already exists with different data"};return@locked}
-   require(sets(p.groupKey).none {it.path("scopeType")==row.path("scopeType") && it.path("scopeId")==row.path("scopeId")}) {"Configuration scope already exists"}
+   require(!store.exists(capability,"ConfigurationSet",scopePredicate,p.groupKey,row.path("scopeType").asText(),row.path("scopeId").asText())) {"Configuration scope already exists"}
   } else {
    require(input.path("expectedRevision").isIntegralNumber && input.path("expectedRevision").asLong()==row.path("revision").asLong()) {"Revision conflict"}
    when(operation) {
@@ -121,8 +130,8 @@ class SystemConfigurationService(private val store:ManagementStore,private val m
  /** Fresh authoritative read on every call. No distributed stale-value cache; pin this snapshot for long jobs. */
  fun resolve(group:String,tenantId:String?,actor:String):ConfigurationSnapshot=store.locked(capability) {
   scope(if(tenantId==null) "APPLICATION" else "TENANT",tenantId ?: "application",actor)
-  val rows=sets(group)
-  effective(provider(group),rows.firstOrNull {it.path("scopeType").asText()=="APPLICATION"},tenantId?.let {id->rows.firstOrNull {it.path("scopeType").asText()=="TENANT" && it.path("scopeId").asText()==id}})
+  val tenant=tenantId?.let {store.first(capability,"ConfigurationSet",scopePredicate,group,"TENANT",it)}
+  effective(provider(group),applicationSet(group),tenant)
  }
  fun definitions()=providers.values.map {mapOf("groupKey" to it.groupKey,"version" to it.version,"definitions" to it.definitions)}
  fun history(id:UUID,actor:String,after:Long,limit:Int)=store.locked(capability) {

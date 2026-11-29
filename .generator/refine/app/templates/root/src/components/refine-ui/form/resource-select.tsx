@@ -215,9 +215,9 @@ export const ResourceSelect = React.forwardRef<
       resource,
       value,
       onValueChange,
-      placeholder = "Select",
-      loadingPlaceholder = "Loading...",
-      emptyPlaceholder = "No options",
+      placeholder: providedPlaceholder,
+      loadingPlaceholder: providedLoadingPlaceholder,
+      emptyPlaceholder: providedEmptyPlaceholder,
       disabled,
       optionLabel,
       optionValue,
@@ -239,6 +239,9 @@ export const ResourceSelect = React.forwardRef<
     ref,
   ) => {
     const t = useTranslate();
+    const placeholder = providedPlaceholder ?? t("form.placeholder.select", "Select");
+    const loadingPlaceholder = providedLoadingPlaceholder ?? t("form.placeholder.loading", "Loading…");
+    const emptyPlaceholder = providedEmptyPlaceholder ?? t("form.placeholder.noOptions", "No options");
     const { dictionaryLabel } = useDictionaryTranslation();
     const select = useSelect<BaseRecord>({
       resource,
@@ -346,10 +349,10 @@ export const ResourceMultiSelect = React.forwardRef<
       resource,
       value,
       onValueChange,
-      placeholder = "Select",
-      searchPlaceholder = "Search...",
-      loadingPlaceholder = "Loading...",
-      emptyPlaceholder = "No options",
+      placeholder: providedPlaceholder,
+      searchPlaceholder: providedSearchPlaceholder,
+      loadingPlaceholder: providedLoadingPlaceholder,
+      emptyPlaceholder: providedEmptyPlaceholder,
       disabled,
       optionLabel,
       optionValue,
@@ -371,7 +374,11 @@ export const ResourceMultiSelect = React.forwardRef<
     ref,
   ) => {
     const t = useTranslate();
+    const placeholder = providedPlaceholder ?? t("form.placeholder.select", "Select");
+    const loadingPlaceholder = providedLoadingPlaceholder ?? t("form.placeholder.loading", "Loading…");
+    const emptyPlaceholder = providedEmptyPlaceholder ?? t("form.placeholder.noOptions", "No options");
     const { dictionaryLabel } = useDictionaryTranslation();
+    const searchPlaceholder = providedSearchPlaceholder ?? t("form.placeholder.search", "Search…");
     const [open, setOpen] = React.useState(false);
     const currentValue = Array.isArray(value) ? value : [];
     const selectedOptionCache = React.useRef(

@@ -140,10 +140,10 @@ export const <%= command.pageComponent %> = () => {
 <% if (field.json) { -%>
                     value={typeof field.value === "string" ? field.value : JSON.stringify(field.value ?? <%- field.jsonEmptyValue %>, null, 2)}
                     onChange={(event) => field.onChange(event.target.value)}
-                    placeholder={<%- JSON.stringify(field.placeholder) %>}
+                    placeholder={t("<%= field.placeholderKey %>", <%- JSON.stringify(field.placeholder ?? "") %>)}
 <% } else { -%>
                     value={field.value || ""}
-                    placeholder={<%- JSON.stringify(field.placeholder) %>}
+                    placeholder={t("<%= field.placeholderKey %>", <%- JSON.stringify(field.placeholder ?? "") %>)}
 <% } -%>
 <% if (field.rows) { -%>
                     rows={<%= field.rows %>}

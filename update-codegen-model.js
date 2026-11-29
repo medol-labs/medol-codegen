@@ -14,13 +14,13 @@ Options:
       --url <url>            Full CodegenModel endpoint URL.
       --workspace-id <id>    Medol workspace id. Omit to export the current workspace.
       --version-id <id>      Medol workspace version id.
-      --locale <locale>      Include stored Medol translations for the locale.
+      --locale <locale>      Refresh one locale instead of all available locales.
       --language <locale>    Alias for --locale.
-      --translations <path>  Merge a local translation bundle after fetching.
+      --translations <path>  Overlay a local translation bundle on the sync output.
   -o, --output <path>        Output file. Default: /workspace/.medol/codegen-model.json
       --source-output <path> MEDOL source output file. Default: alongside --output as source.medol
       --no-source            Do not download the MEDOL source document.
-      --stdout               Print JSON to stdout instead of writing a file.
+      --stdout               Print only the model to stdout, without writing files.
       --list-workspaces      List workspaces from the Medol service.
   -h, --help                 Show this help.
 
@@ -122,15 +122,12 @@ function parseArgs(argv) {
 }
 
 function endpointUrl(options) {
-  if (options.url) return new URL(options.url);
-
-  const url = new URL(
-    options.listWorkspaces
-      ? "/api/modeling/workspaces"
-      : "/api/modeling/codegen-model",
+  const url = options.url ? new URL(options.url) : new URL(
+    options.listWorkspaces ? "/api/modeling/workspaces" : "/api/modeling/codegen-model",
     options.baseUrl
   );
   if (!options.listWorkspaces) {
+    url.searchParams.set("translationBundle", "true");
     if (options.workspaceId) url.searchParams.set("workspaceId", options.workspaceId);
     if (options.versionId) url.searchParams.set("versionId", options.versionId);
     if (options.locale) url.searchParams.set("locale", options.locale);
@@ -182,54 +179,69 @@ async function main() {
 
   const url = endpointUrl(options);
   const response = await readJsonResponse(url);
-  let json = response.json;
   if (options.listWorkspaces) {
-    printWorkspaces(json);
+    printWorkspaces(response.json);
     return;
   }
 
-  const output = path.resolve(process.cwd(), options.output);
-  const sourceOutput = path.resolve(
-    process.cwd(),
-    options.sourceOutput || path.join(path.dirname(options.output), "source.medol")
-  );
-  const localTranslations = loadLocalTranslationBundle({
-    cwd: process.cwd(),
-    output,
-    locale: options.locale,
-    translationsPath: options.translationsPath,
-  });
-  if (localTranslations) {
-    json = withTranslationBundle(json, localTranslations.bundle, {
-      localOverrides: localTranslations.explicit,
-    });
-    console.error(`Merged translations from ${localTranslations.paths.join(", ")}`);
+  const { model, translationBundle } = response.json;
+  if (!model || !Array.isArray(model.slices) || !translationBundle?.translations
+      || typeof translationBundle.sourceHash !== "string") {
+    throw new Error("The MEDOL server did not return a separate translation bundle. Upgrade MEDOL before running update.");
   }
-  reportLocaleStatus(json, options.locale);
-
-  const content = `${JSON.stringify(json, null, 2)}\n`;
+  const expectedModelHash = model.metadata?.source?.sha256;
+  if (expectedModelHash && expectedModelHash !== translationBundle.sourceHash) {
+    throw new Error("MEDOL model and translations refer to different sources.");
+  }
+  const { translations: _translations, locales: _locales, defaultLocale: _defaultLocale, ...cleanModel } = model;
+  const content = stringify(cleanModel);
   if (options.stdout) {
     process.stdout.write(content);
     return;
   }
 
+  const output = path.resolve(process.cwd(), options.output);
+  const translationOutput = path.join(path.dirname(output), "model-translations.json");
+  const sourceOutput = path.resolve(process.cwd(), options.sourceOutput || path.join(path.dirname(output), "source.medol"));
+  const requestedLocale = url.searchParams.get("locale") ?? url.searchParams.get("language");
+  const translations = { ...translationBundle.translations };
+
+  if (requestedLocale && fs.existsSync(translationOutput)) {
+    const previous = readFileJson(translationOutput);
+    const otherLocales = Object.entries(previous.translations ?? {}).filter(([locale]) => locale !== requestedLocale);
+    if (otherLocales.length && previous.sourceHash !== translationBundle.sourceHash) {
+      throw new Error("Source changed since the last translation sync. Run update without --locale to refresh all languages together.");
+    }
+    for (const [locale, entries] of otherLocales) translations[locale] = entries;
+  }
+
+  if (options.translationsPath) {
+    const local = readFileJson(path.resolve(options.translationsPath));
+    const overrides = (local.codegen ?? local).translations;
+    if (!overrides || typeof overrides !== "object") throw new Error("Invalid translation override bundle.");
+    for (const [locale, entries] of Object.entries(overrides)) {
+      translations[locale] = { ...translations[locale], ...entries };
+    }
+  }
+  const synchronized = { sourceHash: translationBundle.sourceHash, locales: Object.keys(translations), translations };
+
   // Finish both downloads and validate the exact UTF-8 bytes before changing either file.
   const source = options.source ? await readMedolSource(options, response.headers) : undefined;
-  const expectedHash = json.metadata?.source?.sha256;
+  const expectedHash = expectedModelHash ?? translationBundle.sourceHash;
   if (source !== undefined && expectedHash !== undefined
       && createHash('sha256').update(source, 'utf8').digest('hex') !== expectedHash) {
     throw new Error('MEDOL source SHA-256 does not match exported model metadata; no outputs were written.');
   }
-  if (options.source && output === sourceOutput) throw new Error('Model and source output paths must differ.');
-  fs.mkdirSync(path.dirname(output), { recursive: true });
-  fs.writeFileSync(output, content);
-  console.error(`Wrote ${output}`);
-
-  if (options.source) {
-    fs.mkdirSync(path.dirname(sourceOutput), { recursive: true });
-    fs.writeFileSync(sourceOutput, source);
-    console.error(`Wrote ${sourceOutput}`);
+  const files = [[translationOutput, stringify(synchronized)]];
+  if (options.source) files.push([sourceOutput, source]);
+  files.push([output, content]);
+  if (new Set(files.map(([file]) => file)).size !== files.length) throw new Error("Model, source and translation paths must differ.");
+  writeOutputs(files);
+  for (const [locale, entries] of Object.entries(translations)) {
+    console.error(`Included ${Object.keys(entries).length} ${locale} translations.`);
   }
+  if (!Object.keys(translations).length) console.error("No stored translations matched the exported model.");
+
 }
 
 async function readMedolSource(options, codegenHeaders) {
@@ -255,128 +267,27 @@ function sourceEndpointUrl(options, workspaceId, versionId) {
   return new URL(path, options.baseUrl);
 }
 
-function loadLocalTranslationBundle(options) {
-  const paths = localTranslationCandidates(options)
-    .filter((candidate) => fs.existsSync(candidate));
-  if (paths.length === 0) return undefined;
-
-  const bundles = paths
-    .map((candidate) => normalizeTranslationBundle(readFileJson(candidate)))
-    .filter((bundle) => hasRelevantTranslations(bundle, options.locale));
-  if (bundles.length === 0) return undefined;
-
-  return {
-    paths,
-    bundle: mergeTranslationBundles(bundles),
-    explicit: Boolean(options.translationsPath),
-  };
-}
-
-function localTranslationCandidates(options) {
-  if (options.translationsPath) {
-    const explicit = path.resolve(options.cwd, options.translationsPath);
-    if (!fs.existsSync(explicit)) {
-      throw new Error(`Translations file was not found: ${explicit}`);
-    }
-    return [explicit];
-  }
-
-  const roots = Array.from(new Set([
-    path.dirname(options.output),
-    options.cwd,
-  ]));
-  const names = [
-    "translations.json",
-    "model-translations.json",
-    ...(options.locale ? [`model-translations.${options.locale}.json`] : []),
-  ];
-  const candidates = roots.flatMap((root) => [
-    options.output,
-    ...names.map((name) => path.join(root, name)),
-  ]);
-  return Array.from(new Set(candidates));
-}
+const stringify = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
 function readFileJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-function normalizeTranslationBundle(bundle) {
-  if (!bundle || typeof bundle !== "object") return undefined;
-  const source = bundle.codegen && typeof bundle.codegen === "object"
-    ? bundle.codegen
-    : bundle;
-  const translations = source.translations && typeof source.translations === "object"
-    ? source.translations
-    : undefined;
-  if (!translations) return undefined;
-  return {
-    translations,
-    ...(Array.isArray(source.locales) ? { locales: source.locales } : {}),
-    ...(typeof source.defaultLocale === "string" ? { defaultLocale: source.defaultLocale } : {}),
-  };
-}
-
-function hasRelevantTranslations(bundle, locale) {
-  if (!bundle) return false;
-  if (locale) {
-    return Object.keys(bundle.translations?.[locale] ?? {}).length > 0;
-  }
-  return Object.values(bundle.translations ?? {})
-    .some((translations) => Object.keys(translations ?? {}).length > 0);
-}
-
-function withTranslationBundle(model, bundle, options = {}) {
-  const translations = options.localOverrides
-    ? mergeTranslationMaps(model.translations, bundle.translations)
-    : mergeTranslationMaps(bundle.translations, model.translations);
-  const locales = [
-    ...(model.locales ?? []),
-    ...(bundle.locales ?? Object.keys(bundle.translations ?? {})),
-  ].filter(Boolean);
-  return {
-    ...model,
-    translations,
-    ...(locales.length > 0 ? { locales: Array.from(new Set(locales)) } : {}),
-    defaultLocale: model.defaultLocale ?? bundle.defaultLocale,
-  };
-}
-
-function mergeTranslationBundles(bundles) {
-  return bundles.reduce((merged, bundle) => ({
-    translations: mergeTranslationMaps(merged.translations, bundle.translations),
-    locales: Array.from(new Set([
-      ...(merged.locales ?? []),
-      ...(bundle.locales ?? Object.keys(bundle.translations ?? {})),
-    ].filter(Boolean))),
-    defaultLocale: bundle.defaultLocale ?? merged.defaultLocale,
-  }), {
-    translations: {},
-    locales: [],
-    defaultLocale: undefined,
-  });
-}
-
-function mergeTranslationMaps(...translationMaps) {
-  const merged = {};
-  translationMaps.filter(Boolean).forEach((translationMap) => {
-    Object.entries(translationMap).forEach(([locale, translations]) => {
-      merged[locale] = {
-        ...(merged[locale] ?? {}),
-        ...(translations ?? {}),
-      };
-    });
-  });
-  return merged;
-}
-
-function reportLocaleStatus(model, locale) {
-  if (!locale) return;
-  const count = Object.keys(model.translations?.[locale] ?? {}).length;
-  if (count === 0) {
-    console.error(`Warning: requested locale ${locale}, but no translations were returned or merged. Generate/store Medol model translations first, or provide translations.json / model-translations.${locale}.json / --translations <path>.`);
-  } else {
-    console.error(`Included ${count} ${locale} translations.`);
+function writeOutputs(files) {
+  const staged = [];
+  try {
+    for (const [file, content] of files) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, content, { flag: "wx" });
+      staged.push([temp, file]);
+    }
+    for (const [temp, file] of staged) {
+      fs.renameSync(temp, file);
+      console.error(`Wrote ${file}`);
+    }
+  } finally {
+    for (const [temp] of staged) fs.rmSync(temp, { force: true });
   }
 }
 

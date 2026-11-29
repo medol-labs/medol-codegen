@@ -362,6 +362,8 @@ export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
     }
   }, [currentLocale, setLocale]);
 
+  if (supportedLocales.length <= 1) return null;
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -457,7 +459,11 @@ function localeLabel(locale: SupportedLocale) {
   const normalized = locale.toLowerCase();
   if (normalized === "en") return "English";
   if (normalized === "zh-cn") return "中文";
-  return locale;
+  try {
+    return new Intl.DisplayNames([locale], { type: "language" }).of(locale) ?? locale;
+  } catch {
+    return locale;
+  }
 }
 
 Header.displayName = "Header";

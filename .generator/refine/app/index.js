@@ -123,7 +123,22 @@ const RefineGenerator = class extends Generator {
         this.argument('appname', { type: String, required: false });
 
         this.workspace = loadMedolWorkspace(this.env.cwd, this.opts);
-        const loaded = loadGeneratorModel(this.env.cwd, this.opts);
+        const i18n = this.workspace.config.generators?.refine?.i18n ?? {};
+        const mode = process.env.CODEGEN_UI_I18N;
+        if (mode && mode !== 'off' && mode !== 'on') throw new Error('CODEGEN_UI_I18N must be on or off.');
+        this.i18nOptions = {
+            ...i18n,
+            enabled: mode ? mode === 'on' : i18n.enabled,
+            locale: process.env.CODEGEN_UI_LOCALE ?? i18n.locale
+        };
+        for (const key of ['locale', 'defaultLocale']) {
+            const locale = this.i18nOptions[key];
+            if (locale !== undefined) {
+                if (typeof locale !== 'string' || !locale.trim()) throw new Error(`Refine i18n ${key} must be a language tag.`);
+                this.i18nOptions[key] = Intl.getCanonicalLocales(locale)[0];
+            }
+        }
+        const loaded = loadGeneratorModel(this.env.cwd, { ...this.opts, skipTranslations: this.i18nOptions.enabled === false });
         config = loaded.config;
         codegenModel = withExternalDictionaryI18n(loaded.codegenModel, this.env.cwd);
 
@@ -211,7 +226,7 @@ const RefineGenerator = class extends Generator {
     _writeFrontendApplication(frontendApp) {
         if (this.answers.generatorType === 'Skeleton') {
             this._writeSkeleton(frontendApp);
-            const model = buildFrontendModel(codegenModel, undefined, { frontendApp });
+            const model = buildFrontendModel(codegenModel, undefined, { frontendApp, i18n: this.i18nOptions });
             logGenerationWarnings(this, model.generationWarnings);
             require('./ai-capability-model').writeCapabilities(this, model.frontendSource, model);
             this._writeDomainModel(buildDomainModel(model.frontendSource));
@@ -223,7 +238,7 @@ const RefineGenerator = class extends Generator {
         const selectedCommandKeys = this.answers.allCommands
             ? undefined
             : normalizeSelectedCommands(this.answers.commands);
-        const model = buildFrontendModel(codegenModel, selectedCommandKeys, { frontendApp });
+        const model = buildFrontendModel(codegenModel, selectedCommandKeys, { frontendApp, i18n: this.i18nOptions });
         logGenerationWarnings(this, model.generationWarnings);
         this._writeFrameworkComponents();
         require('./ai-capability-model').writeCapabilities(this, model.frontendSource, model);
@@ -512,7 +527,7 @@ const RefineGenerator = class extends Generator {
     }
 
     _writeSkeleton(frontendApp) {
-        const model = buildFrontendModel(codegenModel, undefined, { frontendApp });
+        const model = buildFrontendModel(codegenModel, undefined, { frontendApp, i18n: this.i18nOptions });
         const appName = model.frontendApplication?.name ?? codegenModel?.domain ?? 'frontend-foundation';
         const {brand, i18n} = model;
         const appTitle = i18n.messages[i18n.defaultLocale]?.['app.brand.title'] ?? brand.title;

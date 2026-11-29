@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { InputPassword } from "@/components/refine-ui/form/input-password";
+import { LanguageSwitcher } from "@/components/refine-ui/layout/header";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -22,6 +23,7 @@ import {
   useNotification,
   useRefineOptions,
   useRegister,
+  useTranslate,
 } from "@refinedev/core";
 
 export const SignUpForm = () => {
@@ -36,7 +38,8 @@ export const SignUpForm = () => {
 
   const { title } = useRefineOptions();
 
-  const { mutate: register } = useRegister();
+  const { mutate: register, isPending } = useRegister();
+  const t = useTranslate();
   const isLocalAuth = authProviderMode() === "local";
 
   const handleSignUp = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -45,9 +48,8 @@ export const SignUpForm = () => {
     if (password !== confirmPassword) {
       open?.({
         type: "error",
-        message: "Passwords don't match",
-        description:
-          "Please make sure both password fields contain the same value.",
+        message: t("auth.adminSetup.passwordMismatch", "Passwords don't match"),
+        description: t("auth.adminSetup.passwordMismatchDescription", "Please make sure both password fields contain the same value."),
       });
 
       return;
@@ -84,6 +86,9 @@ export const SignUpForm = () => {
         "min-h-svh"
       )}
     >
+      <div className={cn("fixed", "right-4", "top-4")}>
+        <LanguageSwitcher />
+      </div>
       <div className={cn("flex", "items-center", "justify-center")}>
         {title.icon && (
           <div
@@ -113,14 +118,14 @@ export const SignUpForm = () => {
               "font-semibold"
             )}
           >
-            Setup admin
+            {t("auth.signIn.setupAdmin", "Setup admin")}
           </CardTitle>
           <CardDescription
             className={cn("text-muted-foreground", "font-medium")}
           >
             {isLocalAuth
-              ? "Initialize the local administrator account"
-              : "Bind the current Supabase user as administrator"}
+              ? t("auth.adminSetup.localDescription", "Initialize the local administrator account")
+              : t("auth.adminSetup.supabaseDescription", "Bind the current Supabase user as administrator")}
           </CardDescription>
         </CardHeader>
 
@@ -130,7 +135,7 @@ export const SignUpForm = () => {
           <form onSubmit={handleSignUp}>
             {isLocalAuth && (
               <div className={cn("flex", "flex-col", "gap-2")}>
-                <Label htmlFor="email">Username</Label>
+                <Label htmlFor="email">{t("auth.fields.username", "Username")}</Label>
                 <Input
                   id="email"
                   type="text"
@@ -151,7 +156,7 @@ export const SignUpForm = () => {
                 isLocalAuth && "mt-6"
               )}
             >
-              <Label htmlFor="setupToken">Setup token</Label>
+              <Label htmlFor="setupToken">{t("auth.adminSetup.setupToken", "Setup token")}</Label>
               <Input
                 id="setupToken"
                 type="password"
@@ -166,7 +171,7 @@ export const SignUpForm = () => {
                 <div
                   className={cn("relative", "flex", "flex-col", "gap-2", "mt-6")}
                 >
-                  <Label htmlFor="password">Password</Label>
+                  <Label htmlFor="password">{t("auth.fields.password", "Password")}</Label>
                   <InputPassword
                     id="password"
                     value={password}
@@ -178,7 +183,7 @@ export const SignUpForm = () => {
               <div
                 className={cn("relative", "flex", "flex-col", "gap-2", "mt-6")}
               >
-                <Label htmlFor="confirmPassword">Confirm password</Label>
+                <Label htmlFor="confirmPassword">{t("auth.adminSetup.confirmPassword", "Confirm password")}</Label>
                 <InputPassword
                   id="confirmPassword"
                   value={confirmPassword}
@@ -191,17 +196,18 @@ export const SignUpForm = () => {
 
             <Button
               type="submit"
+              disabled={isPending}
               size="lg"
               className={cn("w-full", "mt-6")}
             >
-              Initialize admin
+              {isPending ? t("auth.adminSetup.submitting", "Initializing…") : t("auth.adminSetup.submit", "Initialize admin")}
             </Button>
 
             {false && !isLocalAuth && (
               <>
                 <div className={cn("flex", "items-center", "gap-4", "mt-6")}>
                   <Separator className={cn("flex-1")} />
-                  <span className={cn("text-sm", "text-muted-foreground")}>or</span>
+                  <span className={cn("text-sm", "text-muted-foreground")}>{t("auth.signIn.or", "or")}</span>
                   <Separator className={cn("flex-1")} />
                 </div>
 
@@ -261,7 +267,7 @@ export const SignUpForm = () => {
         <CardFooter>
           <div className={cn("w-full", "text-center text-sm")}>
             <span className={cn("text-sm", "text-muted-foreground")}>
-              Have an account?{" "}
+              {t("auth.adminSetup.haveAccount", "Have an account?")}{" "}
             </span>
             <Link
               to="/login"
@@ -272,7 +278,7 @@ export const SignUpForm = () => {
                 "underline"
               )}
             >
-              Sign in
+              {t("auth.signIn.submit", "Sign in")}
             </Link>
           </div>
         </CardFooter>

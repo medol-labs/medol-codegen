@@ -10,6 +10,7 @@ import {
   storeLocalAuth,
   validateCurrentSession,
 } from "./api-auth";
+import { i18nProvider } from "./i18n";
 import { supabaseClient } from "./supabase-client";
 
 const readErrorMessage = async (response: Response, fallback: string) => {
@@ -23,6 +24,37 @@ const readErrorMessage = async (response: Response, fallback: string) => {
     return payload.detail || payload.title || payload.message || text;
   } catch {
     return text;
+  }
+};
+
+const t = (key: string, fallback: string) => i18nProvider.translate(key, {}, fallback);
+
+const adminSetupFailure = (name = t("auth.adminSetup.tryAgain", "Please try again later.")) => ({
+  success: false as const,
+  error: { message: t("auth.adminSetup.failed", "Admin setup failed"), name },
+});
+
+const adminSetupResponseFailure = async (response: Response) => {
+  const detail = await readErrorMessage(response, "");
+  if (detail === "Invalid admin setup token.") {
+    return adminSetupFailure(t("auth.adminSetup.invalidToken", detail));
+  }
+  if (detail === "Admin setup token is not configured.") {
+    return adminSetupFailure(t("auth.adminSetup.missingTokenConfig", detail));
+  }
+  switch (response.status) {
+    case 400:
+      return adminSetupFailure(t("auth.adminSetup.invalidInput", "Check the administrator details and try again."));
+    case 401:
+      return adminSetupFailure(authProviderMode() === "local"
+        ? t("auth.adminSetup.invalidToken", "Invalid admin setup token.")
+        : t("auth.adminSetup.signInToSupabase", "Sign in with the Supabase administrator account first."));
+    case 404:
+      return adminSetupFailure(t("auth.adminSetup.disabled", "Admin setup is disabled."));
+    case 409:
+      return adminSetupFailure(t("auth.adminSetup.alreadyInitialized", "Admin account is already initialized."));
+    default:
+      return adminSetupFailure();
   }
 };
 
@@ -149,29 +181,19 @@ const authProvider: AuthProvider = {
         });
 
         if (!response.ok) {
-          const message = await readErrorMessage(response, "Admin setup is disabled or already completed");
-          return {
-            success: false,
-            error: {
-              message: "Admin setup failed",
-              name: message || "Admin setup is disabled or already completed",
-            },
-          };
+          return await adminSetupResponseFailure(response);
         }
 
         return {
           success: true,
           redirectTo: "/login",
           successNotification: {
-            message: "Admin account initialized",
-            description: "You can now sign in with the administrator account.",
+            message: t("auth.adminSetup.success", "Admin account initialized"),
+            description: t("auth.adminSetup.localSuccess", "You can now sign in with the administrator account."),
           },
         };
-      } catch (error: any) {
-        return {
-          success: false,
-          error,
-        };
+      } catch {
+        return adminSetupFailure();
       }
     }
 
@@ -180,13 +202,7 @@ const authProvider: AuthProvider = {
       const token = data.session?.access_token;
 
       if (!token) {
-        return {
-          success: false,
-          error: {
-            message: "Admin setup failed",
-            name: "Sign in with the Supabase administrator account first",
-          },
-        };
+        return adminSetupFailure(t("auth.adminSetup.signInToSupabase", "Sign in with the Supabase administrator account first."));
       }
 
       const response = await fetch(`${authBackendBaseUrl()}/api/auth/setup-supabase-admin`, {
@@ -201,14 +217,7 @@ const authProvider: AuthProvider = {
       });
 
       if (!response.ok) {
-        const message = await readErrorMessage(response, "Admin setup is disabled or already completed");
-        return {
-          success: false,
-          error: {
-            message: "Admin setup failed",
-            name: message || "Admin setup is disabled or already completed",
-          },
-        };
+        return await adminSetupResponseFailure(response);
       }
 
       await fetchCurrentUser();
@@ -217,24 +226,13 @@ const authProvider: AuthProvider = {
         success: true,
         redirectTo: "/",
         successNotification: {
-          message: "Admin account initialized",
-          description: "The current Supabase user is now the administrator.",
+          message: t("auth.adminSetup.success", "Admin account initialized"),
+          description: t("auth.adminSetup.supabaseSuccess", "The current Supabase user is now the administrator."),
         },
       };
-    } catch (error: any) {
-      return {
-        success: false,
-        error,
-      };
+    } catch {
+      return adminSetupFailure();
     }
-
-    return {
-      success: false,
-      error: {
-        message: "Admin setup failed",
-        name: "Admin setup is disabled or already completed",
-      },
-    };
   },
   forgotPassword: async ({ email }) => {
     if (authProviderMode() === "local") {

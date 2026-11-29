@@ -132,7 +132,9 @@ export const <%= resource.component %>List = () => {
 <% if (field.dictionary) { -%>
           dictionaryCode: "<%= field.dictionary %>",
 <% } -%>
-          placeholder: <%- JSON.stringify(field.placeholder) %>,
+<% if (field.placeholder) { -%>
+          placeholder: t("<%= field.placeholderKey %>", <%- JSON.stringify(field.placeholder) %>),
+<% } -%>
           variant: "<%= field.filterVariant %>",
 <% if (field.filterOperator) { -%>
           filterOperator: "<%= field.filterOperator %>",

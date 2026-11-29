@@ -12,11 +12,12 @@ function loadGeneratorModel(cwd, options = {}) {
     const workspace = loadMedolWorkspace(cwd, options);
     const codegenModelPath = workspace.codegenModelPath;
     const configPath = `${cwd}/config.json`;
-    const translationBundle = loadTranslationBundle(cwd, workspace);
 
     if (fs.existsSync(codegenModelPath)) {
         const rawCodegenModel = readJson(codegenModelPath);
         require('./generation-provenance').validateModelSource(rawCodegenModel, codegenModelPath);
+        const translationBundle = options.skipTranslations ? undefined
+            : loadTranslationBundle(cwd, workspace, rawCodegenModel.metadata?.source?.sha256);
         const codegenModel = withTranslationBundle(fromCodegenModel(rawCodegenModel), translationBundle);
         return {
             inputKind: 'codegen-model',
@@ -33,6 +34,7 @@ function loadGeneratorModel(cwd, options = {}) {
     }
 
     const rawConfig = readJson(configPath);
+    const translationBundle = options.skipTranslations ? undefined : loadTranslationBundle(cwd, workspace);
     const codegenModel = withTranslationBundle(fromConfig(rawConfig), translationBundle);
     return {
         inputKind: 'config',
@@ -48,10 +50,16 @@ function readJson(path) {
     return JSON.parse(fs.readFileSync(path, 'utf8'));
 }
 
-function loadTranslationBundle(cwd, workspace = {}) {
+function loadTranslationBundle(cwd, workspace = {}, sourceHash) {
     const bundles = translationBundleCandidates(cwd, workspace)
         .filter((candidate) => fs.existsSync(candidate))
-        .map((candidate) => normalizeTranslationBundle(readJson(candidate)))
+        .map((candidate) => {
+            const bundle = readJson(candidate);
+            if (bundle.sourceHash && sourceHash && bundle.sourceHash !== sourceHash) {
+                throw new Error(`Translation bundle ${candidate} belongs to a different model source. Run update to refresh translations.`);
+            }
+            return normalizeTranslationBundle(bundle);
+        })
         .filter(Boolean);
     if (bundles.length === 0) {
         return undefined;
@@ -102,20 +110,15 @@ function withTranslationBundle(codegenModel, translationBundle) {
 }
 
 function translationBundleCandidates(cwd, workspace = {}) {
-    const fixed = [
-        workspace.translationsPath,
-        `${cwd}/.medol/translations.json`,
-        `${cwd}/.medol/model-translations.json`,
-        `${cwd}/translations.json`,
-        `${cwd}/model-translations.json`
-    ].filter(Boolean);
-    const directories = [`${cwd}/.medol`, cwd].filter((directory) => fs.existsSync(directory));
-    const localeBundles = directories.length > 0
-        ? directories.flatMap((directory) => fs.readdirSync(directory)
-            .filter((file) => /^model-translations\..+\.json$/.test(file))
-            .map((file) => path.join(directory, file)))
-        : [];
-    return Array.from(new Set([...fixed, ...localeBundles]));
+    const modelDirectory = workspace.codegenModelPath ? path.dirname(workspace.codegenModelPath) : path.join(cwd, '.medol');
+    const directories = [...new Set([modelDirectory, path.join(cwd, '.medol'), cwd])]
+        .filter(directory => fs.existsSync(directory));
+    const synced = directories.flatMap(directory => fs.readdirSync(directory).sort()
+        .filter(file => /^model-translations(?:\..+)?\.json$/.test(file))
+        .map(file => path.join(directory, file)));
+    const authored = directories.map(directory => path.join(directory, 'translations.json'));
+    const candidates = [...synced, ...authored, workspace.translationsPath].filter(Boolean);
+    return [...new Set(candidates.map(candidate => path.resolve(candidate)))];
 }
 
 function mergeTranslationBundles(bundles) {

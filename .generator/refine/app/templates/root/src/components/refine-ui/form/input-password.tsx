@@ -3,11 +3,13 @@
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { Eye, EyeOff } from "lucide-react";
+import { useTranslate } from "@refinedev/core";
 import { useState } from "react";
 
 type InputPasswordProps = React.ComponentProps<"input">;
 
 export const InputPassword = ({ className, ...props }: InputPasswordProps) => {
+  const t = useTranslate();
   const [showPassword, setShowPassword] = useState(false);
 
   return (
@@ -19,6 +21,7 @@ export const InputPassword = ({ className, ...props }: InputPasswordProps) => {
       />
       <button
         type="button"
+        aria-label={showPassword ? t("auth.fields.hidePassword", "Hide password") : t("auth.fields.showPassword", "Show password")}
         className={cn(
           "appearance-none",
           "absolute right-3 top-1/2 -translate-y-1/2"

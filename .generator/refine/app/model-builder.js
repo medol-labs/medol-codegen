@@ -52,7 +52,7 @@ function buildFrontendModel(source, selectedCommandKeys, options = {}) {
     const modules = withModuleResourceRoutes(backendModules, resources);
     const chapters = withChapterI18n(uniqueChapters(resources.map((resource) => resource.chapter).filter(Boolean)));
     const brand = domainBranding(source, frontendApplication);
-    const i18n = buildI18nModel(frontendSource, chapters, resources, brand.title, modules);
+    const i18n = buildI18nModel(frontendSource, chapters, resources, brand.title, modules, options.i18n);
     const fileUploadCapability = buildFileUploadCapability(slices, allAggregates, allContexts, backendModules, backendModuleForSlice);
     const authBackendModule = buildAuthBackendModule(modules, frontendApplication);
 

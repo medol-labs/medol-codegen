@@ -53,7 +53,10 @@ function uniqueChapters(chapters) {
     return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function buildI18nModel(source, chapters, resources, projectTitle, backendModules = []) {
+function buildI18nModel(source, chapters, resources, projectTitle, backendModules = [], languagePolicy = {}) {
+    if (languagePolicy.enabled === false) {
+        return { locales: ['en'], defaultLocale: 'en', messages: { en: {} } };
+    }
     const entries = [
         ['resources.dashboard.label', 'Dashboard'],
         ['header.switchModule', 'Switch backend module'],
@@ -71,6 +74,10 @@ function buildI18nModel(source, chapters, resources, projectTitle, backendModule
         ['dashboard.resources', 'Resources'],
         ['dashboard.open', 'Open'],
         ['dashboard.empty', 'No navigable resources are available for this service.'],
+        ['form.placeholder.select', 'Select'],
+        ['form.placeholder.search', 'Search…'],
+        ['form.placeholder.loading', 'Loading…'],
+        ['form.placeholder.noOptions', 'No options'],
         ['buttons.submit', 'Submit'],
         ['buttons.submitting', 'Submitting...'],
         ['buttons.cancel', 'Cancel'],
@@ -89,6 +96,28 @@ function buildI18nModel(source, chapters, resources, projectTitle, backendModule
         ['auth.signIn.or', 'or'],
         ['auth.signIn.rememberMe', 'Remember me'],
         ['auth.signIn.setupAdmin', 'Setup admin'],
+        ["auth.adminSetup.localDescription", "Initialize the local administrator account"],
+        ["auth.adminSetup.supabaseDescription", "Bind the current Supabase user as administrator"],
+        ["auth.adminSetup.setupToken", "Setup token"],
+        ["auth.adminSetup.confirmPassword", "Confirm password"],
+        ["auth.adminSetup.submit", "Initialize admin"],
+        ["auth.adminSetup.submitting", "Initializing…"],
+        ["auth.adminSetup.haveAccount", "Have an account?"],
+        ["auth.adminSetup.passwordMismatch", "Passwords don't match"],
+        ["auth.adminSetup.passwordMismatchDescription", "Please make sure both password fields contain the same value."],
+        ["auth.adminSetup.success", "Admin account initialized"],
+        ["auth.adminSetup.localSuccess", "You can now sign in with the administrator account."],
+        ["auth.adminSetup.supabaseSuccess", "The current Supabase user is now the administrator."],
+        ["auth.adminSetup.failed", "Admin setup failed"],
+        ["auth.adminSetup.disabled", "Admin setup is disabled."],
+        ["auth.adminSetup.alreadyInitialized", "Admin account is already initialized."],
+        ["auth.adminSetup.invalidToken", "Invalid admin setup token."],
+        ["auth.adminSetup.missingTokenConfig", "Admin setup token is not configured."],
+        ["auth.adminSetup.invalidInput", "Check the administrator details and try again."],
+        ["auth.adminSetup.tryAgain", "Please try again later."],
+        ["auth.adminSetup.signInToSupabase", "Sign in with the Supabase administrator account first."],
+        ["auth.fields.showPassword", "Show password"],
+        ["auth.fields.hidePassword", "Hide password"],
         ['auth.signIn.signUp', 'Sign up'],
         ['auth.signIn.submit', 'Sign in'],
         ['auth.signIn.title', 'Sign in'],
@@ -303,26 +332,29 @@ function buildI18nModel(source, chapters, resources, projectTitle, backendModule
     for (const [key, label] of Object.entries(translations.en ?? {})) {
         if (key.startsWith('extensions.')) entries.push([key, label]);
     }
-    const defaultLocale = source.defaultLocale ?? source.i18n?.defaultLocale ?? 'en';
-    const locales = unique(['en', defaultLocale, ...(source.locales ?? source.i18n?.locales ?? []), ...Object.keys(translations)]);
-    const messages = Object.fromEntries(locales.map((locale) => [locale, {}]));
+    const defaultLocale = languagePolicy.locale ?? languagePolicy.defaultLocale ?? source.defaultLocale ?? source.i18n?.defaultLocale ?? 'en';
+    const locales = languagePolicy.locale
+        ? [languagePolicy.locale]
+        : unique(['en', defaultLocale, ...(source.locales ?? source.i18n?.locales ?? []), ...Object.keys(translations)]);
+    const messages = Object.fromEntries(locales.map((locale) => {
+        const overrides = translations[locale] ?? {};
+        const localeTranslations = { ...builtinTranslations(locale), ...overrides };
+        const localized = entries.map(([key, defaultValue]) => [
+            key,
+            locale === 'en'
+                ? ((key === 'app.brand.title' || key.startsWith('backendModules.')) ? overrides[key] ?? defaultValue : defaultValue)
+                : localeTranslations[key] ?? translatedDefaultValue(defaultValue, locale, localeTranslations) ?? defaultValue
+        ]);
+        return [locale, Object.fromEntries(localized)];
+    }));
 
-    entries.forEach(([key, defaultValue]) => {
-        messages.en[key] = (key === 'app.brand.title' || key.startsWith('backendModules.'))
-            ? translations.en?.[key] ?? defaultValue
-            : defaultValue;
-        locales
-            .filter((locale) => locale !== 'en')
-            .forEach((locale) => {
-                const localeTranslations = {
-                    ...builtinTranslations(locale),
-                    ...(translations[locale] ?? {})
-                };
-                messages[locale][key] = localeTranslations[key]
-                    ?? translatedDefaultValue(defaultValue, locale, localeTranslations)
-                    ?? defaultValue;
-            });
-    });
+    for (const locale of locales) {
+        for (const [key, value] of Object.entries(translations[locale] ?? {})) {
+            if (/^resources\..+\.fields\..+\.placeholder(?:\.search)?$/.test(key)) {
+                messages[locale][key] = value;
+            }
+        }
+    }
 
     return {
         locales,
@@ -430,7 +462,7 @@ function normalizedEligibilityKey(value) {
 
 function addFieldI18nEntries(entries, field) {
     entries.push([field.i18nKey, field.label]);
-    entries.push([field.placeholderKey, field.placeholder]);
+    if (field.placeholder) entries.push([field.placeholderKey, field.placeholder]);
     entries.push([field.requiredKey, `${field.label} is required`]);
     (field.enumOptions ?? []).forEach((option) => {
         entries.push([option.i18nKey, option.label]);
@@ -565,6 +597,32 @@ function builtinTranslations(locale) {
         'dashboard.open': '打开',
         'dashboard.empty': '此服务暂无可访问的资源。',
         'backendModules.default.label': '后端',
+        'form.placeholder.select': '请选择',
+        'form.placeholder.search': '搜索…',
+        'form.placeholder.loading': '加载中…',
+        'form.placeholder.noOptions': '暂无选项',
+        "auth.adminSetup.localDescription": "初始化本地管理员账号",
+        "auth.adminSetup.supabaseDescription": "将当前 Supabase 用户设为管理员",
+        "auth.adminSetup.setupToken": "初始化口令",
+        "auth.adminSetup.confirmPassword": "确认密码",
+        "auth.adminSetup.submit": "初始化管理员",
+        "auth.adminSetup.submitting": "正在初始化…",
+        "auth.adminSetup.haveAccount": "已有账号？",
+        "auth.adminSetup.passwordMismatch": "两次输入的密码不一致",
+        "auth.adminSetup.passwordMismatchDescription": "请在两个密码框中输入相同的密码。",
+        "auth.adminSetup.success": "管理员账号初始化成功",
+        "auth.adminSetup.localSuccess": "现在可以使用管理员账号登录。",
+        "auth.adminSetup.supabaseSuccess": "当前 Supabase 用户已设为管理员。",
+        "auth.adminSetup.failed": "管理员初始化失败",
+        "auth.adminSetup.disabled": "管理员初始化功能未启用。",
+        "auth.adminSetup.alreadyInitialized": "管理员账号已初始化，请直接登录。",
+        "auth.adminSetup.invalidToken": "初始化口令无效。",
+        "auth.adminSetup.missingTokenConfig": "服务端尚未配置初始化口令。",
+        "auth.adminSetup.invalidInput": "请检查管理员信息后重试。",
+        "auth.adminSetup.tryAgain": "请稍后重试。",
+        "auth.adminSetup.signInToSupabase": "请先登录 Supabase 管理员账号。",
+        "auth.fields.showPassword": "显示密码",
+        "auth.fields.hidePassword": "隐藏密码",
         'tenancy.select': '选择租户',
         'errors.commandAssertionFailed': '命令校验未通过。',
         'tenancy.controlPlane': '平台管理',
@@ -906,6 +964,7 @@ function normalizeFields(fields = []) {
         .map((field) => decorateField({
             name: field.name,
             label: titleCase(field.name),
+            placeholder: typeof field.placeholder === 'string' ? field.placeholder : undefined,
             type: field.type ?? 'String',
             dictionary: field.dictionary,
             optional: !!field.optional,
@@ -972,7 +1031,7 @@ function decorateField(field) {
         json,
         longText,
         jsonEmptyValue: isListField(field) ? '[]' : '{}',
-        placeholder: file ? `Select ${field.label}` : optionSet ? `Select ${field.label}` : json ? jsonPlaceholder(field) : `Enter ${field.label}`,
+        placeholder: field.placeholder ?? (json ? jsonPlaceholder(field) : undefined),
         fieldArrayName: `${camel(field.name)}Fields`,
         defaultValue: defaultValueExpression(field),
         searchParamDefault: searchParamDefaultExpression(field),

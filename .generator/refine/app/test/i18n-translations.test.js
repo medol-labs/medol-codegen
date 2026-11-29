@@ -197,3 +197,40 @@ test('localizes shared dashboard and menu copy alongside model deployment and ex
     assert.equal(i18n.messages['zh-CN']['header.logout'], '退出登录');
     assert.equal(i18n.messages['zh-CN']['dashboard.resource.other'], '{{count}} 个资源');
 });
+
+test('form placeholders use shared prompts and preserve only meaningful field overrides', () => {
+    const {buildI18nModel, normalizeFields} = require('../model-utils');
+    const key = 'resources.order.commands.createOrder.fields.reference.placeholder';
+    const fields = normalizeFields([{name: 'reference', type: 'String'}]).map((field) => ({
+        ...field, i18nKey: key.replace(/placeholder$/, 'label'), placeholderKey: key,
+        requiredKey: key.replace(/placeholder$/, 'required')
+    }));
+    const resources = [{i18nKey: 'resources.order.label', label: 'Order', fields, commands: []}];
+    const defaults = buildI18nModel({locales: ['zh-CN']}, [], resources).messages;
+    assert.equal(defaults.en[key], undefined);
+    assert.equal(defaults['zh-CN']['form.placeholder.select'], '请选择');
+
+    const localized = buildI18nModel({
+        translations: {en: {[key]: 'Example: ORD-123'}, 'zh-CN': {[key]: '例如 ORD-123'}}
+    }, [], resources).messages;
+    assert.equal(localized.en[key], 'Example: ORD-123');
+    assert.equal(localized['zh-CN'][key], '例如 ORD-123');
+});
+
+test('generation can keep one language or omit message catalogs completely', () => {
+    const input = {
+        domain: 'Demo', locales: ['en', 'zh-CN', 'ja-JP'],
+        translations: {'zh-CN': {'app.brand.title': '示例'}, 'ja-JP': {'app.brand.title': 'デモ'}}
+    };
+    const all = buildFrontendModel(input).i18n;
+    assert.equal(all.messages['ja-JP']['app.brand.title'], 'デモ');
+    assert.equal(all.defaultLocale, 'en');
+
+    const chinese = buildFrontendModel(input, undefined, {i18n: {locale: 'zh-CN'}}).i18n;
+    assert.deepEqual(Object.keys(chinese.messages), ['zh-CN']);
+    assert.equal(chinese.defaultLocale, 'zh-CN');
+    assert.equal(chinese.messages['zh-CN']['app.brand.title'], '示例');
+
+    const disabled = buildFrontendModel(input, undefined, {i18n: {enabled: false}}).i18n;
+    assert.deepEqual(disabled, {locales: ['en'], defaultLocale: 'en', messages: {en: {}}});
+});

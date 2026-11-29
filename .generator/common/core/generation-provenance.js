@@ -83,7 +83,9 @@ function generationRecord(cwd, outputRoot, target, options = {}) {
         if (key === 'environment' && ['axon5', 'refine'].includes(target)) continue;
         if (options[key] !== undefined) selection[key] = options[key];
     }
-    for (const key of ['CODEGEN_DOMAIN', 'CODEGEN_DEPLOYMENT', 'CODEGEN_FRONTEND_APP']) {
+    const environmentKeys = ['CODEGEN_DOMAIN', 'CODEGEN_DEPLOYMENT', 'CODEGEN_FRONTEND_APP'];
+    if (target === 'refine') environmentKeys.push('CODEGEN_UI_I18N', 'CODEGEN_UI_LOCALE');
+    for (const key of environmentKeys) {
         if (process.env[key]) selection[key] = process.env[key];
     }
     return {

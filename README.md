@@ -1003,39 +1003,42 @@ CodegenModel and writes it next to the model:
 Use `--source-output <path>` to choose a different MEDOL source path, or
 `--no-source` when only the JSON should be refreshed.
 
-To include stored MEDOL model translations in the exported CodegenModel, pass a locale:
+By default, `update` downloads every translation language available for the selected
+MEDOL workspace and model version. It stores the inputs separately:
 
-```bash
-update --locale zh-CN
-update --language zh-CN
-CODEGEN_MODEL_LOCALE=zh-CN update
-MEDOL_LOCALE=zh-CN update
+- `.medol/codegen-model.json` contains the structural model.
+- `.medol/model-translations.json` contains synchronized translations and the model source hash.
+- `.medol/translations.json` may contain project-owned overrides and the preferred default language. Update leaves that file in place.
+
+The first two paths follow the model output directory when using `--output`.
+Update requires a MEDOL server that supports the separate translation bundle.
+An older server response is rejected before changing files.
+
+`update --locale zh-CN` refreshes one language. It keeps other synchronized
+languages when the model source is unchanged. When the source changes, run
+`update` to refresh all languages together. The option does not set the
+application's default language. `--language` is an alias. `--translations <path>`
+optionally overlays a local bundle onto the synchronized translations for that update.
+Keep persistent hand-edited translations in `.medol/translations.json`.
+
+Select the languages to include when generating or rebuilding a console for
+deployment. For example, in `.medol/medol.yml`:
+
+```yaml
+generators:
+  refine:
+    i18n:
+      locale: zh-CN
 ```
 
-This calls the MEDOL endpoint with `locale=zh-CN` and writes a single
-`codegen-model.json` containing `locales`, `defaultLocale`, and `translations`.
-The Refine generator reads those fields and emits the generated
-`src/i18n/messages.ts`. The `update` command prints the number of merged
-translations for the requested locale. If that number is `0`, the generated
-locale will intentionally fall back to English labels.
-
-When a local translation export is available, `update` and the generator also
-merge these files from the workspace as fallback translations. Translations
-already returned by Medol's `codegen-model` endpoint stay authoritative:
-
-```text
-translations.json
-model-translations.json
-model-translations.<locale>.json
-```
-
-You can also provide an explicit bundle:
-
-```bash
-update --language zh-CN --translations ./model-translations.zh-CN.json
-```
-
-An explicit bundle is treated as an intentional override.
+This emits only the selected language catalog and hides the language menu.
+Set `enabled: false` instead to emit no translation messages and render the
+source/default copy. With neither setting, generation includes all available
+languages and English. Use `defaultLocale` under `i18n` to set the default
+independently. Missing translations fall back to the source copy.
+For a one-off build, pass `CODEGEN_UI_LOCALE=zh-CN` or `CODEGEN_UI_I18N=off`
+to the generator process. These choices are applied before building the
+frontend image.
 
 The default Medol base URL from the container is `http://host.docker.internal:5172`. Override it when needed:
 

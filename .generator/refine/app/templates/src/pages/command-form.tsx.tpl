@@ -84,6 +84,7 @@ function ScalarArrayField({
   itemDefaultValue,
   options,
 }: ScalarArrayFieldProps) {
+  const t = useTranslate();
   const optionItems = options ?? [];
 
   return (
@@ -120,7 +121,7 @@ function ScalarArrayField({
                       }}
                     >
                       <SelectTrigger>
-                        <SelectValue placeholder={label} />
+                        <SelectValue placeholder={t("form.placeholder.select", "Select")} />
                       </SelectTrigger>
                       <SelectContent>
                         {optionItems.map((option) => (
@@ -570,7 +571,7 @@ export const <%= command.pageComponent %> = () => {
                         >
                           <FormControl>
                             <SelectTrigger>
-                              <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", "Select <%= nestedField.label %>")} />
+                              <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", t("form.placeholder.select", "Select"))} />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
@@ -585,7 +586,7 @@ export const <%= command.pageComponent %> = () => {
                         >
                           <FormControl>
                             <SelectTrigger>
-                              <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", "Select <%= nestedField.label %>")} />
+                              <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", t("form.placeholder.select", "Select"))} />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
@@ -602,7 +603,7 @@ export const <%= command.pageComponent %> = () => {
 <% } -%>
                             {...field}
                             value={field.value ?? ""}
-                            placeholder={t("<%= nestedField.placeholderKey %>", <%- JSON.stringify(nestedField.placeholder) %>)}
+                            placeholder={t("<%= nestedField.placeholderKey %>", <%- JSON.stringify(nestedField.placeholder ?? "") %>)}
 <% if (nestedField.rows) { -%>
                             rows={<%= nestedField.rows %>}
 <% } -%>
@@ -652,7 +653,7 @@ export const <%= command.pageComponent %> = () => {
                     >
                       <FormControl>
                         <SelectTrigger>
-                          <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", "Select <%= nestedField.label %>")} />
+                          <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", t("form.placeholder.select", "Select"))} />
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
@@ -667,7 +668,7 @@ export const <%= command.pageComponent %> = () => {
                     >
                       <FormControl>
                         <SelectTrigger>
-                          <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", "Select <%= nestedField.label %>")} />
+                          <SelectValue placeholder={t("<%= nestedField.placeholderKey %>", t("form.placeholder.select", "Select"))} />
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
@@ -684,7 +685,7 @@ export const <%= command.pageComponent %> = () => {
 <% } -%>
                         {...field}
                         value={field.value ?? ""}
-                        placeholder={t("<%= nestedField.placeholderKey %>", <%- JSON.stringify(nestedField.placeholder) %>)}
+                        placeholder={t("<%= nestedField.placeholderKey %>", <%- JSON.stringify(nestedField.placeholder ?? "") %>)}
 <% if (nestedField.rows) { -%>
                         rows={<%= nestedField.rows %>}
 <% } -%>
@@ -718,8 +719,8 @@ export const <%= command.pageComponent %> = () => {
 <% } -%>
                   value={Array.isArray(field.value) ? field.value : []}
                   onValueChange={field.onChange}
-                  placeholder={t("<%= field.placeholderKey %>", "Select <%= field.label %>")}
-                  searchPlaceholder={t("<%= field.placeholderKey %>.search", "Search <%= field.label %>")}
+                  placeholder={t("<%= field.placeholderKey %>", t("form.placeholder.select", "Select"))}
+                  searchPlaceholder={t("<%= field.placeholderKey %>.search", t("form.placeholder.search", "Search…"))}
 <% if (field.select.filters?.length) { -%>
                   filters={<%- JSON.stringify(field.select.filters) %>}
 <% } -%>
@@ -787,7 +788,7 @@ export const <%= command.pageComponent %> = () => {
 <% }) -%>
 <% } -%>
                   }}
-                  placeholder={t("<%= field.placeholderKey %>", "Select <%= field.label %>")}
+                  placeholder={t("<%= field.placeholderKey %>", t("form.placeholder.select", "Select"))}
 <% if (field.select.filters?.length) { -%>
                   filters={<%- JSON.stringify(field.select.filters) %>}
 <% } -%>
@@ -814,7 +815,7 @@ export const <%= command.pageComponent %> = () => {
                 >
                   <FormControl>
                     <SelectTrigger>
-                      <SelectValue placeholder={t("<%= field.placeholderKey %>", "Select <%= field.label %>")} />
+                      <SelectValue placeholder={t("<%= field.placeholderKey %>", t("form.placeholder.select", "Select"))} />
                     </SelectTrigger>
                   </FormControl>
                   <SelectContent>
@@ -830,7 +831,7 @@ export const <%= command.pageComponent %> = () => {
                 >
                   <FormControl>
                     <SelectTrigger>
-                      <SelectValue placeholder={t("<%= field.placeholderKey %>", "Select <%= field.label %>")} />
+                      <SelectValue placeholder={t("<%= field.placeholderKey %>", t("form.placeholder.select", "Select"))} />
                     </SelectTrigger>
                   </FormControl>
                   <SelectContent>
@@ -857,11 +858,10 @@ export const <%= command.pageComponent %> = () => {
 <% if (field.json) { -%>
                     value={typeof field.value === "string" ? field.value : JSON.stringify(field.value ?? <%- field.jsonEmptyValue %>, null, 2)}
                     onChange={(event) => field.onChange(event.target.value)}
-                    placeholder={t("<%= field.placeholderKey %>", <%- JSON.stringify(field.placeholder) %>)}
 <% } else { -%>
                     value={field.value || ""}
-                    placeholder={<%- JSON.stringify(field.placeholder) %>}
 <% } -%>
+                    placeholder={t("<%= field.placeholderKey %>", <%- JSON.stringify(field.placeholder ?? "") %>)}
 <% if (field.rows) { -%>
                     rows={<%= field.rows %>}
 <% } -%>

@@ -95,6 +95,9 @@ class BuiltinReadModelAuthIdentityRepository(
 
         return AuthIdentity(
             id, loginName, providerSubject, passwordHash, null, active == true, roles, permissions,
+<% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
+            displayName, contactEmail,
+<% } -%>
         )
     }
 

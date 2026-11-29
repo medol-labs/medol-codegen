@@ -74,7 +74,7 @@ test('tenant entry points depend on access contract and schema routing is indepe
 test('only tenant-enabled backend defaults share a database and schema endpoint', () => {
     const gen = generator({domain: 'ExampleSystem', tenancy: tenancy()});
     Object.assign(gen, {currentDeployment: {name: 'Business'}, currentDeploymentIndex: 1,
-        _deploymentFrontends: () => [], _externalSystemConfigs: () => [], _integrationClientConfigs: () => [], _syncSourceContextConfigs: () => []});
+        _shouldWriteIamIntoCurrentModule: () => false, _deploymentFrontends: () => [], _externalSystemConfigs: () => [], _integrationClientConfigs: () => [], _syncSourceContextConfigs: () => []});
     const shared = applicationWriterMethods._runtimeConfig.call(gen, 'business');
     assert.equal(shared.dbName, 'example_system_shared');
     assert.equal(shared.dbPort, 5432);
@@ -145,6 +145,7 @@ test('custom provider field mappings reach the runtime contract without builtin 
 
 test('business deployments retain opt-in even when tenant management is hosted elsewhere', () => {
     const model = {
+        capabilityImports: [{name: 'TenantManagement'}],
         tenancy: tenancy(),
         contexts: [{name: 'Customers'}, {name: 'Orders'}],
         slices: [{context: 'Orders', readmodels: []}]
@@ -157,10 +158,11 @@ test('business deployments retain opt-in even when tenant management is hosted e
 });
 
 test('invalid explicit tenant configuration fails instead of switching isolation off', () => {
+    const capabilityImports = [{name: 'TenantManagement'}];
     for (const value of [null, false, {}, {...tenancy(), enabled: false}, {...tenancy(), directory: {}}, {...tenancy(), managementContexts: []}]) {
         assert.throws(() => tenantContract({tenancy: value}), /Invalid tenant capability/);
-        assert.throws(() => tenantContract(fromCodegenModel({tenancy: value})), /Invalid tenant capability/);
-        assert.throws(() => tenantContract(toGeneratorConfig(fromConfig({tenancy: value}))), /Invalid tenant capability/);
+        assert.throws(() => tenantContract(fromCodegenModel({capabilityImports, tenancy: value})), /Invalid tenant capability/);
+        assert.throws(() => tenantContract(toGeneratorConfig(fromConfig({capabilityImports, tenancy: value}))), /Invalid tenant capability/);
     }
 });
 

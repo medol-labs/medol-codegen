@@ -19,4 +19,8 @@ data class AuthIdentity(
     val active: Boolean,
     val roles: Set<String>,
     val permissions: Set<String>,
+<% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
+    val displayName: String? = null,
+    val contactEmail: String? = null,
+<% } -%>
 )

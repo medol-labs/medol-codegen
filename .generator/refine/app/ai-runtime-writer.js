@@ -35,26 +35,69 @@ function bindRuntimeCapabilities(manifest, frontend) {
 }
 
 const dependencies = {'@tanstack/ai':'1.4.0','@tanstack/ai-react':'1.0.2','@tanstack/ai-client':'1.1.0'};
-function writeAgentRuntime(generator, frontend) {
+function agentRuntimeFiles(generator) {
   const source = generator.templatePath('agent-runtime');
+  const files = new Map();
   for (const entry of fs.readdirSync(source, {recursive:true})) {
     if (!fs.statSync(path.join(source, entry)).isFile()) continue;
-    generator.fs.copy(path.join(source, entry), generator.destinationPath(entry));
+    files.set(entry, path.join(source, entry));
   }
   for (const name of ['policy.mjs','tools.mjs']) {
     const from = name === 'policy.mjs' ? 'root/src/ai/policy.mjs' : 'agent-runtime/src/ai/tools.mjs';
-    generator.fs.copy(generator.templatePath(from),generator.destinationPath('agent-service/shared/'+name));
+    files.set('agent-service/shared/'+name, generator.templatePath(from));
   }
+  return files;
+}
+
+function writeAgentRuntime(generator, frontend) {
+  for (const [file, template] of agentRuntimeFiles(generator)) generator.fs.copy(template, generator.destinationPath(file));
   const tenant = Boolean(frontend.frontendSource.tenancy?.enabled);
   generator.fs.write(generator.destinationPath('src/ai/scope.ts'),
     `import {cachedCurrentUser} from '@/providers/api-auth';\n${tenant ? "import {selectedTenant} from '@/lib/tenant-session';\n" : ''}export const currentAgentScope = () => ({user:cachedCurrentUser()?.id ?? '',tenant:${tenant ? "selectedTenant()?.id ?? ''" : "''"}});\n`);
-  generator.fs.copy(generator.templatePath('root/src/components/refine-ui/layout/layout.tsx'),generator.destinationPath('src/components/refine-ui/layout/layout.tsx'));
-  generator.fs.copyTpl(generator.templatePath('root/docker-entrypoint.d/40-runtime-config.sh'),generator.destinationPath('docker-entrypoint.d/40-runtime-config.sh'),frontend);
   const packagePath = generator.destinationPath('package.json');
   if (generator.fs.exists(packagePath)) {
     const pkg = JSON.parse(generator.fs.read(packagePath));
     pkg.dependencies = {...pkg.dependencies, ...dependencies};
     generator.fs.write(packagePath, JSON.stringify(pkg,null,2)+'\n');
   }
+  syncAgentLock(generator, true);
 }
-module.exports = {bindRuntimeCapabilities, writeAgentRuntime, dependencies};
+
+function syncAgentLock(generator, enabled) {
+  const lock = generator.destinationPath('pnpm-lock.yaml');
+  if (!generator.fs.exists(lock)) return;
+  const content = generator.fs.read(lock);
+  const source = fs.readFileSync(generator.templatePath('root/pnpm-lock.yaml'), 'utf8');
+  const entries = source.match(/^      '@tanstack\/ai':\r?\n[\s\S]*?(?=^<% } -%>)/m)?.[0];
+  if (!entries) return;
+  const next = enabled
+    ? (content.includes("      '@tanstack/ai':") ? content : content.replace(/^      '@tanstack\/react-query':/m, entries + "$&"))
+    : content.replace(entries, '');
+  if (next !== content) generator.fs.write(lock, next);
+}
+
+function removeAgentRuntime(generator) {
+  const manifest = generator.destinationPath('src/ai/capabilities.generated.json');
+  if (!generator.fs.exists(manifest)) return;
+  const files = agentRuntimeFiles(generator);
+  for (const name of ['policy.mjs','policy.d.mts','execution.ts']) {
+    files.set('src/ai/'+name, generator.templatePath('root/src/ai/'+name));
+  }
+  for (const [file, template] of files) {
+    const target = generator.destinationPath(file);
+    if (generator.fs.exists(target) && generator.fs.read(target) === fs.readFileSync(template,'utf8')) generator.fs.delete(target);
+  }
+  generator.fs.delete(manifest);
+  generator.fs.delete(generator.destinationPath('src/ai/scope.ts'));
+  const packagePath = generator.destinationPath('package.json');
+  if (!generator.fs.exists(packagePath)) return;
+  const pkg = JSON.parse(generator.fs.read(packagePath));
+  if (!pkg.dependencies) return;
+  for (const [name, version] of Object.entries(dependencies)) {
+    if (pkg.dependencies[name] === version) delete pkg.dependencies[name];
+  }
+  generator.fs.write(packagePath,JSON.stringify(pkg,null,2)+'\n');
+  if (Object.keys(dependencies).every((name) => !pkg.dependencies[name])) syncAgentLock(generator, false);
+}
+
+module.exports = {bindRuntimeCapabilities, writeAgentRuntime, removeAgentRuntime, dependencies};

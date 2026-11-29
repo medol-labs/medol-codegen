@@ -7,7 +7,7 @@ for (const kind of ['Import', 'Export']) {
     test(`data ${kind.toLowerCase()} ports reference the modeled command slices`, () => {
         const writes = new Map();
         const commands = [`RequestData${kind}`, `MarkData${kind}Processing`, `CompleteData${kind}`, `FailData${kind}`];
-        const model = {rootPackage: 'example', slices: [
+        const model = {rootPackage: 'example', capabilityImports: [{name: 'DataExchange'}], slices: [
             {name: `Data${kind}Job`, context: 'DataExchange', commands: [], processors: []},
             ...commands.map((name, index) => ({name: `Stage${index}`, title: `Stage ${index}`, context: 'DataExchange', commands: [{name}], processors: []}))
         ]};

@@ -58,19 +58,23 @@ Generated services support two regular authentication providers:
 
 When the generated model includes `IdentityAccessManagement`, auth identity and permission checks are resolved through the generated IAM read models by the built-in `AuthIdentityRepository` adapter. The security layer does not read IAM tables directly; it depends on the repository boundary so generated projects can replace or extend the adapter when their IAM model changes.
 
+<% if (typeof iamEnabled !== 'undefined' && iamEnabled) { -%>
 ### First Administrator
 
 Enable `MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED` and set
 `MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN` for the IAM instance before the first setup.
-The login page links to `/setup/admin` when that instance reports setup is available.
-Automation can still submit `POST /api/auth/setup-admin` for a local account, or
-`POST /api/auth/setup-supabase-admin` with a verified Supabase session.
+Give the first administrator the console's direct `/setup/admin` URL and share
+the setup token separately through a secure channel. With local auth, the
+administrator sets their own password in the form. With Supabase, use an
+existing Supabase account. For automation, submit `POST /api/auth/setup-admin`
+for a local account or `POST /api/auth/setup-supabase-admin` with a verified
+Supabase session.
 
-The IAM database records completed setup and the login page automatically removes
-the link. The migration records completion for existing IAM databases with an
-administrator role assignment. Turn off the flag and remove the secret after
-installation if the deployment no longer needs the bootstrap configuration.
+The IAM database records completed setup and rejects repeated setup. The
+migration records completion for existing IAM databases with an administrator
+role assignment. Turn off the flag and remove the secret after verifying login.
 
+<% } -%>
 ### User Source
 
 `RegisterUserAccount.userSource` is an optional technical field used to record where an account came from. It is written to the user registration event and projected to `UserAccountCatalog.userSource` for audit, filtering, and operations visibility.

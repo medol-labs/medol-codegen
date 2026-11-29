@@ -5,7 +5,7 @@ const {buildOperationsModel} = require('../operations-model-builder');
 const {generateOperationsFiles} = require('../operations-generator');
 
 test('local host development runs only infrastructure and keeps application ports explicit', () => {
-    const model = buildOperationsModel({domain: 'Example', deployments: [{name: 'Backend', contexts: []}]});
+    const model = buildOperationsModel({domain: 'Example', capabilityImports: [{name: 'IdentityAccessManagement'}], deployments: [{name: 'Backend', contexts: ['IdentityAccessManagement']} ]});
     const files = generateOperationsFiles(model, {target: 'docker-compose', environment: 'local'});
     const compose = YAML.parse(files['operations/local/docker-compose.yml']);
     assert(!compose.services.backend);

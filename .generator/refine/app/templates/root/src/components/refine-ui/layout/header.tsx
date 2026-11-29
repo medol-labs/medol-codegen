@@ -1,3 +1,4 @@
+<% const showNotifications = typeof notificationsEnabled !== 'undefined' && notificationsEnabled; -%>
 import { UserAvatar } from "@/components/refine-ui/layout/user-avatar";
 import { ThemeToggle } from "@/components/refine-ui/theme/theme-toggle";
 <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { -%>
@@ -26,16 +27,18 @@ import {
 import {
   useActiveAuthProvider,
   useGetLocale,
+<% if (showNotifications) { -%>
   useList,
-  useLogout,
   useNotification,
+<% } -%>
+  useLogout,
   useRefineOptions,
   useSetLocale,
   useTranslate,
 } from "@refinedev/core";
-import { Bell, Check, Globe2, LogOutIcon, Server } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { <%= showNotifications ? 'Bell, ' : '' %>Check, <%= typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled ? 'CircleUserRound, ' : '' %>Globe2, LogOutIcon, Server } from "lucide-react";
+import { useEffect<%= showNotifications ? ', useMemo, useRef' : '' %> } from "react";
+import { <%= typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled ? 'Link, ' : '' %>useLocation, useNavigate } from "react-router";
 
 export const Header = () => {
   const { isMobile } = useSidebar();
@@ -66,7 +69,9 @@ function DesktopHeader() {
 <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { -%>
       <TenantSwitcher />
 <% } -%>
+<% if (showNotifications) { -%>
       <NotificationIndicator />
+<% } -%>
       <ModuleSwitcher />
       <LanguageSwitcher />
       <ThemeToggle />
@@ -154,15 +159,21 @@ function MobileHeader() {
 <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { -%>
         <TenantSwitcher compact />
 <% } -%>
+<% if (showNotifications) { -%>
         <NotificationIndicator compact />
+<% } -%>
         <ModuleSwitcher compact />
         <LanguageSwitcher compact />
         <ThemeToggle className={cn("h-8", "w-8")} />
+<% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
+        <UserDropdown />
+<% } -%>
       </div>
     </header>
   );
 }
 
+<% if (showNotifications) { -%>
 type NotificationSummaryRecord = {
   notificationId?: string;
   latestNotificationId?: string;
@@ -286,6 +297,7 @@ function NotificationIndicator({ compact = false }: { compact?: boolean }) {
   );
 }
 
+<% } -%>
 function ModuleSwitcher({ compact = false }: { compact?: boolean }) {
   const translate = useTranslate();
   const menuLabel = translate("header.switchModule", "Switch backend module");
@@ -429,6 +441,14 @@ const UserDropdown = () => {
         <UserAvatar />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+<% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
+        <DropdownMenuItem asChild>
+          <Link to="/account/profile" className="cursor-pointer gap-2">
+            <CircleUserRound className="h-4 w-4" />
+            <span>{translate("account.profile.title", "Personal profile")}</span>
+          </Link>
+        </DropdownMenuItem>
+<% } -%>
         <DropdownMenuItem
           className={cn(
             "cursor-pointer",

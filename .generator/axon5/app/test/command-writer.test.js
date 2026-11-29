@@ -242,6 +242,7 @@ test('writes import support for importable commands', () => {
     };
     const model = {
         rootPackage: 'tech.medo',
+        capabilityImports: [{name: 'DataExchange'}],
         concepts: [],
         valueTypes: [],
         slices: [

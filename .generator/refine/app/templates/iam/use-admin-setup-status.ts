@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { authBackendBaseUrl } from "@/providers/api-auth";
 
-export function useAdminSetupStatus(refreshWhileOpen = false) {
+export function useAdminSetupStatus() {
   const url = `${authBackendBaseUrl()}/api/auth/admin-setup-status`;
 
   return useQuery({
@@ -15,6 +15,6 @@ export function useAdminSetupStatus(refreshWhileOpen = false) {
       return status.available;
     },
     retry: false,
-    refetchInterval: refreshWhileOpen ? 5000 : false,
+    refetchInterval: (query) => (query.state.data === true ? 5000 : false),
   });
 }

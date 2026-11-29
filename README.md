@@ -172,14 +172,18 @@ MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED=true
 MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN=change-me
 ```
 
-For `local`, initialize the first administrator with
-`POST /api/auth/setup-admin` using `setupToken`, `username`, and `password`.
-For `supabase`, create or invite the user in Supabase first, then call
-`POST /api/auth/setup-supabase-admin` with the Supabase bearer token and the
-same `setupToken`. Both endpoints first initialize the permissions, roles, and
-role grants derived from the combined model, then emit IAM commands to register
-and bind the administrator. They do not write storage tables directly, and both
-reject the request after an `ADMIN` user exists.
+Give the first administrator the console's direct `/setup/admin` URL and
+share the setup token separately through a secure channel. The administrator
+enters the token in the form. With `local` auth, they choose their username and
+password. With `supabase`, create or invite the account in Supabase first and
+use that account to complete setup. The login page does not discover setup.
+
+For automation, use `POST /api/auth/setup-admin` with `setupToken`, `username`,
+and `password`, or `POST /api/auth/setup-supabase-admin` with a Supabase bearer
+token and `setupToken`. Both endpoints seed model-derived permissions, roles,
+and grants, then dispatch IAM commands to register and bind the administrator.
+The IAM database records completion and rejects repeated setup. Disable
+bootstrap and remove the token after the administrator can sign in.
 
 For the frontend target, run `gen`, choose `refine`, then choose:
 
@@ -1217,6 +1221,11 @@ Expected `codeGen` fields include:
 If only `config.json` exists and these fields are present, the generator uses them as defaults and only asks what should be generated.
 
 ## Core Codegen Model
+
+MEDOL exports built-in imports in `capabilityImports`. The generators use this
+list to enable built-ins and retain each capability's own contract and deployment
+rules. Re-export existing models before regenerating with this version so the
+generators can resolve their imports.
 
 The generator now uses the Event Modeling Toolkit `CodegenModel` as its core input:
 

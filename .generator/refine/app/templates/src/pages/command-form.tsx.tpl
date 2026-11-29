@@ -1,6 +1,8 @@
 // Generated from config.json by the refine generator.
 <% if (command.agentCapabilityId) { -%>
+<% if (command.agentCapabilityId) { -%>
 import { useAgentForm } from "@/ai/use-agent-form";
+<% } -%>
 <% } -%>
 import { useParsed<% if (command.hasHistoryPrefillFields) { -%>, useList<% } -%> } from "@refinedev/core";
 import { useTranslate } from "@refinedev/core";

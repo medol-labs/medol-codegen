@@ -14,6 +14,8 @@ const {cleanupOperationAudit} = require('./operation-audit-writer');
 const {tenantScoped, tenantTestFixture, writeTenantRuntimeContract, writeTenantBootstrap} = require('./tenant-support');
 const {writeTenantMigrations} = require('./tenant-schema');
 const {actorSecurityModel, iamSecurityContract} = require('./security-model');
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
+const {hasIamProfile} = require('../../common/util/iam-profile');
 const {
     auditProcessingGroup,
     hasLocalOperationAudit,
@@ -63,7 +65,7 @@ function isDeploymentScopedDataExchangeReadModel(context, readmodel) {
 
 function readModelProcessingGroupFor(generator, context, readmodel) {
     const group = readModelProcessingGroup(readmodel);
-    return isDeploymentScopedDataExchangeReadModel(context, readmodel)
+    return hasBuiltinCapability(generator.model, 'DataExchange') && isDeploymentScopedDataExchangeReadModel(context, readmodel)
         ? deploymentScopedProcessingGroup(generator, group)
         : group;
 }
@@ -105,6 +107,7 @@ const applicationWriterMethods = {
             umadbPort: 50051,
             dbName: safeDatabaseName(appName),
             modulePrefix: '',
+            iamEnabled: hasBuiltinCapability(this.model, IAM_CONTEXT),
             hasInfra: true,
             deploymentFrontends: [],
             imageTarName: this._imageTarName()
@@ -209,6 +212,7 @@ const applicationWriterMethods = {
             rootPackage: this.model.rootPackage,
             modulePrefix: this.modulePrefix,
             hasInfra,
+            iamEnabled: runtime.iamEnabled,
             appPort: runtime.appPort,
             dbPort: runtime.dbPort,
             umadbPort: runtime.umadbPort,
@@ -312,6 +316,7 @@ ${beanMethods}
                     continue;
                 }
                 if (isDataExchangeExecutionProcessor(processor)) {
+                    if (!hasBuiltinCapability(this.model, 'DataExchange')) continue;
                     namespaces.add(deploymentScopedProcessingGroup(this, `automation-data-exchange-${kebab(processor.name ?? processor.title)}`));
                     continue;
                 }
@@ -423,6 +428,7 @@ ${beanMethods}
     },
 
     _shouldWriteIamIntoCurrentModule() {
+        if (!hasBuiltinCapability(this.fullModel ?? this.model, IAM_CONTEXT)) return false;
         const hasIamContext = (this.fullModel?.contexts ?? this.model.contexts ?? [])
             .some((context) => context.name === IAM_CONTEXT);
         if (!hasIamContext) return false;
@@ -438,6 +444,7 @@ ${beanMethods}
         const deploymentContexts = (this.model.contexts ?? []).map((context) => context.name).filter(Boolean);
         const security = actorSecurityModel(model, {contexts: deploymentContexts});
         const iam = iamSecurityContract(model);
+        const iamProfileEnabled = hasIamProfile(model);
         const modulePrefix = modulePath ? `${modulePath.replace(/\/+$/, '')}/` : '';
         this.fs.write(
             this.destinationPath(`${modulePrefix}src/main/resources/iam/bootstrap/authorization-seed.json`),
@@ -452,6 +459,11 @@ ${beanMethods}
             this.templatePath(`identity-access-management/src/main/resources/db/migration/${adminSetupMigration}`),
             this.destinationPath(`${modulePrefix}src/main/resources/db/migration/${adminSetupMigration}`)
         );
+        if (iamProfileEnabled) {
+            const migration = 'V20261129_02__iam_account_profile.sql';
+            const path = `src/main/resources/db/migration/${migration}`;
+            this.fs.copy(this.templatePath(`identity-access-management/${path}`), this.destinationPath(modulePrefix + path));
+        }
         [
             'AuthIdentityRepository.kt',
             'BuiltinReadModelAuthIdentityRepository.kt',
@@ -460,7 +472,8 @@ ${beanMethods}
             'IamAdminSetupStore.kt',
             'InitializeIamAdminCommandHandler.kt',
             'IamPermissionService.kt',
-            'IamAuthResource.kt'
+            'IamAuthResource.kt',
+            ...(iamProfileEnabled ? ['IamProfileResource.kt', 'MaintainIamAccountCommandHandler.kt'] : [])
         ].forEach((fileName) => {
             this.fs.copyTpl(this.templatePath(`identity-access-management/src/main/kotlin/infrastructure/security/${fileName}.tpl`), this.destinationPath(`${modulePrefix}src/main/kotlin/${this.model.rootPackage.split('.').join('/')}/${IAM_PACKAGE_SEGMENT}/infrastructure/security/${fileName}`), {
                 rootPackage: this.model.rootPackage,
@@ -468,6 +481,8 @@ ${beanMethods}
                 dataAccessEnabled: require('./access-policy').dataAccessEnabled(model),
                 iamTenantScoped: tenantScoped(model, IAM_CONTEXT),
                 iamControlScoped: Boolean(model.tenancy) && !tenantScoped(model, IAM_CONTEXT),
+                iamProfileEnabled,
+                tenancyEnabled: Boolean(model.tenancy),
                 iam
             });
         });
@@ -479,6 +494,7 @@ ${beanMethods}
         const appPort = 8080 + index;
         return {
             appName,
+            iamEnabled: this._shouldWriteIamIntoCurrentModule(),
             appPort,
             dbPort: sharedDatabase ? 5432 : 5432 + index,
             umadbPort: 50051 + index,

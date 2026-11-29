@@ -5,6 +5,7 @@ const {applicationWriterMethods} = require('../application-writer');
 function generatorForDeployment(currentDeployment) {
     return {
         fullModel: {
+            capabilityImports: [{name: 'IdentityAccessManagement'}],
             contexts: [{name: 'IdentityAccessManagement'}],
             deployments: [
                 {name: 'Support', contexts: [{name: 'DictionaryMaintenance'}, {name: 'IdentityAccessManagement'}]},

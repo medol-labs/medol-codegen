@@ -22,8 +22,10 @@ function localDevelopmentFiles(model) {
             '',
             '# Host application authentication. Development only; replace outside local development.',
             '# The host launcher must export these values; Compose does not inject them into host processes.',
-            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED=true',
-            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN=local-admin-setup',
+            ...(model.applications.some((application) => application.iam) ? [
+                'MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED=true',
+                'MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN=local-admin-setup'
+            ] : []),
             'MEDOL_SECURITY_INTERNAL_TOKEN=local-dev-internal-token',
             ...(compose.services['medol-observability'] ? ['MEDOL_OBSERVABILITY_ENABLED=true', 'OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318', 'MEDOL_OBSERVABILITY_ENVIRONMENT=local'] : []),
             ''

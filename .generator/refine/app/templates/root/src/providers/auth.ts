@@ -10,7 +10,9 @@ import {
   storeLocalAuth,
   validateCurrentSession,
 } from "./api-auth";
+<% if (typeof iamEnabled !== 'undefined' && iamEnabled) { -%>
 import { i18nProvider } from "./i18n";
+<% } -%>
 import { supabaseClient } from "./supabase-client";
 
 const readErrorMessage = async (response: Response, fallback: string) => {
@@ -27,6 +29,7 @@ const readErrorMessage = async (response: Response, fallback: string) => {
   }
 };
 
+<% if (typeof iamEnabled !== 'undefined' && iamEnabled) { -%>
 const t = (key: string, fallback: string) => i18nProvider.translate(key, {}, fallback);
 
 const adminSetupFailure = (name = t("auth.adminSetup.tryAgain", "Please try again later.")) => ({
@@ -61,6 +64,7 @@ const adminSetupResponseFailure = async (response: Response) => {
   }
 };
 
+<% } -%>
 const authProvider: AuthProvider = {
   login: async (params) => {
     const { email, username, password, providerName } = params as {
@@ -168,6 +172,7 @@ const authProvider: AuthProvider = {
       },
     };
   },
+<% if (typeof iamEnabled !== 'undefined' && iamEnabled) { -%>
   register: async ({ email, password, setupToken }) => {
     if (authProviderMode() === "local") {
       try {
@@ -246,6 +251,7 @@ const authProvider: AuthProvider = {
       return adminSetupFailure();
     }
   },
+<% } -%>
   forgotPassword: async ({ email }) => {
     if (authProviderMode() === "local") {
       return {

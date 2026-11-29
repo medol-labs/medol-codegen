@@ -1,6 +1,6 @@
 const test=require('node:test');const assert=require('node:assert/strict');
 const {resolveCapabilities,resolveAssistant,resolveConfiguration,writeCapabilities}=require('../ai-capability-model');
-const model={agentAssistance:{assistants:[{name:'operator',mode:'operator',bindings:[{kind:'command',context:'Orders',element:'CreateOrder',confirmation:'required'}]},{name:'chat',mode:'chat',bindings:[]},{name:'bi',mode:'bi',bindings:[]}]},slices:[{context:'Orders',name:'Create',commands:[{id:'c1',name:'CreateOrder',fields:[{name:'id',type:'UUID',generated:true},{name:'name',type:'String'}]}],readmodels:[{id:'r1',name:'Orders',fields:[]}]}]};
+const model={capabilityImports: [{name: 'AgentAssistance'}],agentAssistance:{assistants:[{name:'operator',mode:'operator',bindings:[{kind:'command',context:'Orders',element:'CreateOrder',confirmation:'required'}]},{name:'chat',mode:'chat',bindings:[]},{name:'bi',mode:'bi',bindings:[]}]},slices:[{context:'Orders',name:'Create',commands:[{id:'c1',name:'CreateOrder',fields:[{name:'id',type:'UUID',generated:true},{name:'name',type:'String'}]}],readmodels:[{id:'r1',name:'Orders',fields:[]}]}]};
 test('candidate generation is deterministic, opt-in and excludes generated command inputs',()=>{
  const result=resolveCapabilities(model);assert.deepEqual(result,resolveCapabilities(model));
  assert(result.capabilities.every(c=>c.exposure==='disabled'));

@@ -6,6 +6,7 @@ const {configureValueTypes} = require('../../../common/util/value-types');
 for (const tenantEnabled of [false, true]) for (const businessCategory of [true, false]) test(`writes system notification processors with tenant mode ${tenantEnabled}, business category ${businessCategory}`, () => {
     const model = {
         rootPackage: 'tech.medo',
+        capabilityImports: [{name: 'SystemNotification'}],
         contexts: [
             {name: 'TrainingOperations'},
             {name: 'SystemNotification'}

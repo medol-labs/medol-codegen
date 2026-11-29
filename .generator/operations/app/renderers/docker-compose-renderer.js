@@ -52,7 +52,7 @@ function dockerComposeFiles(model, environmentName = 'dev', options = {}) {
         [`${root}/.env-example`]: renderEnvironmentExample(model, environmentName),
         [`${root}/.gitignore`]: '.env\n.env.*\n',
         [`${root}/infrastructure/postgres/init/01-create-databases.sql`]: renderPostgresInitSql(model),
-        [`${root}/README.md`]: renderComposeReadme(environmentName, storage),
+        [`${root}/README.md`]: renderComposeReadme(environmentName, storage, resolved.applications.some((application) => application.iam)),
         ...(storage ? {[`${root}/configuration/tenant-storage.yml`]: tenantStorageYaml(storage)} : {}),
         ...Object.fromEntries(resolved.infrastructure.filter((component) => component.additional && component.type === 'postgres').map((component) => [
             `${root}/infrastructure/${component.name}/init/01-create-databases.sql`, renderPostgresInitSql(model, component)
@@ -148,9 +148,11 @@ function applicationService(application, infrastructure) {
             ...(application.kind === 'backend' ? {
                 MEDOL_SECURITY_JWT_SECRET: '${MEDOL_SECURITY_JWT_SECRET:?Set MEDOL_SECURITY_JWT_SECRET}',
                 MEDOL_SECURITY_INTERNAL_TOKEN: '${MEDOL_SECURITY_INTERNAL_TOKEN:?Set MEDOL_SECURITY_INTERNAL_TOKEN}',
-                MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED: '${MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED:-false}',
-                MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN: '${MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN:-}',
                 MEDOL_SECURITY_ALLOWED_ORIGINS: '${MEDOL_SECURITY_ALLOWED_ORIGINS:-}'
+            } : {}),
+            ...(application.iam ? {
+                MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED: '${MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED:-false}',
+                MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN: '${MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN:-}'
             } : {}),
             ...variablesObject(application.environmentVariables)
         },
@@ -312,10 +314,12 @@ function renderEnvironmentExample(model, environmentName) {
         ...(resolved.applications.some((application) => application.kind === 'backend') ? [
             'MEDOL_SECURITY_INTERNAL_TOKEN=',
             'MEDOL_SECURITY_JWT_SECRET=',
-            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED=false',
-            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN=',
             '# Replace with the browser-facing origin (scheme, host and port; no API path).',
             'MEDOL_SECURITY_ALLOWED_ORIGINS=http://console.example.com:9080'
+        ] : []),
+        ...(resolved.applications.some((application) => application.iam) ? [
+            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED=false',
+            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN='
         ] : []),
         ...(resolved.applications.some((application) => application.tenantIsolation) ? [
             `DB_SCHEMA=${storage?.controlSchema ?? 'public'}`,
@@ -406,7 +410,7 @@ function imageWithTag(imageName, tag) {
     return `${imageName}:${tag}`;
 }
 
-function renderComposeReadme(environmentName, storage) {
+function renderComposeReadme(environmentName, storage, iamEnabled) {
     return [
         '# Docker Compose Deployment',
         '',
@@ -430,7 +434,7 @@ function renderComposeReadme(environmentName, storage) {
         'Use different GATEWAY_PORT values when running multiple environments on one host.',
         'Runtime environment variables do not replace frontend build-time settings unless the image supports runtime configuration.',
         'Required JWT and internal tokens must be supplied explicitly. .env is private but its values remain visible to Docker administrators.',
-        'Enable administrator bootstrap only for initial setup, supply its setup token, then disable it and recreate affected services.',
+        ...(iamEnabled ? ['For initial administrator setup, enable bootstrap on the IAM service and set its setup token. Give the administrator the console URL ending in `/setup/admin` and share the token separately through a secure channel. After verifying login, disable bootstrap, remove the token, and recreate the affected service.'] : []),
         'For offline deployment load every required architecture-matched archive with docker load and omit pull.',
         'Transfer the APISIX directory and database initialization files along with this directory; relative mounts are required.',
         'Before upgrades record old image digests and take a consistent database backup. Initialization SQL only runs on empty database volumes.',

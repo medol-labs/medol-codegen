@@ -10,17 +10,24 @@ import { contextRoutes } from "@/contexts/routes";
 import { ErrorComponent } from "@/components/refine-ui/layout/error-component";
 import { Layout } from "@/components/refine-ui/layout/layout";
 import { Dashboard } from "@/pages/dashboard";
+<% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
+import { AccountProfile } from "@/pages/account/profile";
+<% } -%>
 import { ForgotPassword } from "@/pages/forgot-password";
 import { Login } from "@/pages/login";
+<% if (typeof iamEnabled !== 'undefined' && iamEnabled) { -%>
 import { AdminSetup } from "@/pages/setup/admin";
 import { PortalSso } from "@/pages/sso/portal";
+<% } -%>
 import { AuthenticatedRouteExtension } from "@/domain/app-extensions";
 
 export const AppRouter = () => {
   return (
     <Routes>
-      <Route path="/sso/portal" element={<PortalSso />} />
+<% if (typeof iamEnabled !== 'undefined' && iamEnabled) { -%>
       <Route path="/setup/admin" element={<AdminSetup />} />
+      <Route path="/sso/portal" element={<PortalSso />} />
+<% } -%>
       <Route path="/register" element={<Navigate to="/login" replace />} />
       <Route
         element={
@@ -40,6 +47,9 @@ export const AppRouter = () => {
       >
         <Route index element={<NavigateToResource resource="dashboard" />} />
         <Route path="/dashboard" element={<Dashboard />} />
+<% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
+        <Route path="/account/profile" element={<AccountProfile />} />
+<% } -%>
         {contextRoutes}
         <Route path="*" element={<ErrorComponent />} />
       </Route>

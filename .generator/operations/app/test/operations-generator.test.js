@@ -892,6 +892,7 @@ test('pushes dependency mirrors under the registry root instead of the applicati
 
 test('does not infer custom scheduling from application names', () => {
     const generatedModel = buildOperationsModel({
+        capabilityImports: [{name: 'IdentityAccessManagement'}],
         domain: 'LearningPlatform',
         deployments: [{
             name: 'LearningSupport',
@@ -926,6 +927,7 @@ test('does not infer custom scheduling from application names', () => {
 
 test('renders browser CORS origins for the dev K3s gateway', () => {
     const generatedModel = buildOperationsModel({
+        capabilityImports: [{name: 'IdentityAccessManagement'}],
         domain: 'FederationLearningPlatform',
         deployments: [{
             name: 'FederationLearningSupport',

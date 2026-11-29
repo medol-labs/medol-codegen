@@ -38,7 +38,7 @@ class SchedulingTargets(private val mapper: ObjectMapper, private val gateway: C
  fun validate(call: ScheduledTargetCall) { if(call.targetKey in localKeys) command(call) else remote(call,"validate") }
  fun dispatch(call: ScheduledTargetCall) { if(call.targetKey in localKeys) gateway.send(command(call)).resultMessage.join() else remote(call,"dispatch") }
  private fun remote(call: ScheduledTargetCall, action: String) {
-  require(call.targetKey in setOf(<%- targets.map(t=>JSON.stringify(t.key)).join(',') %>)) { "Unmodeled scheduling target." }
+  require(call.targetKey in setOf<String>(<%- targets.map(t=>JSON.stringify(t.key)).join(',') %>)) { "Unmodeled scheduling target." }
   val target=settings.targets[call.targetKey] ?: error("Configure medol.scheduling.targets[${call.targetKey}].base-url and token.")
   require(target.token.isNotBlank() && target.baseUrl.startsWith("http")) { "Remote scheduling target is not configured." }
   http.post().uri(target.baseUrl.trimEnd('/')+"/api/scheduling/targets/$action")

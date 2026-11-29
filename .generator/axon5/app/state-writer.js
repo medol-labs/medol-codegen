@@ -445,10 +445,11 @@ class ${decisionComponentName} : ${decisionName}
         const key = slice => JSON.stringify([slice.context, primaryConcept(slice)]);
         const selected = new Set(slices.filter(slice => primaryConcept(slice) && slice.commands.length > 0).map(key));
         // A slice selection must not truncate the shared event-sourced entity.
-        const members = this.model.slices.filter(slice => selected.has(key(slice)) && slice.commands.length > 0);
+        const members = this.model.slices.filter(slice => selected.has(key(slice))
+            && (slice.commands.length > 0 || slice.events?.length > 0));
         const groups = groupByMap(members, key);
         for (const [, conceptSlices] of groups.entries()) {
-            const first = conceptSlices[0];
+            const first = conceptSlices.find((slice) => slice.commands.length > 0);
             const selection = selectionFor(first, this.model);
             const target = stateTargetFor(this.model, first);
             const context = contextPackage(first.context);
@@ -459,6 +460,9 @@ class ${decisionComponentName} : ${decisionName}
                 (event) => event.id ?? `${event.slice}:${event.name}`
             );
             const childTransitions = [];
+            for (const slice of conceptSlices.filter((candidate) => !candidate.commands.length)) {
+                for (const event of slice.events) this._writeEvent(event, slice, selection);
+            }
             this._writeState(packageName, context, conceptPackage, first, selection, events, target.name, childTransitions);
         }
     },

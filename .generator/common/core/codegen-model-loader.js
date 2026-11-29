@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const { loadMedolWorkspace } = require('./medol-workspace');
+const { withImportedBuiltinCapabilities } = require('./builtin-capabilities');
 
 function loadCodegenModel(cwd, options = {}) {
     const path = loadMedolWorkspace(cwd, options).codegenModelPath;
@@ -12,8 +13,9 @@ function loadCodegenModel(cwd, options = {}) {
         throw new Error(`No .medol/codegen-model.json or codegen-model.json found in ${cwd}. The axon5 generator only accepts the Medol CodegenModel.`);
     }
 
-    const raw = JSON.parse(fs.readFileSync(path, 'utf8'));
-    require('./generation-provenance').validateModelSource(raw, path);
+    const exported = JSON.parse(fs.readFileSync(path, 'utf8'));
+    require('./generation-provenance').validateModelSource(exported, path);
+    const raw = withImportedBuiltinCapabilities(exported);
     const requiredArrays = ['contexts', 'slices'];
     for (const property of requiredArrays) {
         if (!Array.isArray(raw[property])) {

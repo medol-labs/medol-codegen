@@ -3,7 +3,10 @@
  * Licensed under the MIT License.
  */
 
+const {builtinCapabilityFields, withImportedBuiltinCapabilities} = require('./builtin-capabilities');
+
 function fromConfig(config = {}) {
+    config = withImportedBuiltinCapabilities(config);
     const contexts = normalizeContexts(config);
     const concepts = normalizeConcepts(config, contexts);
     const valueTypes = normalizeValueTypes(config, contexts);
@@ -24,16 +27,7 @@ function fromConfig(config = {}) {
         ...(config.defaultLocale ? { defaultLocale: config.defaultLocale } : {}),
         ...(config.accessPolicies ? { accessPolicies: normalizeAccessPolicies(config.accessPolicies) } : {}),
         ...(config.defaultAccessPolicy ? { defaultAccessPolicy: config.defaultAccessPolicy } : {}),
-        ...(config.scheduling ? {scheduling: config.scheduling} : {}),
-        ...(config.archiving ? {archiving: config.archiving} : {}),
-        ...(config.organizationManagement ? {organizationManagement: config.organizationManagement} : {}),
-        ...(config.dataAccess ? {dataAccess: config.dataAccess} : {}),
-        ...(config.agentAssistance ? {agentAssistance: config.agentAssistance} : {}),
-        ...(config.reporting ? {reporting: config.reporting} : {}),
-        ...(config.businessCalendar ? {businessCalendar: config.businessCalendar} : {}),
-        ...(config.systemConfiguration ? {systemConfiguration: config.systemConfiguration} : {}),
-        ...(config.documentGeneration ? {documentGeneration: config.documentGeneration} : {}),
-        ...(config.tenancy !== undefined ? { tenancy: config.tenancy } : {}),
+        ...builtinCapabilityFields(config),
         ...(config.capabilityExtensions ? { capabilityExtensions: config.capabilityExtensions } : {}),
         contexts,
         concepts,
@@ -50,6 +44,7 @@ function fromConfig(config = {}) {
 }
 
 function fromCodegenModel(model = {}) {
+    model = withImportedBuiltinCapabilities(model);
     const contexts = normalizeContexts(model);
     const concepts = normalizeConcepts(model, contexts);
     const valueTypes = normalizeValueTypes(model, contexts);
@@ -71,16 +66,7 @@ function fromCodegenModel(model = {}) {
         ...(model.defaultLocale ? { defaultLocale: model.defaultLocale } : {}),
         ...(model.accessPolicies ? { accessPolicies: normalizeAccessPolicies(model.accessPolicies) } : {}),
         ...(model.defaultAccessPolicy ? { defaultAccessPolicy: model.defaultAccessPolicy } : {}),
-        ...(model.scheduling ? {scheduling: model.scheduling} : {}),
-        ...(model.archiving ? {archiving: model.archiving} : {}),
-        ...(model.organizationManagement ? {organizationManagement: model.organizationManagement} : {}),
-        ...(model.dataAccess ? {dataAccess: model.dataAccess} : {}),
-        ...(model.agentAssistance ? {agentAssistance: model.agentAssistance} : {}),
-        ...(model.reporting ? {reporting: model.reporting} : {}),
-        ...(model.businessCalendar ? {businessCalendar: model.businessCalendar} : {}),
-        ...(model.systemConfiguration ? {systemConfiguration: model.systemConfiguration} : {}),
-        ...(model.documentGeneration ? {documentGeneration: model.documentGeneration} : {}),
-        ...(model.tenancy !== undefined ? { tenancy: model.tenancy } : {}),
+        ...builtinCapabilityFields(model),
         ...(model.capabilityExtensions ? { capabilityExtensions: model.capabilityExtensions } : {}),
         contexts,
         concepts,
@@ -96,6 +82,7 @@ function fromCodegenModel(model = {}) {
 }
 
 function toGeneratorConfig(model, source = {}) {
+    source = withImportedBuiltinCapabilities(source);
     return {
         ...source,
         slices: model.slices,
@@ -111,16 +98,7 @@ function toGeneratorConfig(model, source = {}) {
         ...(model.defaultLocale ? { defaultLocale: model.defaultLocale } : {}),
         ...(model.accessPolicies ? { accessPolicies: model.accessPolicies } : {}),
         ...(model.defaultAccessPolicy ? { defaultAccessPolicy: model.defaultAccessPolicy } : {}),
-        ...(model.scheduling ? {scheduling: model.scheduling} : {}),
-        ...(model.archiving ? {archiving: model.archiving} : {}),
-        ...(model.organizationManagement ? {organizationManagement: model.organizationManagement} : {}),
-        ...(model.dataAccess ? {dataAccess: model.dataAccess} : {}),
-        ...(model.agentAssistance ? {agentAssistance: model.agentAssistance} : {}),
-        ...(model.reporting ? {reporting: model.reporting} : {}),
-        ...(model.businessCalendar ? {businessCalendar: model.businessCalendar} : {}),
-        ...(model.systemConfiguration ? {systemConfiguration: model.systemConfiguration} : {}),
-        ...(model.documentGeneration ? {documentGeneration: model.documentGeneration} : {}),
-        ...(model.tenancy !== undefined ? { tenancy: model.tenancy } : {}),
+        ...builtinCapabilityFields(model),
         ...(model.capabilityExtensions ? { capabilityExtensions: model.capabilityExtensions } : {}),
         ...(model.domain ? { domain: model.domain } : {}),
         ...(model.domains ? { domains: model.domains } : {}),

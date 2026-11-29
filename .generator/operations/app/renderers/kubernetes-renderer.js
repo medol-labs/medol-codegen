@@ -668,7 +668,7 @@ function tenantStorageConfigMapName(model) {
 
 function applicationConfigVariables(model, application, options) {
     const applicationVariables = applicationEnvironmentVariables(model, application);
-    const hasIdentityAccessManagement = hasApplicationContext(application, 'IdentityAccessManagement');
+    const hasIdentityAccessManagement = application.iam === true;
     const hasConfiguredCors = applicationVariables.some((variable) => variable.name === 'MEDOL_SECURITY_ALLOWED_ORIGINS');
     const backendSyncDefaults = application.kind === 'backend'
         ? [
@@ -782,17 +782,13 @@ function applicationSecretVariables(application) {
         ? [
             'MEDOL_SECURITY_JWT_SECRET',
             'MEDOL_SECURITY_INTERNAL_TOKEN',
-            ...(hasApplicationContext(application, 'IdentityAccessManagement')
+            ...(application.iam === true
                 ? ['MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN']
                 : []),
             'UMADB_API_KEY'
         ]
         : [];
     return Array.from(new Set([...fromApplication, ...backendDefaults])).sort((left, right) => left.localeCompare(right));
-}
-
-function hasApplicationContext(application, contextName) {
-    return (application.contexts ?? []).some((context) => context === contextName || context?.name === contextName);
 }
 
 function isSecretVariable(name) {
@@ -966,7 +962,7 @@ function renderKubernetesReadme(name, model) {
         ...applicationNames,
         ...(model.gateway?.enabled ? [model.gateway.name] : [])
     ];
-    const iamApplication = model.applications.find((application) => hasApplicationContext(application, 'IdentityAccessManagement'));
+    const iamApplication = model.applications.find((application) => application.iam === true);
     const gatewayUpstreams = new Map((model.gateway?.upstreams ?? []).map((upstream) => [upstream.id, upstream.serviceName]));
     const routeLines = model.gateway?.routes?.length
         ? model.gateway.routes.map((route) => `- \`${route.paths?.[0] ?? '/'}\` -> \`${gatewayUpstreams.get(route.upstreamId) ?? route.upstreamId}\``)
@@ -1110,7 +1106,7 @@ function renderKubernetesReadme(name, model) {
             'The dev K3s ConfigMap allows browser origins reaching APISIX on NodePort `30080`. For another gateway port, protocol, or production hostname, replace `MEDOL_SECURITY_ALLOWED_ORIGINS` with the exact comma-separated browser origins.',
             ''
         ] : []),
-        'Apply both files and restart the IAM application before submitting `POST /api/auth/setup-admin`:',
+        'Apply the Secret and environment overlay, then restart the IAM application:',
         '',
         '```bash',
         `kubectl -n ${namespace} apply -f /secure/path/runtime-secrets.yaml`,
@@ -1124,7 +1120,7 @@ function renderKubernetesReadme(name, model) {
         '```',
         '',
         ...(iamApplication ? [
-        'The IAM database records completed setup and the login page automatically hides the setup entry. You can disable bootstrap and remove its Secret value after installation.',
+            'Open the console directly at `/setup/admin` through your site gateway. Share the setup token separately through a secure channel and enter it in the form. With local auth, the administrator sets their own password. For a local account, automation can also submit `POST /api/auth/setup-admin`. The IAM database records completion. After verifying login, disable bootstrap, remove its Secret value, and roll out the IAM deployment again.',
             ''
         ] : []),
         '## Environment Configuration',

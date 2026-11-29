@@ -5,6 +5,7 @@
 
 const { buildBackendModules } = require('../../refine/app/backend-modules');
 const {tenantDatabaseName} = require('../../common/core/tenant-storage');
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 const {resolveOperationsModel} = require('./environment-resolver');
 const {
     cleanTitle,
@@ -168,6 +169,8 @@ function buildBackendApplications(source, operationsConfig, imagePrefix) {
 
         return {
             kind: 'backend',
+            ...(hasBuiltinCapability(source, 'IdentityAccessManagement') && module.contexts.has('IdentityAccessManagement')
+                ? {iam: true} : {}),
             ...(source.tenancy ? {tenantIsolation: true} : {}),
             name,
             title: module.label,

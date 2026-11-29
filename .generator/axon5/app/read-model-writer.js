@@ -1,3 +1,4 @@
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 const {accessPolicyFor, policyLiteral, writeAccessSupport, writeBusinessAccessSource, dataAccessEnabled} = require('./access-policy');
 /*
  * Copyright (c) 2025 Nebulit GmbH
@@ -106,7 +107,7 @@ function isDeploymentScopedDataExchangeReadModel(context, readmodel) {
 
 function readModelProcessingGroupFor(generator, context, readmodel) {
     const group = readModelProcessingGroup(readmodel);
-    return isDeploymentScopedDataExchangeReadModel(context, readmodel)
+    return hasBuiltinCapability(generator.model, 'DataExchange') && isDeploymentScopedDataExchangeReadModel(context, readmodel)
         ? deploymentScopedProcessingGroup(generator, group)
         : group;
 }
@@ -283,6 +284,12 @@ function readModelRepositoryMethodName(filterFields) {
     return filterFields.length > 0 ? 'findAllByFilter' : 'findAll';
 }
 
+function publicReadModelFields(model, slice, readmodel) {
+    return hasBuiltinCapability(model, 'IdentityAccessManagement') && slice.context === 'IdentityAccessManagement' && readmodel.name === 'UserAccountCatalog'
+        ? readmodel.fields.filter((field) => field.name !== 'passwordHash')
+        : readmodel.fields ?? [];
+}
+
 function exportColumns(readmodel) {
     const metadataFieldNames = new Set(METADATA_FIELD_DEFINITIONS.map((field) => field.name));
     return (readmodel.fields ?? [])
@@ -442,12 +449,13 @@ ${metadataFields.map((field) => `        ${field.sourceName === 'projectionUpdat
         const storageKeyName = scoped ? `${name}TenantKey` : keyName;
         const storageKeyDeclaration = scoped ? `data class ${storageKeyName}(\n${[...idFields.map((field) => `    var ${field.name}: ${readModelStorageType(field, true)} = null`), `    var ${tenantField.name}: String? = null`].join(',\n')}\n) : java.io.Serializable\n\n` : '';
         const idClassAnnotation = compositeId || scoped ? `@IdClass(${storageKeyName}::class)\n` : '';
+        const publicFields = publicReadModelFields(this.model, slice, readmodel);
         const resultFields = [
-            ...readmodel.fields.map((field) => `    val ${field.name}: ${readModelStorageType(field, true)}`),
+            ...publicFields.map((field) => `    val ${field.name}: ${readModelStorageType(field, true)}`),
             ...metadataFields.map((field) => `    val ${field.name}: ${field.type} = null`)
         ].join(',\n');
         const resultArguments = [
-            ...readmodel.fields.map((field) => `    ${field.name} = ${field.name}`),
+            ...publicFields.map((field) => `    ${field.name} = ${field.name}`),
             ...metadataFields.map((field) => `    ${field.name} = ${field.name}`)
         ].join(',\n');
         const queryDeclaration = readmodel.listElement || !id
@@ -456,7 +464,7 @@ ${metadataFields.map((field) => `        ${field.sourceName === 'projectionUpdat
         const idType = compositeId ? keyName : readModelStorageType(id, false);
         const filterFields = readModelFilterFields(readmodel);
         const criteriaFields = [
-            ...((readmodel.fields ?? []).filter(isCriteriaField)),
+            ...publicFields.filter(isCriteriaField),
             ...metadataFields.filter((field) => field.name === 'projectionUpdatedAt')
         ];
         const criteriaDeclaration = criteriaFields.length > 0
@@ -551,6 +559,7 @@ ${assignMetadata}
     },
 
     _writeDictionaryDataExportLabelProviderIfNeeded(packageName, context, slicePackage, slice, readmodel) {
+        if (!hasBuiltinCapability(this.model, 'DictionaryMaintenance')) return;
         const translationProvider = dictionaryCapabilityProvider(readmodel, 'dictionaryTranslations');
         if (!translationProvider?.mappings?.code || !translationProvider?.mappings?.value || !translationProvider?.mappings?.locale || !translationProvider?.mappings?.label) {
             return;
@@ -1087,6 +1096,7 @@ class DataExportJobResource(
     },
 
     _writeDataExportJobAxonPorts() {
+        if (!hasBuiltinCapability(this.model, 'DataExchange')) return;
         const hasDataExportJobSlice = (this.model.slices ?? []).some((slice) =>
             String(slice.name ?? slice.title ?? '').toLowerCase() === 'dataexportjob'
             || String(slice.name ?? slice.title ?? '').toLowerCase() === 'data-export-job'
@@ -1182,6 +1192,7 @@ object DataExportJobStatus {
     const val FAILED = "FAILED"
 }
 `);
+        if (!hasBuiltinCapability(this.model, 'DataExchange')) return;
         const automation = dataExportExecutionAutomation(this.model);
         if (!automation) {
             return;
@@ -2271,7 +2282,7 @@ ${assignments}
         const idType = idFields.length > 1 ? `${name}Key` : readModelStorageType(id, false);
         const filterFields = readModelFilterFields(readmodel);
         const criteriaFields = [
-            ...((readmodel.fields ?? []).filter(isCriteriaField)),
+            ...publicReadModelFields(this.model, slice, readmodel).filter(isCriteriaField),
             ...readModelMetadataFields(readmodel).filter((field) => field.name === 'projectionUpdatedAt')
         ];
         const jsonFields = (readmodel.fields ?? []).filter(isJsonJpaField);
@@ -3025,7 +3036,8 @@ ${appendOutbox(readModelKey, '            ')}
         // Skipped: ${_eventTitle(event.title)} does not provide enough key fields to locate ${name}Projection.
     }`;
         }).join('\n\n');
-        const scopedDataExchangeReadModel = isDeploymentScopedDataExchangeReadModel(context, readmodel);
+        const scopedDataExchangeReadModel = hasBuiltinCapability(this.model, 'DataExchange')
+            && isDeploymentScopedDataExchangeReadModel(context, readmodel);
         const interfaceMethods = events.map((event) => `    fun update(
         event: ${_eventTitle(event.title)},
         message: EventMessage

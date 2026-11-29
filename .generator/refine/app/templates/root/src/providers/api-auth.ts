@@ -72,6 +72,7 @@ export const storeLocalAuth = (token: string, user?: CurrentUser) => {
   window.dispatchEvent(new Event(AUTH_STATE_CHANGE_EVENT));
 };
 
+<% if (typeof iamEnabled !== 'undefined' && iamEnabled) { -%>
 export type PortalSsoExchangeResponse = {
   accessToken: string;
   tokenType: string;
@@ -112,6 +113,7 @@ export const exchangePortalJwtForSystemSession = async (params: {
   return response.json();
 };
 
+<% } -%>
 export const clearLocalAuth = () => {
 <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { -%>
   clearSelectedTenant();

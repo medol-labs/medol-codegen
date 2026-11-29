@@ -1,5 +1,7 @@
 // SDK-independent candidate capabilities. Discovery never grants execution permission.
 const crypto = require('node:crypto');
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
+const {bindRuntimeCapabilities, writeAgentRuntime, removeAgentRuntime} = require('./ai-runtime-writer');
 const identity = (kind, parts) => `${kind}_${crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0,24)}`;
 function resolveCapabilities(model) {
  const definitions=[];
@@ -22,8 +24,12 @@ function resolveCapabilities(model) {
 }
 const {resolveAssistant, resolveConfiguration} = require('./templates/root/src/ai/policy.mjs');
 function writeCapabilities(generator,model,frontend) {
+ if(!hasBuiltinCapability(model,'AgentAssistance')) {
+  removeAgentRuntime(generator);
+  return;
+ }
  const manifest=resolveCapabilities(model);
- if(frontend) require("./ai-runtime-writer").bindRuntimeCapabilities(manifest,frontend);
+ if(frontend) bindRuntimeCapabilities(manifest,frontend);
 
  const profile=generator.destinationPath('src/ai/assistants.custom.json');
  const config=generator.fs.exists(profile)
@@ -36,7 +42,7 @@ function writeCapabilities(generator,model,frontend) {
  // Validate preserved configuration, including while disabled.
  generator.fs.write(generator.destinationPath('src/ai/capabilities.generated.json'),JSON.stringify(manifest,null,2)+'\n');
  if(!generator.fs.exists(profile)) generator.fs.write(profile,JSON.stringify(config,null,2)+'\n');
- if(frontend) require('./ai-runtime-writer').writeAgentRuntime(generator,frontend);
+ if(frontend) writeAgentRuntime(generator,frontend);
  for(const name of ['policy.mjs','policy.d.mts','execution.ts']) {
   generator.fs.copy(generator.templatePath('root/src/ai/'+name),generator.destinationPath('src/ai/'+name));
  }

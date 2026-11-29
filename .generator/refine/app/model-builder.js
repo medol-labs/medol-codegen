@@ -12,6 +12,8 @@ const {domainBranding} = require('./branding');
 const {withChapterI18n, withResourceI18n} = require('./i18n-model');
 const {buildCommandChoices, normalizeSelectedCommands} = require('./command-selection');
 const {aggregateName} = require('./resource-naming');
+const {hasIamProfile} = require('../../common/util/iam-profile');
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 
 function buildFrontendModel(source, selectedCommandKeys, options = {}) {
     source = withResolvedValueTypes(source);
@@ -52,9 +54,20 @@ function buildFrontendModel(source, selectedCommandKeys, options = {}) {
     const modules = withModuleResourceRoutes(backendModules, resources);
     const chapters = withChapterI18n(uniqueChapters(resources.map((resource) => resource.chapter).filter(Boolean)));
     const brand = domainBranding(source, frontendApplication);
-    const i18n = buildI18nModel(frontendSource, chapters, resources, brand.title, modules, options.i18n);
-    const fileUploadCapability = buildFileUploadCapability(slices, allAggregates, allContexts, backendModules, backendModuleForSlice);
-    const authBackendModule = buildAuthBackendModule(modules, frontendApplication);
+    const iamImported = hasBuiltinCapability(source, 'IdentityAccessManagement');
+    const authBackendModule = buildAuthBackendModule(modules, frontendApplication, iamImported);
+    const iamEnabled = iamImported && (authBackendModule.contexts ?? []).includes('IdentityAccessManagement');
+    const capabilities = {
+        iamEnabled,
+        iamProfileEnabled: iamEnabled && hasIamProfile(source),
+        agentAssistanceEnabled: hasBuiltinCapability(source, 'AgentAssistance'),
+        notificationsEnabled: hasBuiltinCapability(source, 'SystemNotification'),
+        reportingEnabled: Boolean(source.reporting)
+    };
+    const fileUploadCapability = hasBuiltinCapability(source, 'FileUpload')
+        ? buildFileUploadCapability(slices.filter((slice) => slice.context === 'FileUpload'), allAggregates, allContexts, backendModules, backendModuleForSlice)
+        : null;
+    const i18n = buildI18nModel(frontendSource, chapters, resources, brand.title, modules, {...options.i18n, ...capabilities});
 
     return {
         appName: frontendApplication?.title ?? source.domain ?? 'Event Sourcing App',
@@ -64,6 +77,7 @@ function buildFrontendModel(source, selectedCommandKeys, options = {}) {
         generationWarnings: workflow.warnings,
         backendModules: modules,
         authBackendModule,
+        ...capabilities,
         fileUploadCapability,
         chapters,
         resources: resources.sort((a, b) => a.route.localeCompare(b.route)),
@@ -195,15 +209,15 @@ function normalizeName(value) {
     return `${value ?? ''}`.replace(/[^a-zA-Z0-9]+/g, '').toLowerCase();
 }
 
-function buildAuthBackendModule(backendModules, frontendApplication) {
+function buildAuthBackendModule(backendModules, frontendApplication, iamImported) {
     const iamContext = (frontendApplication?.contexts ?? [])
         .find((context) => contextNameOf(context) === 'IdentityAccessManagement' && context.backend);
     const frontendIamBackend = iamContext?.backend
         ? backendModuleByName(iamContext.backend, backendModules)
         : undefined;
-    if (frontendIamBackend) return frontendIamBackend;
+    if (iamImported && frontendIamBackend) return frontendIamBackend;
 
-    return backendModules.find((module) => (module.contexts ?? []).includes('IdentityAccessManagement'))
+    return (iamImported ? backendModules.find((module) => (module.contexts ?? []).includes('IdentityAccessManagement')) : undefined)
         ?? backendModules[0]
         ?? {
             name: 'default',

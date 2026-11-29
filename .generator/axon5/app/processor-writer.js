@@ -1,3 +1,4 @@
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 /*
  * Copyright (c) 2025 Nebulit GmbH
  * Licensed under the MIT License.
@@ -313,6 +314,7 @@ const processorWriterMethods = {
     },
 
     _writeSystemNotificationProcessors() {
+        if (!hasBuiltinCapability(this.model, 'SystemNotification')) return;
         if (this._systemNotificationProcessorsWritten) {
             return;
         }
@@ -324,7 +326,7 @@ const processorWriterMethods = {
         if (notifiableEvents.length === 0) return;
 
         const publishCommandRef = findCommandByName(this, 'PublishSystemNotification');
-        if (!publishCommandRef) return;
+        if (publishCommandRef?.slice.context !== 'SystemNotification') return;
 
         const localContextNames = new Set((this.model.contexts ?? []).map((context) => context.name));
         const commandClass = _commandTitle(publishCommandRef.command.title);

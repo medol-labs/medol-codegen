@@ -54,7 +54,7 @@ test('frontend application selection is available to runtime configuration', () 
 });
 
 test('frontend package declares directly imported peer dependencies', () => {
-    const packageTemplate = JSON.parse(readTemplate('root/package.json'));
+    const packageTemplate = JSON.parse(require('ejs').render(readTemplate('root/package.json'), {}));
 
     assert.equal(packageTemplate.dependencies['@supabase/supabase-js'], '2.90.1');
     assert.equal(packageTemplate.dependencies['@tanstack/react-query'], '5.90.16');

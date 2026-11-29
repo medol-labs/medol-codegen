@@ -558,6 +558,7 @@ test('does not write sync registration for read models without sync source or a 
 test('writes export support for exportable read models', () => {
     const writes = new Map();
     const writer = syncWriter(writes);
+    writer.model.capabilityImports = [{name: 'DataExchange'}];
     writer.model.slices = [{
         name: 'DataExportJob',
         processors: [{
@@ -659,6 +660,7 @@ test('writes export support for exportable read models', () => {
 test('writes data export job ports for every generated backend module', () => {
     const writes = new Map();
     const writer = syncWriter(writes);
+    writer.model.capabilityImports = [{name: 'DataExchange'}];
     writer.model.slices = [{
         name: 'DataExportJob',
         processors: [{

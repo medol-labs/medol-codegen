@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { _test } = require('../index');
+const { buildFrontendModel } = require('../model-builder');
 
 const model = {
     domain: 'FederationLearningPlatform',
@@ -43,4 +44,24 @@ test('expands all frontend resources to every modeled frontend application', () 
 
 test('keeps legacy generation as one project when no frontend applications are modeled', () => {
     assert.deepEqual(_test.frontendApplicationsForSelection({domain: 'Legacy'}, '__all__'), [undefined]);
+});
+
+test('exposes the personal profile only for the imported IAM capability', () => {
+    const context = 'IdentityAccessManagement';
+    const model = {
+        domain: 'Inventory',
+        contexts: [{name: context}],
+        slices: [{
+            name: 'MaintainOwnAccount',
+            context,
+            events: [{name: 'UserAccountProfileUpdated'}, {name: 'UserAccountPasswordChanged'}]
+        }]
+    };
+    const withoutImport = buildFrontendModel(model);
+    assert.equal(withoutImport.iamProfileEnabled, false);
+    assert.equal(withoutImport.i18n.messages.en['account.profile.title'], undefined);
+
+    const withImport = buildFrontendModel({...model, capabilityImports: [{name: context}]});
+    assert.equal(withImport.iamProfileEnabled, true);
+    assert.equal(withImport.i18n.messages.en['account.profile.title'], 'Personal profile');
 });

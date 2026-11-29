@@ -94,7 +94,7 @@ class MedolSecurityConfiguration {
 
             authorities += currentUser.roles.map { SimpleGrantedAuthority("ROLE_$it") }
 
-            UsernamePasswordAuthenticationToken(currentUser, jwt.tokenValue, authorities)
+            MedolJwtAuthentication(currentUser, jwt, authorities)
         }
 
     @Bean
@@ -223,6 +223,12 @@ class MedolSecurityConfiguration {
         writer.write("""{"type":"about:blank","title":"$title","status":$statusCode,"detail":"$detail"}""")
     }
 }
+
+class MedolJwtAuthentication(
+    user: CurrentUser,
+    val jwt: Jwt,
+    authorities: Collection<SimpleGrantedAuthority>,
+) : UsernamePasswordAuthenticationToken(user, jwt.tokenValue, authorities)
 
 class SupabaseJwtVerifier(properties: MedolSecurityProperties.Supabase) {
     internal val decoder: JwtDecoder by lazy {

@@ -185,6 +185,7 @@ test('maps no-input confirm UI commands to non-routed command actions', () => {
 test('projects frontend resources by frontend application without reusing backend deployment granularity', () => {
     const model = {
         domain: 'Demo',
+        capabilityImports: [{name: 'IdentityAccessManagement'}],
         frontendApplications: [{
             name: 'ParticipantConsole',
             title: 'Participant Console',

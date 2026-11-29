@@ -8,6 +8,7 @@ const Generator = YeomanGenerator.default ?? YeomanGenerator;
 var path = require('path');
 const fs = require('fs');
 const {loadGeneratorModel} = require("../../common/core/config-loader");
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 const {generatorOutputRoot, loadMedolWorkspace} = require("../../common/core/medol-workspace");
 const {
     buildFrontendModel,
@@ -140,7 +141,9 @@ const RefineGenerator = class extends Generator {
         }
         const loaded = loadGeneratorModel(this.env.cwd, { ...this.opts, skipTranslations: this.i18nOptions.enabled === false });
         config = loaded.config;
-        codegenModel = withExternalDictionaryI18n(loaded.codegenModel, this.env.cwd);
+        codegenModel = hasBuiltinCapability(loaded.codegenModel, 'DictionaryMaintenance')
+            ? withExternalDictionaryI18n(loaded.codegenModel, this.env.cwd)
+            : loaded.codegenModel;
 
         const outputRoot = this._resolveOutputRoot();
         if (outputRoot && outputRoot !== '.') {
@@ -240,7 +243,7 @@ const RefineGenerator = class extends Generator {
             : normalizeSelectedCommands(this.answers.commands);
         const model = buildFrontendModel(codegenModel, selectedCommandKeys, { frontendApp, i18n: this.i18nOptions });
         logGenerationWarnings(this, model.generationWarnings);
-        this._writeFrameworkComponents();
+        this._writeFrameworkComponents(model);
         require('./ai-capability-model').writeCapabilities(this, model.frontendSource, model);
         this._writeDomainModel(buildDomainModel(model.frontendSource));
         this._writeI18n(model.i18n);
@@ -465,15 +468,12 @@ const RefineGenerator = class extends Generator {
         );
     }
 
-    _writeFrameworkComponents() {
+    _writeFrameworkComponents(model) {
         for (const file of ['index.ts', 'command-execution.ts']) {
             this.fs.copy(this.templatePath('root/src/platform/composition/' + file), this.destinationPath('src/platform/composition/' + file));
         }
-        this._writeTenantRuntime();
-        this.fs.copy(
-            this.templatePath('root/src/components/reporting/report-panel.tsx'),
-            this.destinationPath('./src/components/reporting/report-panel.tsx')
-        );
+        this._writeTenantRuntime(model);
+        this._writeOptionalFeatures(model);
         this.fs.copy(
             this.templatePath('root/src/components/refine-ui/fields/copyable-text.tsx'),
             this.destinationPath('./src/components/refine-ui/fields/copyable-text.tsx')
@@ -512,10 +512,40 @@ const RefineGenerator = class extends Generator {
         );
     }
 
-    _writeTenantRuntime() {
+    _writeOptionalFeatures(model) {
+        for (const file of ['src/providers/app-router.tsx', 'src/components/refine-ui/layout/layout.tsx', 'docker-entrypoint.d/40-runtime-config.sh']) {
+            this.fs.copyTpl(this.templatePath('root/' + file), this.destinationPath(file), model);
+        }
+        for (const [template, path, enabled] of [
+            ['iam/profile.tsx', 'src/pages/account/profile.tsx', model.iamProfileEnabled],
+            ['iam/admin-setup.tsx', 'src/pages/setup/admin.tsx', model.iamEnabled],
+            ['iam/admin-setup-form.tsx', 'src/components/refine-ui/form/admin-setup-form.tsx', model.iamEnabled],
+            ['iam/use-admin-setup-status.ts', 'src/hooks/use-admin-setup-status.ts', model.iamEnabled],
+            ['iam/portal.tsx', 'src/pages/sso/portal.tsx', model.iamEnabled],
+            ['report-panel.tsx', 'src/components/reporting/report-panel.tsx', model.reportingEnabled]
+        ]) {
+            const source = this.templatePath(template);
+            const destination = this.destinationPath(path);
+            if (enabled) {
+                this.fs.copy(source, destination);
+            } else if (this.fs.exists(destination)) {
+                const content = this.fs.read(destination);
+                const original = fs.readFileSync(source, 'utf8').replace(GENERATED_MARKER + '\n', '');
+                if (content.startsWith(GENERATED_MARKER) || content === original) this.fs.delete(destination);
+            }
+        }
+
+        const legacyCapability = this.destinationPath('src/providers/iam-profile-capability.ts');
+        if (this.fs.exists(legacyCapability)
+            && /^export const iamProfileEnabled = (?:true|false);$/.test(this.fs.read(legacyCapability).trim())) {
+            this.fs.delete(legacyCapability);
+        }
+    }
+
+    _writeTenantRuntime(model) {
         const tenancyEnabled = Boolean(codegenModel.tenancy?.enabled);
-        for (const file of ['providers/api-auth.ts', 'components/refine-ui/layout/header.tsx']) {
-            this.fs.copyTpl(this.templatePath('root/src/' + file), this.destinationPath('src/' + file), {tenancyEnabled});
+        for (const file of ['providers/api-auth.ts', 'providers/auth.ts', 'components/refine-ui/layout/header.tsx']) {
+            this.fs.copyTpl(this.templatePath('root/src/' + file), this.destinationPath('src/' + file), {...model, tenancyEnabled});
         }
         for (const [template, destination] of [
             ['tenant-session.ts.tpl', 'src/lib/tenant-session.ts'],
@@ -542,6 +572,10 @@ const RefineGenerator = class extends Generator {
             imageTarName: `${imageName}-images.tar`,
             backendModules: model.backendModules,
             authBackendModule: model.authBackendModule,
+            iamEnabled: model.iamEnabled,
+            iamProfileEnabled: model.iamProfileEnabled,
+            agentAssistanceEnabled: model.agentAssistanceEnabled,
+            notificationsEnabled: model.notificationsEnabled,
             tenancyEnabled: Boolean(codegenModel.tenancy?.enabled)
         };
 
@@ -550,9 +584,10 @@ const RefineGenerator = class extends Generator {
             this.destinationPath('.'),
             skeletonModel,
             {},
-            {globOptions: {ignore: ['**/public/medol-logo.png', '**/public/favicon.ico']}}
+            {globOptions: {ignore: ['**/public/medol-logo.png', '**/public/favicon.ico', '**/src/ai/**']}}
         );
-        this._writeTenantRuntime();
+        this._writeTenantRuntime(model);
+        this._writeOptionalFeatures(model);
         const appExtensionsPath = this.destinationPath('./src/domain/app-extensions.tsx');
         if (!fs.existsSync(appExtensionsPath)) {
             this.fs.copy(

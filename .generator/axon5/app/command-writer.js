@@ -1,3 +1,4 @@
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 /*
  * Copyright (c) 2025 Nebulit GmbH
  * Licensed under the MIT License.
@@ -1171,6 +1172,7 @@ ${this.model.tenancy ? `        digest.update(${this.model.rootPackage}.shared.a
     },
 
     _writeDataImportJobAxonPorts() {
+        if (!hasBuiltinCapability(this.model, 'DataExchange')) return;
         if (this._dataImportJobAxonPortsWritten) {
             return;
         }
@@ -1255,6 +1257,7 @@ object DataImportJobStatus {
     },
 
     _writeDataImportProcessor() {
+        if (!hasBuiltinCapability(this.model, 'DataExchange')) return;
         if (this._dataImportProcessorWritten) {
             return;
         }

@@ -11,7 +11,6 @@ import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -19,7 +18,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-import { useAdminSetupStatus } from "@/hooks/use-admin-setup-status";
 import { cn } from "@/lib/utils";
 import { authProviderMode } from "@/providers/api-auth";
 import { useLink, useLogin, useRefineOptions, useTranslate } from "@refinedev/core";
@@ -36,7 +34,6 @@ export const SignInForm = () => {
 
   const { mutate: login } = useLogin();
   const isLocalAuth = authProviderMode() === "local";
-  const adminSetup = useAdminSetupStatus();
 
   const handleSignIn = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -256,17 +253,6 @@ export const SignInForm = () => {
             )}
           </form>
         </CardContent>
-
-        {adminSetup.isFetchedAfterMount && adminSetup.data === true && !adminSetup.isError && (
-          <>
-            <Separator />
-            <CardFooter className="justify-center">
-              <Link to="/setup/admin" className="text-primary text-sm font-semibold underline">
-                {t("auth.adminSetup.firstDeployment", "First deployment · Set up administrator")}
-              </Link>
-            </CardFooter>
-          </>
-        )}
       </Card>
     </div>
   );

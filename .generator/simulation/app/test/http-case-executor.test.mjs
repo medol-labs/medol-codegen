@@ -9,6 +9,19 @@ const environment = {status: 'ready', environment: 'test', deploymentId: 'one', 
 const data = {...environment, schemaVersion: 1, records: [{ids: ['a', 'b']}]};
 const config = {endpoints: {api: {bearerTokenEnv: 'TEST_TOKEN'}}, probes: [{endpoint: 'api', path: '/health'}]};
 
+test('an explicit per-request budget allows a long POST without changing the default', async t => {
+  const budgets = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    budgets.push(ms);
+    return new AbortController().signal;
+  });
+  const executor = createHttpExecutor(config, {env: {TEST_TOKEN: 'secret'}, fetchImpl: async () => Response.json({})});
+  const request = {endpoint: 'api', path: '/initialize', timeoutMs: 300000};
+  await executor.execute({type: 'command', request}, {environment});
+  await executor.execute({type: 'command', request: {...request, requestTimeoutMs: 280000}}, {environment});
+  assert.deepEqual(budgets, [10000, 280000]);
+});
+
 test('inline multipart sends the actual bytes and text responses retain their media type', async () => {
   const executor = createHttpExecutor(config, {env: {TEST_TOKEN: 'secret'}, fetchImpl: async (_, options) => {
     const request = new Request('http://test.invalid', options);

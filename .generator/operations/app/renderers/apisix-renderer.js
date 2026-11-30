@@ -29,6 +29,7 @@ function renderApisixStandaloneConfig(model) {
         uri: route.paths[0],
         ...(route.methods?.length ? { methods: route.methods } : {}),
         upstream_id: route.upstreamId,
+        ...(route.timeout ? { timeout: route.timeout } : {}),
         ...(route.plugins?.length ? { plugins: pluginsToObject(route.plugins) } : {})
     }));
     const upstreams = gateway.upstreams.map((upstream) => ({

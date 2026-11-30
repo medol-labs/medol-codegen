@@ -23,6 +23,7 @@ export function createHttpExecutor(config, {fetchImpl = fetch, env = process.env
       || request.path.split('/').some(part => ['.', '..'].includes(part))) throw new Error('HTTP path must be relative without query, fragment or traversal');
     if (request.acceptStatuses !== undefined && (!Array.isArray(request.acceptStatuses) || !request.acceptStatuses.length || request.acceptStatuses.some(s => !Number.isInteger(s) || s < 200 || s > 599))) throw new Error('Invalid accepted HTTP statuses');
     if (request.timeoutMs !== undefined && (!Number.isFinite(request.timeoutMs) || request.timeoutMs <= 0)) throw new Error('Invalid HTTP timeout');
+    if (request.requestTimeoutMs !== undefined && (!Number.isSafeInteger(request.requestTimeoutMs) || request.requestTimeoutMs <= 0)) throw new Error('Invalid single-request HTTP timeout');
     if (request.pollIntervalMs !== undefined && (!Number.isFinite(request.pollIntervalMs) || request.pollIntervalMs <= 0)) throw new Error('Invalid poll interval');
   }
   function headers(endpoint) {
@@ -74,7 +75,8 @@ export function createHttpExecutor(config, {fetchImpl = fetch, env = process.env
     const deadline = Date.now() + (spec.timeoutMs || 30000);
     while (true) {
       signal?.throwIfAborted();
-      const timeout = AbortSignal.timeout(Math.max(1, spec.download ? deadline - Date.now() : Math.min(10000, deadline - Date.now())));
+      const remaining = deadline - Date.now();
+      const timeout = AbortSignal.timeout(Math.max(1, spec.download ? remaining : Math.min(spec.requestTimeoutMs ?? 10000, remaining)));
       let response;
       try {
         response = await fetchImpl(url, {method, redirect: 'error',
@@ -115,7 +117,7 @@ export function createHttpExecutor(config, {fetchImpl = fetch, env = process.env
         if (['foreach', 'assert'].includes(step.type)) continue;
         if (!['command', 'query'].includes(step.type)) throw new Error('Unsupported HTTP step');
         const preview = {...step.request};
-        for (const key of ['timeoutMs', 'pollIntervalMs']) if (typeof preview[key]?.$ref === 'string') delete preview[key];
+        for (const key of ['timeoutMs', 'requestTimeoutMs', 'pollIntervalMs']) if (typeof preview[key]?.$ref === 'string') delete preview[key];
         validate(preview); // Resolved numeric values are validated again before the request.
       }
     },

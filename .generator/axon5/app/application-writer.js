@@ -451,6 +451,17 @@ ${beanMethods}
             this.destinationPath(`${modulePrefix}src/main/resources/iam/bootstrap/authorization-seed.json`),
             `${JSON.stringify(security, null, 2)}\n`
         );
+        const dictionarySeed = this.workspace?.config?.generators?.axon5?.dictionarySeed;
+        if (dictionarySeed && deploymentContexts.includes('DictionaryMaintenance')) {
+            const seed = JSON.parse(fs.readFileSync(path.resolve(this.workspace.root, dictionarySeed), 'utf8'));
+            const dictionaries = seed.dictionaries.map(dictionary => ({
+                ...dictionary, values: dictionary.values.filter(value => value.active !== false)
+            }));
+            this.fs.write(
+                this.destinationPath(`${modulePrefix}src/main/resources/dictionary/bootstrap/dictionary-seed.json`),
+                `${JSON.stringify({dictionaries}, null, 2)}\n`
+            );
+        }
         this.fs.copyTpl(this.templatePath('identity-access-management/src/main/resources/db/migration/V1__identity_access.sql.tpl'), this.destinationPath(`${modulePrefix}src/main/resources/db/migration/${migrationFileName}`), {
             security,
             iam

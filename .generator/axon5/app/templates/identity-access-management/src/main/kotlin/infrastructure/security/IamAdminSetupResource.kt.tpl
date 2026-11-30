@@ -6,7 +6,9 @@ import java.sql.SQLException
 import java.util.UUID
 import java.util.concurrent.CompletionException
 import org.axonframework.messaging.commandhandling.gateway.CommandGateway
+import org.axonframework.messaging.core.Metadata
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.dao.DataAccessException
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
@@ -36,6 +38,7 @@ class IamAdminSetupResource(
     private val commandGateway: CommandGateway,
     private val passwordEncoder: PasswordEncoder,
     private val supabase: SupabaseJwtVerifier,
+    private val setupInitializers: ObjectProvider<IamAdminSetupInitializer>,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
 
@@ -113,6 +116,11 @@ class IamAdminSetupResource(
         val metadata = MetadataFactory.from(servletRequest)
         setupStore.seedAuthorization(admin) { authorizationBootstrap.initialize(metadata).join() }
         setupStore.complete(admin) {
+            try {
+                setupInitializers.orderedStream().forEach { it.initialize(metadata) }
+            } catch (failure: Exception) {
+                throw CompletionException(failure)
+            }
             commandGateway.send(
                 InitializeIamAdminCommand(
                     admin.userAccountId, admin.username, admin.providerSubject, admin.userSource, passwordHash(),
@@ -155,6 +163,10 @@ class IamAdminSetupResource(
     private fun String.toStableUserId(): UUID =
         runCatching { UUID.fromString(this) }
             .getOrElse { UUID.nameUUIDFromBytes(toByteArray(StandardCharsets.UTF_8)) }
+}
+
+fun interface IamAdminSetupInitializer {
+    fun initialize(metadata: Metadata)
 }
 
 data class AdminSetupStatus(val available: Boolean)

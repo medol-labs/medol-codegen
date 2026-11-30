@@ -38,6 +38,20 @@ const sampleModel = {
     }]
 };
 
+test('APISIX route timeout is scoped to the configured POST path', () => {
+    const timeout = {connect: 5, send: 15, read: 240};
+    const model = buildOperationsModel(sampleModel, {
+        applications: {'federation-service': {gatewayRouteTimeouts: {'/initialize': timeout}}}
+    });
+    const routes = model.gateway.routes.filter(route => route.upstreamId === 'federation-service');
+    assert.equal(routes.length, 2);
+    assert.equal(routes[0].timeout, undefined);
+    assert.deepEqual(routes[1].paths, [routes[0].paths[0].replace('*', 'initialize')]);
+    assert.deepEqual(routes[1].methods, ['POST']);
+    assert.deepEqual(routes[1].plugins, routes[0].plugins);
+    assert.match(renderApisixStandaloneConfig(model), /timeout:\s+connect: 5\s+send: 15\s+read: 240/);
+});
+
 test('native single-node entries exist for every environment without replacing isolated sites', () => {
     for (const environment of ['local', 'dev', 'test', 'staging', 'prod']) {
         const model = buildOperationsModel(sampleModel);

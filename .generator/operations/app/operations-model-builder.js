@@ -486,7 +486,7 @@ function buildGateway(applications, backendApplications, operationsConfig) {
             serviceName: application.name,
             servicePort: application.servicePort
         });
-        gateway.routes.push({
+        const apiRoute = {
             id: `${application.name}-api`,
             name: `${application.title} API`,
             paths: [`${application.gatewayPath}/*`],
@@ -501,7 +501,23 @@ function buildGateway(applications, backendApplications, operationsConfig) {
                     ]
                 }
             }]
-        });
+        };
+        gateway.routes.push(apiRoute);
+        const routeTimeouts = operationsConfig.applications?.[application.name]?.gatewayRouteTimeouts ?? {};
+        for (const [backendPath, timeout] of Object.entries(routeTimeouts)) {
+            if (!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(backendPath) ||
+                !['connect', 'send', 'read'].every(key => Number.isFinite(timeout?.[key]) && timeout[key] > 0)) {
+                throw new Error(`Invalid gateway route timeout for ${application.name}: ${backendPath}`);
+            }
+            gateway.routes.push({
+                ...apiRoute,
+                id: `${apiRoute.id}${backendPath.replaceAll('/', '-')}`,
+                name: `${apiRoute.name} ${backendPath}`,
+                paths: [`${application.gatewayPath}${backendPath}`],
+                methods: ['POST'],
+                timeout: {connect: timeout.connect, send: timeout.send, read: timeout.read}
+            });
+        }
     });
 
     return gateway;

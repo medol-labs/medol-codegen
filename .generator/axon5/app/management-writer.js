@@ -1,11 +1,11 @@
 const {pascal}=require('./model-helpers');
 const {_commandTitle,_eventTitle}=require('../../common/util/naming');
-const kinds=['organizationManagement','systemConfiguration','businessCalendar','reporting'];
+const kinds=['organizationManagement','systemConfiguration','businessCalendar','reporting','agentAssistance'];
 const owns=(g,key)=>!!g.model[key] && g.model.slices.some(s=>s.context===g.model[key].context);
 const isManagement=(model,context)=>kinds.some(key=>model[key]?.context===context);
 function writeHandler(g,packageName,context,slicePackage,slice) {
  if(!isManagement(g.model,slice.context)) return false;
- const service=g.model.reporting?.context===slice.context?'ReportingService':g.model.organizationManagement?.context===slice.context?'OrganizationService':g.model.businessCalendar?.context===slice.context?'BusinessCalendarService':'SystemConfigurationService';
+ const service=g.model.agentAssistance?.context===slice.context?'AssistantManagementService':g.model.reporting?.context===slice.context?'ReportingService':g.model.organizationManagement?.context===slice.context?'OrganizationService':g.model.businessCalendar?.context===slice.context?'BusinessCalendarService':'SystemConfigurationService';
  const handlers=(slice.commands??[]).map(c=>` @CommandHandler
  fun handle(command:${_commandTitle(c.title)},message:CommandMessage) {
   try {service.execute("${c.name}",mapper.valueToTree(command),message.metadata()["userId"].orEmpty())}
@@ -26,14 +26,15 @@ ${handlers}
 }
 function writeRuntime(g) {
  const organization=owns(g,'organizationManagement'),configuration=owns(g,'systemConfiguration'),calendar=owns(g,'businessCalendar'),reporting=owns(g,'reporting');
+ const assistants=owns(g,'agentAssistance');
  if(reporting && g.model.tenancy) throw new Error('Reporting does not support tenancy yet.');
  if(calendar && g.model.tenancy) throw new Error('Business calendar does not support tenancy yet.');
  if(organization && g.model.tenancy) throw new Error('Organization management does not support tenancy yet.');
- const files=['ManagementStore','ManagementOutboxPublisher',...(reporting?['ReportingApi','ReportingService','ReportingWorker','ReportingEndpoints']:[]),...(organization?['OrganizationService','OrganizationEndpoints']:[]),...(calendar?['BusinessCalendarApi','BusinessCalendarService','BusinessCalendarEndpoints']:[]),...(configuration?['ConfigurationApi','SystemConfigurationService','ConfigurationEndpoints']:[])];
+ const files=['ManagementStore','ManagementOutboxPublisher',...(assistants?['AssistantManagementService']:[]),...(reporting?['ReportingApi','ReportingService','ReportingWorker','ReportingEndpoints']:[]),...(organization?['OrganizationService','OrganizationEndpoints']:[]),...(calendar?['BusinessCalendarApi','BusinessCalendarService','BusinessCalendarEndpoints']:[]),...(configuration?['ConfigurationApi','SystemConfigurationService','ConfigurationEndpoints']:[])];
  const all=['ReportingApi','ReportingService','ReportingWorker','ReportingEndpoints','BusinessCalendarApi','BusinessCalendarService','BusinessCalendarEndpoints','ManagementStore','ManagementOutboxPublisher','OrganizationService','OrganizationEndpoints','ConfigurationApi','SystemConfigurationService','ConfigurationEndpoints'];
  const marker=g._rootKotlinPath('management/infrastructure/ManagementStore.kt');
  if(g.fs.exists?.(marker) && g.fs.read(marker).startsWith('// Generated MEDOL management runtime.')) {
-  for(const file of all) if(!(organization||configuration||calendar||reporting) || !files.includes(file)) g.fs.delete(g._rootKotlinPath(`management/infrastructure/${file}.kt`));
+  for(const file of all) if(!(organization||configuration||calendar||reporting||assistants) || !files.includes(file)) g.fs.delete(g._rootKotlinPath(`management/infrastructure/${file}.kt`));
  }
  for (const [enabled,context,command] of [[organization,'organizationmanagement','CreateOrganizationUnit'],[configuration,'systemconfiguration','CreateConfigurationSet'],[calendar,'businesscalendar','DefineBusinessCalendar'],[reporting,'reporting','CreateReportDefinition']]) {
   const handler=g._kotlinPath(`${context}/${command.toLowerCase()}/${command}CommandHandler.kt`);
@@ -41,7 +42,8 @@ function writeRuntime(g) {
    g.fs.delete(g._kotlinPath(context));g.fs.delete(g._testKotlinPath(context));
   }
  }
- if(!organization&&!configuration&&!calendar&&!reporting) return;
+ if(!assistants&&g.fs.exists?.(g._rootKotlinPath('management/infrastructure/AssistantManagementService.kt'))) g.fs.delete(g._rootKotlinPath('management/infrastructure/AssistantManagementService.kt'));
+ if(!organization&&!configuration&&!calendar&&!reporting&&!assistants) return;
  const slices=g.model.slices.filter(s=>isManagement(g.model,s.context));
  const eventTypes=slices.flatMap(s=>(s.events??[]).map(e=>`     "${e.name}" -> ${g.model.rootPackage}.${s.context.toLowerCase()}.events.${_eventTitle(e.title)}::class.java`)).join('\n');
  const organizationOperations=slices.filter(s=>s.context===g.model.organizationManagement?.context && s.events?.length && s.commands?.length).map(s=> {
@@ -50,7 +52,12 @@ function writeRuntime(g) {
   if(!kind) throw new Error(`Unknown organization entity ${id}`);
   return `  "${s.commands[0].name}" to ("${kind}" to "${s.events[0].name}")`;
  }).join(',\n');
- for(const file of files) g.fs.copyTpl(g.templatePath(`management/${file}.kt.tpl`),g._rootKotlinPath(`management/infrastructure/${file}.kt`),{rootPackage:g.model.rootPackage,tenancy:!!g.model.tenancy,eventTypes,organizationOperations,capabilities:[...(organization?['organization']:[]),...(configuration?['configuration']:[]),...(calendar?['calendar']:[]),...(reporting?['reporting']:[])]});
+ for(const file of files) g.fs.copyTpl(g.templatePath(`management/${file}.kt.tpl`),g._rootKotlinPath(`management/infrastructure/${file}.kt`),{rootPackage:g.model.rootPackage,tenancy:!!g.model.tenancy,eventTypes,organizationOperations,capabilities:[...(assistants?['assistant']:[]),...(organization?['organization']:[]),...(configuration?['configuration']:[]),...(calendar?['calendar']:[]),...(reporting?['reporting']:[])]});
+ if(assistants) {
+  const contract=g.model.agentAssistance;
+  g.fs.write(g._destPath('src/main/resources/assistant-definitions.json'),JSON.stringify({assistants:contract.assistants.filter(a=>a.definition),candidates:contract.candidates??[]}));
+  g.fs.copy(g.templatePath('management/V2026113001__assistant.sql'),g._destPath('src/main/resources/db/migration/V2026113001__assistant.sql'));
+ }
  g.fs.copy(g.templatePath('management/V2026110804__management.sql'),g._destPath('src/main/resources/db/migration/V2026110804__management.sql'));
  if(reporting) {
   g.fs.copy(g.templatePath('management/V2026110806__reporting.sql'),g._destPath('src/main/resources/db/migration/V2026110806__reporting.sql'));

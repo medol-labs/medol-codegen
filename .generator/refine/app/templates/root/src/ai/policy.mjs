@@ -9,9 +9,15 @@ export function resolveAssistant(manifest, profile) {
     const capability = index.get(id);
     if (!capability) throw new Error(`Unknown AI capability ${id}`);
     if (profile.mode !== 'operator' && capability.kind === 'command') throw new Error('Read-only assistant cannot expose commands');
-    const binding = declared.bindings.find(b => b.kind === capability.kind && b.context === capability.reference.context && b.element === capability.reference.element);
+    const candidates = declared.definition === 'custom' ? manifest.candidates : declared.bindings;
+    const binding = candidates?.find(b => b.kind === capability.kind && b.context === capability.reference.context && b.element === capability.reference.element);
     if (!binding) throw new Error('Capability is outside the modeled assistant boundary');
     if (!['required', 'none'].includes(binding.confirmation) || (capability.kind === 'command' && binding.confirmation !== 'required')) throw new Error('Invalid modeled confirmation policy');
+    if(declared.definition==='custom' && capability.kind==='query'){
+      const fields=profile.queryFields?.[id];
+      if(!Array.isArray(fields)||!fields.length||fields.some(f=>!binding.fields?.includes(f)))throw new Error('Invalid query field grant');
+      return {...capability,analysisFields:fields,binding:{...capability.binding,meta:{...capability.binding?.meta,queryFields:(capability.binding?.meta?.queryFields??[]).filter(f=>fields.includes(f))}},confirmation:binding.confirmation,exposure:'enabled'};
+    }
     return {...capability, confirmation: binding.confirmation, exposure: 'enabled'};
   });
 }
@@ -22,7 +28,7 @@ export function resolveConfiguration(manifest, config) {
   const profiles = config.profiles.map(profile => {
     if (seen.has(profile.id)) throw new Error('Duplicate assistant profile');
     seen.add(profile.id);
-    if (Object.keys(profile).some(k => !['id', 'mode', 'capabilities'].includes(k))) throw new Error('Unknown assistant profile property');
+    if (Object.keys(profile).some(k => !['id', 'mode', 'capabilities','queryFields'].includes(k))) throw new Error('Unknown assistant profile property');
     return {...profile, capabilities: resolveAssistant(manifest, profile)};
   });
   return config.enabled ? profiles : [];

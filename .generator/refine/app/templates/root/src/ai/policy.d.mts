@@ -1,10 +1,11 @@
 export interface Capability {
+  analysisFields?: string[];
   id: string;
   kind: 'command' | 'query';
   reference: { context: string; element: string };
   confirmation: 'required' | 'none';
 }
-export interface Profile { id: string; mode: 'chat' | 'operator' | 'bi'; capabilities: string[] }
+export interface Profile { id: string; mode: 'chat' | 'operator' | 'bi'; capabilities: string[]; queryFields?:Record<string,string[]> }
 export interface Manifest {
   assistants: Array<{name: string; mode: Profile['mode']; bindings: Array<Capability['reference'] & {kind: Capability['kind']; confirmation: Capability['confirmation']}>}>;
   capabilities: Capability[];

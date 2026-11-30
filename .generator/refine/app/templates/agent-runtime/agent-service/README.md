@@ -37,3 +37,11 @@ docker build -f agent-service/Dockerfile -t application-agent .
 ```
 
 Supply the server environment at runtime, publish port 3100, and mount persistent storage at `/data` writable by the container's `node` user. Configure `AGENT_AUTH_BASE_URL` using an address reachable inside the container. Either proxy `/api/agent/*` to this service or set the frontend's runtime `VITE_AGENT_API_URL`. Use the same explicit origin in `AGENT_ALLOWED_ORIGIN` when origins differ. The service Docker ignore file excludes environment files, installed dependencies and local history.
+
+## Managed Assistants
+
+For managed assistants (declarations without a legacy mode), enable the assistant in Assistant Catalog.
+Set `AGENT_MANAGEMENT_BASE_URL` to the backend owning the imported context if it differs from the authentication backend.
+Only declared project tools are eligible. Query grants require an explicit list of scalar fields; business permissions still apply.
+The deployed business model reference is bundled in `agent-service/model-knowledge.generated.json`, not fetched from the editor.
+The custom JSON profile instructions above apply to legacy mode declarations.

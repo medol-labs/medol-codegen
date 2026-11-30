@@ -10,6 +10,13 @@ if(!process.env.AGENT_AUTH_BASE_URL || !process.env.OPENAI_API_KEY || !process.e
 }
 const load=async name=>JSON.parse(await readFile(new URL(`../src/ai/${name}`,import.meta.url),'utf8'));
 const handler=createAgentHandler({
+  loadManaged:async request=>{
+    const endpoint=new URL('/api/agent-assistance/effective',process.env.AGENT_MANAGEMENT_BASE_URL ?? process.env.AGENT_AUTH_BASE_URL);
+    const response=await fetch(endpoint,{redirect:'error',signal:AbortSignal.timeout(5000),headers:{Authorization:request.headers.get('authorization') ?? '', 'X-Tenant-Id':request.headers.get('x-tenant-id') ?? ''}});
+    if(!response.ok) throw new Error('Assistant management is unavailable');
+    return response.json();
+  },
+  knowledge:JSON.parse(await readFile(new URL('./model-knowledge.generated.json',import.meta.url),'utf8')),
   manifest:await load('capabilities.generated.json'),configuration:await load('assistants.custom.json'),
   authenticate:backendAuthenticator(process.env.AGENT_AUTH_BASE_URL),
   adapter:openaiText(process.env.AGENT_MODEL),allowedOrigin:process.env.AGENT_ALLOWED_ORIGIN,

@@ -47,7 +47,10 @@ export function createBrowserTools(options:{
       if (action==='prepare' && !session) throw new Error('Open the modeled form first');
       const query=async()=>{
         const identity=currentAgentScope();
-        const result=await getList(binding,input);
+        if(capability.analysisFields && (!Array.isArray(input.filters) || input.filters.some(f=>!capability.analysisFields!.includes(f.field))))throw new Error('Filter field is not available');
+        const raw=await getList(binding,input) as {data:Record<string,unknown>[];total:number};
+        const result=capability.analysisFields?{total:raw.total,data:raw.data.map(row=>Object.fromEntries(capability.analysisFields!.filter(f=>Object.hasOwn(row,f) && (row[f]==null || typeof row[f]!=='object')).map(f=>[f,row[f]])))}:raw;
+        if(capability.analysisFields && !await authorize(capability))throw new Error('Query grant changed');
         const now=currentAgentScope();
         if(identity.user!==now.user || identity.tenant!==now.tenant) throw new Error('Session changed during query');
         const serialized=JSON.stringify(result);

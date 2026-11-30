@@ -4,6 +4,14 @@ const fs=require('node:fs');
 const {createAgentStore}=require('../templates/agent-runtime/src/ai/store.ts');
 const {bindRuntimeCapabilities}=require('../ai-runtime-writer');
 
+test('standalone agent service lockfile is portable to the generated directory',()=>{
+ const pkg=require('../templates/agent-runtime/agent-service/package.json');
+ const lock=require('../templates/agent-runtime/agent-service/package-lock.json');
+ assert.deepEqual(lock.packages[''].dependencies,pkg.dependencies);
+ for(const [name,version] of Object.entries(pkg.dependencies))assert.equal(lock.packages['node_modules/'+name]?.version,version);
+ for(const key of Object.keys(lock.packages))assert.ok(key===''||key.startsWith('node_modules/'),key);
+});
+
 test('runtime bindings reach cloned form objects and create routes do not require an existing id',()=>{
  const command={id:'c1',name:'createOrder',requiresPage:true,interactionMode:'form',route:'create-order',dataProviderName:'orders',fields:[{name:'name'},{name:'customerId',select:{}}]};
  const resource={name:'orders',route:'orders',commands:[structuredClone(command)],createCommand:structuredClone(command),itemCommands:[],routedCommands:[]};

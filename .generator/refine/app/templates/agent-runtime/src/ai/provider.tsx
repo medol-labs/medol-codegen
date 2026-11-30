@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren} from 'react';
 import {useDataProvider} from '@refinedev/core';
-import {useNavigate} from 'react-router';
+import {useLocation, useNavigate} from 'react-router';
 import {useChat, fetchServerSentEvents} from '@tanstack/ai-react';
 import {Button} from '@/components/ui/button';
 import {Textarea} from '@/components/ui/textarea';
@@ -17,8 +17,8 @@ import type {RuntimeCapability} from './types';
 import {currentAgentScope} from './scope';
 
 const manifest = manifestJson as Manifest;
-const config = configuration as Configuration;
-const profiles = resolveConfiguration(manifest,config);
+const managed=manifest.assistants.some(a=>'definition' in a);
+const initialConfig:Configuration=managed?{enabled:false,profiles:[]}:configuration as Configuration;
 
 export function AgentProvider({children}: PropsWithChildren) {
   const [session,setSession]=useState(()=>JSON.stringify(currentAgentScope()));
@@ -31,8 +31,29 @@ export function AgentProvider({children}: PropsWithChildren) {
   return <AgentScope key={session}>{children}</AgentScope>;
 }
 function AgentScope({children}: PropsWithChildren) {
+  const {pathname}=useLocation();
   const [store]=useState(createAgentStore);
-  const [assistant,setAssistant]=useState(profiles[0]?.id ?? '');
+  const [config,setConfig]=useState(initialConfig);
+  const profiles=useMemo(()=>resolveConfiguration(manifest,config),[config]);
+  const [selected,setAssistant]=useState('');
+  const assistant=profiles.find(p=>p.id===selected)?.id ?? profiles[0]?.id ?? '';
+  useEffect(()=>{
+    if(!managed)return;
+    const abort=new AbortController();
+    let revision=0;
+    const refresh=async()=>{
+      const current=++revision;
+      try{
+        const r=await authFetch(agentUrl('/profiles'),{signal:abort.signal});
+        if(!r.ok)throw new Error('Unable to read assistant policy');
+        const next=await r.json();resolveConfiguration(manifest,next);
+        if(!abort.signal.aborted && current===revision)setConfig(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);
+      }catch{if(!abort.signal.aborted && current===revision)setConfig(initialConfig);}
+    };
+    void refresh();
+    window.addEventListener('focus',refresh);
+    return ()=>{abort.abort();window.removeEventListener('focus',refresh);};
+  },[pathname]);
   const [open,setOpen]=useState(false);
   useEffect(()=>()=>store.dispose(),[store]);
   useEffect(()=>{store.cancel();},[assistant,store]);
@@ -43,11 +64,11 @@ function AgentScope({children}: PropsWithChildren) {
     <section aria-label="Assistant" className={`${open?'flex':'hidden'} fixed right-4 bottom-20 z-50 h-[min(75vh,720px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg border bg-background p-4 shadow-xl`}>
       <div className="mb-3 flex items-center justify-between gap-2">
         <select aria-label="Assistant profile" className="min-w-0 rounded border bg-background p-2" value={assistant} onChange={event=>setAssistant(event.target.value)}>
-          {profiles.map(profile=><option key={profile.id} value={profile.id}>{profile.id} ({profile.mode})</option>)}
+          {profiles.map(profile=><option key={profile.id} value={profile.id}>{profile.id}</option>)}
         </select>
         <Button variant="ghost" onClick={()=>setOpen(false)}>Close</Button>
       </div>
-      <AgentConversation key={assistant} store={store} assistant={assistant}/>
+      <AgentConversation key={JSON.stringify([assistant,config])} store={store} assistant={assistant} config={config}/>
     </section>
   </AgentContext.Provider>;
 }
@@ -55,7 +76,7 @@ function AgentScope({children}: PropsWithChildren) {
 function agentUrl(path: string) {
   return getAppConfig('VITE_AGENT_API_URL','/api/agent/chat').replace(/\/chat(?:\?.*)?$/,path);
 }
-function AgentConversation({store,assistant}:{store:AgentStore;assistant:string}) {
+function AgentConversation({store,assistant,config}:{store:AgentStore;assistant:string;config:Configuration}) {
   const [threadId,setThreadId]=useState<string>(()=>crypto.randomUUID());
   const [sessions,setSessions]=useState<Array<{threadId:string;updatedAt:string}>>([]);
   useEffect(()=>{
@@ -72,10 +93,10 @@ function AgentConversation({store,assistant}:{store:AgentStore;assistant:string}
       </select>
       <Button variant="outline" size="sm" onClick={()=>{store.cancel();setThreadId(crypto.randomUUID());}}>New</Button>
     </div>
-    <AgentThread key={threadId} store={store} assistant={assistant} threadId={threadId}/>
+    <AgentThread key={threadId} store={store} assistant={assistant} threadId={threadId} config={config}/>
   </>;
 }
-function AgentThread({store,assistant,threadId}:{store:AgentStore;assistant:string;threadId:string}) {
+function AgentThread({store,assistant,threadId,config}:{store:AgentStore;assistant:string;threadId:string;config:Configuration}) {
   const navigate=useNavigate();
   const provider=useDataProvider();
   const [text,setText]=useState('');
@@ -84,7 +105,7 @@ function AgentThread({store,assistant,threadId}:{store:AgentStore;assistant:stri
   const [historyError,setHistoryError]=useState('');
   useSyncExternalStore(store.subscribe,store.snapshot,store.snapshot);
   const pending=store.pending();
-  const profile=profiles.find(p=>p.id===assistant)!;
+  const profile=useMemo(()=>resolveConfiguration(manifest,config).find(p=>p.id===assistant)!,[config,assistant]);
   const capabilities=profile.capabilities as RuntimeCapability[];
   const authorize=useCallback(async (capability:RuntimeCapability)=>{
     const before=currentAgentScope();
@@ -93,8 +114,12 @@ function AgentThread({store,assistant,threadId}:{store:AgentStore;assistant:stri
     if (before.user!==user.id || before.user!==after.user || before.tenant!==after.tenant) return false;
     const binding=capability.binding;
     if (!binding) return false;
+    if(managed) {
+      const r=await authFetch(agentUrl('/profiles'));
+      if(!r.ok || !resolveConfiguration(manifest,await r.json()).find(p=>p.id===assistant)?.capabilities.some(c=>c.id===capability.id && JSON.stringify(c.analysisFields)===JSON.stringify(capability.analysisFields)))return false;
+    }
     return (await accessControlProvider.can({resource:binding.resource,action:capability.kind==='query'?'list':'create',params:{command:binding.command}})).can;
-  },[]);
+  },[assistant]);
   const tools=useMemo(()=>createBrowserTools({capabilities,assistant,store,threadId,manifest,configuration:config,scope:currentAgentScope,authorize,navigate,
     getList:(binding,input)=>provider(binding.dataProviderName).getList({resource:binding.resource,meta:binding.meta,pagination:{currentPage:input.page as number,pageSize:input.pageSize as number,mode:'server'},filters:input.filters as never}),
   }),[assistant,authorize,capabilities,navigate,provider,store,threadId]);

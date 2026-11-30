@@ -88,6 +88,7 @@ function removeAgentRuntime(generator) {
     if (generator.fs.exists(target) && generator.fs.read(target) === fs.readFileSync(template,'utf8')) generator.fs.delete(target);
   }
   generator.fs.delete(manifest);
+  generator.fs.delete(generator.destinationPath('agent-service/model-knowledge.generated.json'));
   generator.fs.delete(generator.destinationPath('src/ai/scope.ts'));
   const packagePath = generator.destinationPath('package.json');
   if (!generator.fs.exists(packagePath)) return;

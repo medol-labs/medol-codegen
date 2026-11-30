@@ -20,7 +20,7 @@ function resolveCapabilities(model) {
   }
  }
  if(new Set(definitions.map(d=>d.id)).size!==definitions.length) throw new Error('Duplicate AI capability identity');
- return {schemaVersion:1,assistants:model.agentAssistance?.assistants ?? [],capabilities:definitions.sort((a,b)=>a.id.localeCompare(b.id))};
+ return {schemaVersion:1,assistants:model.agentAssistance?.assistants ?? [],candidates:model.agentAssistance?.candidates ?? [],capabilities:definitions.sort((a,b)=>a.id.localeCompare(b.id))};
 }
 const {resolveAssistant, resolveConfiguration} = require('./templates/root/src/ai/policy.mjs');
 function writeCapabilities(generator,model,frontend) {
@@ -34,7 +34,7 @@ function writeCapabilities(generator,model,frontend) {
  const profile=generator.destinationPath('src/ai/assistants.custom.json');
  const config=generator.fs.exists(profile)
   ? JSON.parse(generator.fs.read(profile))
-  : {enabled:false,profiles:manifest.assistants.map(a=>({id:a.name,mode:a.mode,capabilities:[]}))};
+  : {enabled:false,profiles:manifest.assistants.filter(a=>!a.definition).map(a=>({id:a.name,mode:a.mode,capabilities:[]}))};
  const profiles = resolveConfiguration(manifest,config);
  if(frontend) for(const profile of profiles) for(const capability of profile.capabilities) {
   if(!capability.binding) throw new Error(`${capability.reference.context}.${capability.reference.element}: ${capability.unavailableReason}`);
@@ -42,7 +42,11 @@ function writeCapabilities(generator,model,frontend) {
  // Validate preserved configuration, including while disabled.
  generator.fs.write(generator.destinationPath('src/ai/capabilities.generated.json'),JSON.stringify(manifest,null,2)+'\n');
  if(!generator.fs.exists(profile)) generator.fs.write(profile,JSON.stringify(config,null,2)+'\n');
- if(frontend) writeAgentRuntime(generator,frontend);
+ if(frontend) {
+  writeAgentRuntime(generator,frontend);
+  const slices=model.agentAssistance?.knowledge ?? [];
+  generator.fs.write(generator.destinationPath('agent-service/model-knowledge.generated.json'),JSON.stringify({revision:identity('knowledge',slices),slices},null,2)+'\n');
+ }
  for(const name of ['policy.mjs','policy.d.mts','execution.ts']) {
   generator.fs.copy(generator.templatePath('root/src/ai/'+name),generator.destinationPath('src/ai/'+name));
  }

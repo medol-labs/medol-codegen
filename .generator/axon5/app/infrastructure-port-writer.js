@@ -17,6 +17,19 @@ const {
 } = require('./model-helpers');
 const {contextPackage} = require('../../common/util/value-types');
 const {_sliceTitle} = require('../../common/util/naming');
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
+
+function writeAiIntegrationAdapter(writer) {
+    writer.fs.copyTpl(writer.templatePath('AiIntegrationAdapter.kt.tpl'),
+        writer._sharedKernelKotlinPath('shared/infrastructure/ai/AiIntegrationAdapter.kt'),
+        {rootPackage: writer.model.rootPackage});
+    const migration = 'V20261130_01__ai_invocations.sql';
+    writer.fs.copy(writer.templatePath(migration), writer._destPath(`src/main/resources/db/migration/${migration}`));
+}
+
+function aiInvocationKey(slice, command, expression) {
+    return `"${slice.context}.${command.name}:" + ${expression}.${slice.aiPort.invocationId}.toString()`;
+}
 
 function lowerCamel(value) {
     const name = pascal(value);
@@ -179,7 +192,7 @@ function manualInfrastructurePortPath(slice, port) {
 }
 
 function manualInfrastructurePortPathForCommand(slice, command) {
-    if (!command?.port) return null;
+    if (!command?.port || slice.aiPort) return null;
     return `secondary/${contextPackage(slice.context)}/${infrastructureConceptPackage(slice)}/${manualInfrastructurePortDirectory(portCapability(slice, command).portName)}`;
 }
 
@@ -190,8 +203,13 @@ function manualInfrastructurePortDirectory(portName) {
 function infrastructurePortForCommand(command, events, slice, model) {
     if (!isInfrastructurePortCommand(command, events)) return null;
     const outputs = commandOutputEvents(command, events);
-    const successEvent = outputs.find((event) => !isFailureOutcome(event)) ?? outputs[0];
-    const failureEvent = outputs.find((event) => event.id !== successEvent.id && isFailureOutcome(event));
+    const successEvent = slice.aiPort
+        ? outputs.find(event => event.name === slice.aiPort.completionEvent)
+        : outputs.find((event) => !isFailureOutcome(event)) ?? outputs[0];
+    if (!successEvent || (slice.aiPort && outputs.some(event => event.id !== successEvent.id))) {
+        throw new Error(`AI port ${slice.name} requires one explicitly modeled command completion event.`);
+    }
+    const failureEvent = slice.aiPort ? undefined : outputs.find((event) => event.id !== successEvent.id && isFailureOutcome(event));
     return {
         capability: portCapability(slice, command),
         inputFields: portInputFields(command),
@@ -207,6 +225,7 @@ function infrastructurePortForCommand(command, events, slice, model) {
 const infrastructurePortWriterMethods = {
     _writeInfrastructurePortArtifacts(slice, command, events) {
         const port = infrastructurePortForCommand(command, events, slice, this.model);
+        if (slice.aiPort && !port) throw new Error(`AI port ${slice.name} has no executable port outcome.`);
         if (!port) return;
 
         const capability = port.capability;
@@ -217,6 +236,26 @@ const infrastructurePortWriterMethods = {
             ...commandResultFields(command)
         ]);
         const failureResultFields = resultFieldsForEvent(port.failureEvent, command, stateFields);
+        const ai = slice.aiPort;
+        if (ai) {
+            if (!hasBuiltinCapability(this.model, 'AiIntegration')) {
+                throw new Error('AI port bindings require the ai-integration import.');
+            }
+            if (this.model.tenancy?.enabled) {
+                throw new Error('AI port bindings do not yet support tenant-scoped execution.');
+            }
+            const input = port.inputFields.find(field => field.name === ai.input);
+            const invocation = port.inputFields.find(field => field.name === ai.invocationId);
+            if (!input || input.optional || input.cardinality === 'Multiple' || !invocation || invocation.optional
+                || invocation.cardinality === 'Multiple' || !['UUID', 'String'].includes(invocation.type)
+                || !invocation.idAttribute || !/^[A-Za-z][A-Za-z0-9_.-]*@v[1-9][0-9]*$/.test(ai.operation ?? '')
+                || !successResultFields.length || slice.commands.length !== 1) {
+                throw new Error(`Invalid AI port binding for ${slice.context}.${slice.name}: typed input, command ID and success output required.`);
+            }
+            writeAiIntegrationAdapter(this);
+            this.fs.copyTpl(this.templatePath('AiInvocationApplied.kt.tpl'), this._kotlinPath('ai/AiInvocationApplied.kt'),
+                {rootPackage: this.model.rootPackage});
+        }
         const resultImports = kotlinFieldImports(uniqueFields([
             ...successResultFields,
             ...failureResultFields
@@ -257,28 +296,45 @@ ${inputProperties}
 
 sealed interface ${capability.resultName} {
 ${successVariant}
+${ai ? `    data class Deferred(val status: String) : ${capability.resultName}
+    data class Failed(val status: String = "failed") : ${capability.resultName}
+    data class AlreadyApplied(val status: String = "alreadyApplied") : ${capability.resultName}` : ''}
 ${rejectedVariant ? `\n${rejectedVariant}` : ''}
 ${unavailableVariant ? `\n${unavailableVariant}` : ''}
 }
 `);
 
         const routerClass = `${capability.portName}Router`;
+        const aiCall = ai && `ai.execute(
+                "${ai.operation}",
+                ${aiInvocationKey(slice, command, 'input')},
+                input.${ai.input},
+                ${capability.resultName}.Succeeded::class.java,
+            )`;
         this.fs.write(this._kotlinPath(`${port.secondaryPathPrefix}/${routerClass}.kt`), `package ${port.secondaryPackageName}
 
 import ${port.packageName}.${capability.inputName}
 import ${port.packageName}.${capability.portName}
 import ${port.packageName}.${capability.resultName}
-import org.springframework.beans.factory.ObjectProvider
+${ai ? `import ${this.model.rootPackage}.shared.infrastructure.ai.AiExecutionUnresolved
+import ${this.model.rootPackage}.shared.infrastructure.ai.AiExecutionFailed
+import ${this.model.rootPackage}.shared.infrastructure.ai.AiIntegrationAdapter` : 'import org.springframework.beans.factory.ObjectProvider'}
 import org.springframework.context.annotation.Primary
 import org.springframework.stereotype.Component
 
 @Primary
 @Component
-class ${routerClass}(private val adapters: ObjectProvider<${capability.portName}>) : ${capability.portName} {
+class ${routerClass}(${ai ? 'private val ai: AiIntegrationAdapter' : `private val adapters: ObjectProvider<${capability.portName}>`}) : ${capability.portName} {
     override fun supports(input: ${capability.inputName}): Boolean = true
 
     override fun ${capability.methodName}(input: ${capability.inputName}): ${capability.resultName} {
-        val candidates = adapters.stream()
+        ${ai ? `return try {
+            ${aiCall}
+        } catch (ex: AiExecutionUnresolved) {
+            ${capability.resultName}.Deferred(ex.status)
+        } catch (ex: AiExecutionFailed) {
+            ${capability.resultName}.Failed(ex.status)
+        }` : `val candidates = adapters.stream()
             .filter { it !== this }
             .filter { it.supports(input) }
             .toList()
@@ -296,7 +352,7 @@ class ${routerClass}(private val adapters: ObjectProvider<${capability.portName}
             else -> ${port.failureEvent ? `${capability.resultName}.Unavailable(
                 failureReason = "Multiple ${capability.portName} adapters support the requested input."
             )` : `error("Multiple ${capability.portName} adapters support the requested input.")`}
-        }
+        }`}
     }
 }
 `);
@@ -304,6 +360,8 @@ class ${routerClass}(private val adapters: ObjectProvider<${capability.portName}
 };
 
 module.exports = {
+    aiInvocationKey,
+    writeAiIntegrationAdapter,
     constructorArgsFromCommand,
     commandResultFields,
     infrastructurePortForCommand,

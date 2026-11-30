@@ -8,7 +8,7 @@ const fs = require('fs');
 const {tenantDatabaseName} = require('../../common/core/tenant-storage');
 const {configureValueTypes} = require('../../common/util/generator');
 const {pascal, kebab, safeDatabaseName, safeDatabaseIdentifier, safeIdentifier, filterModelByDeployment} = require('./model-helpers');
-const {manualInfrastructurePortPathForCommand} = require('./infrastructure-port-writer');
+const {manualInfrastructurePortPathForCommand, writeAiIntegrationAdapter} = require('./infrastructure-port-writer');
 const {writeMetadataSupport} = require('./metadata-support');
 const {cleanupOperationAudit} = require('./operation-audit-writer');
 const {tenantScoped, tenantTestFixture, writeTenantRuntimeContract, writeTenantBootstrap} = require('./tenant-support');
@@ -242,6 +242,7 @@ const applicationWriterMethods = {
         this.fs.copy(this.templatePath('application-observability.yml'), this._destPath('src/main/resources/application-observability.yml'));
         this.fs.copyTpl(this.templatePath('docker-compose.yml'), this._destPath('docker-compose.yml'), runtime);
         this.fs.copy(this.templatePath('V1__baseline.sql'), this._destPath('src/main/resources/db/migration/V1__baseline.sql'));
+        if (runtime.aiIntegrationEnabled) writeAiIntegrationAdapter(this);
         if (this._shouldWriteIamIntoCurrentModule()) {
             this._writeIamArtifacts({
                 modulePath: this._modulePath(''),
@@ -494,6 +495,7 @@ ${beanMethods}
         const appPort = 8080 + index;
         return {
             appName,
+            aiIntegrationEnabled: hasBuiltinCapability(this.model, 'AiIntegration'),
             iamEnabled: this._shouldWriteIamIntoCurrentModule(),
             appPort,
             dbPort: sharedDatabase ? 5432 : 5432 + index,

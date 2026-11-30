@@ -88,6 +88,7 @@ const {
 const {contextPackage} = require('../../common/util/value-types');
 const {_commandTitle, _eventTitle, _readmodelTitle, _sliceTitle} = require('../../common/util/naming');
 const {
+    aiInvocationKey,
     constructorArgsFromCommand,
     commandResultFields,
     infrastructurePortForCommand
@@ -501,6 +502,10 @@ ${this.model.tenancy ? `    @get:com.fasterxml.jackson.annotation.JsonIgnore
 ` : ''}
 ${scoped ? '    @get:com.fasterxml.jackson.annotation.JsonIgnore\n' : ''}    @${scoped ? 'get:' : ''}TargetEntityId
     val selection: ${selection.name}${scoped ? '\n        get()' : ''} = ${selection.name}(${selectionArgs})
+${ownerSlice?.aiPort ? `    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    val medolAiInvocationId: String
+        get() = ${aiInvocationKey(ownerSlice, command, 'this')}
+` : ''}\
 ${relatedProperty}
 ${selectionEntityIds ? `\n${selectionEntityIds}` : ''}
 ${reservationSelections ? `\n${reservationSelections}` : ''}
@@ -526,7 +531,8 @@ ${reservationSelections ? `\n${reservationSelections}` : ''}
             const usePort = Boolean(port);
             const capability = port?.capability;
             const inputFields = port?.inputFields ?? [];
-            const returnsPortResult = commandResultFields(command).length > 0 && usePort;
+            const ai = Boolean(slice.aiPort);
+            const returnsPortResult = usePort && (ai || commandResultFields(command).length > 0);
             const eligibilityGuards = eligibilityGuardsForCommand(this.model, command, slice, this);
             const eligibilityStatements = eligibilityGuards.map(renderEligibilityGuard).join('\n');
             const commandReservations = commandStartsLifecycle(command) ? reservations : [];
@@ -540,6 +546,7 @@ ${reservationSelections ? `\n${reservationSelections}` : ''}
             const methodParameters = [
                 `command: ${commandName}`,
                 includeState ? `@InjectEntity${commandInjectEntity} state: ${commandStateName}` : undefined,
+                ai ? '@InjectEntity(idProperty = "medolAiInvocationId") aiApplication: AiInvocationApplicationState' : undefined,
                 ...commandReservations.map((reservation) =>
                     `@InjectEntity(idProperty = "${escapeKotlin(reservation.selectionProperty)}") ${reservation.stateParam}: ${reservation.stateName}`
                 ),
@@ -568,11 +575,17 @@ ${reservationSelections ? `\n${reservationSelections}` : ''}
             const portStatements = usePort
                 ? `${portPrecondition}${assertionPrecondition ? assertionPrecondition + '\n' : ''}        val input = ${capability.inputName}(${constructorArgsFromCommand(inputFields)})
         val portResult = ${lowerCamel(capability.portName)}.${capability.methodName}(input)
+${ai ? `        if (portResult !is ${capability.resultName}.Succeeded) return portResult\n` : ''}\
 ${port?.failureEvent ? '        val now = java.time.LocalDateTime.now()\n' : ''}
 `
                 : '';
             const returnType = returnsPortResult ? `: ${capability.resultName}` : '';
-            const appendEvents = `eventAppender.append(decision.decide(${decisionArgs}))`;
+            const appendEvents = ai
+                ? `val events = decision.decide(${decisionArgs})
+        if (events.isNotEmpty()) {
+            eventAppender.append(events + AiInvocationApplied(command.medolAiInvocationId))
+        }`
+                : `eventAppender.append(decision.decide(${decisionArgs}))`;
             const bodyEnd = returnsPortResult
                 ? `        ${appendEvents}
         ${scoped ? '' : 'return '}portResult`
@@ -584,6 +597,7 @@ ${methodParameters}
 ${scoped ? `        return tenantExecution.run(
             ${this.model.rootPackage}.shared.application.tenancy.TenantIdentity(requireNotNull(command.medolTenantScope), requireNotNull(command.medolTenantUser))
         ) {\n` : ''}
+${ai ? `        if (aiApplication.applied) return ${capability.resultName}.AlreadyApplied()\n` : ''}\
 ${eligibilityStatements ? `${eligibilityStatements}\n` : ''}\
 ${numberPrecondition}${require('./numbering-writer').numberAssignments(this, slice, command)}\
 ${portStatements}\
@@ -597,7 +611,8 @@ ${scoped ? '        }' : ''}
             .filter(Boolean), (port) => port.capability.portName);
         const portImports = uniqueBy(ports.flatMap((port) => [
             `import ${port.packageName}.${port.capability.inputName}`,
-            `import ${port.packageName}.${port.capability.portName}`
+            `import ${port.packageName}.${port.capability.portName}`,
+            ...(slice.aiPort ? [`import ${port.packageName}.${port.capability.resultName}`] : [])
         ]), (value) => value).join('\n');
         const portConstructorParams = ports.map((port) =>
             `,\n    private val ${lowerCamel(port.capability.portName)}: ${port.capability.portName}`
@@ -637,7 +652,7 @@ ${scoped ? '        }' : ''}
         const injectEntityImport = slice.commands.some((command) =>
             !commandStartsLifecycle(command)
             || Boolean(relatedStateForCommand(this.model, slice, command, events))
-            || reservations.length > 0
+            || reservations.length > 0 || slice.aiPort
         )
             ? 'import org.axonframework.modelling.annotation.InjectEntity\n'
             : '';
@@ -647,6 +662,8 @@ import org.axonframework.messaging.commandhandling.annotation.CommandHandler
 import org.axonframework.messaging.eventhandling.gateway.EventAppender
 ${injectEntityImport}\
 import org.springframework.stereotype.Component
+${slice.aiPort ? `import ${this.model.rootPackage}.shared.infrastructure.ai.AiInvocationApplied
+import ${this.model.rootPackage}.shared.infrastructure.ai.AiInvocationApplicationState\n` : ''}\
 ${handlerImports}
 
 @Component
@@ -678,7 +695,7 @@ ${handlers}
         const methods = slice.commands.map((command) => {
             const commandName = _commandTitle(command.title);
             const port = infrastructurePortForCommand(command, relatedEventsForSlice(this.model, slice), slice, this.model);
-            const returnsPortResult = commandResultFields(command).length > 0 && port;
+            const returnsPortResult = port && (slice.aiPort || commandResultFields(command).length > 0);
             const returnType = returnsPortResult ? port.capability.resultName : commandName;
             const sendExpression = returnsPortResult
                 ? `commandGateway.send(command, MetadataFactory.from(request)).resultAs(${port.capability.resultName}::class.java)`
@@ -699,7 +716,7 @@ ${handlers}
         const commandResultImports = uniqueBy(slice.commands
             .map((command) => {
                 const port = infrastructurePortForCommand(command, relatedEventsForSlice(this.model, slice), slice, this.model);
-                return commandResultFields(command).length > 0 && port
+                return port && (slice.aiPort || commandResultFields(command).length > 0)
                     ? `import ${port.packageName}.${port.capability.resultName}`
                     : undefined;
             })

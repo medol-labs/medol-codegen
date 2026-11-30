@@ -1,0 +1,30 @@
+import ai-integration as BusinessAi deploy Support
+
+context Documents {
+  value ExtractionRequest {
+    documentRef: String
+  }
+
+  slice Extract {
+    port via BusinessAi "ExtractDocumentFields@v1" using extractionRequest
+
+    command Extract {
+      taskId: UUID id
+      extractionRequest: ExtractionRequest
+    }
+
+    event Extracted {
+      taskId: UUID id
+      documentNumber: String portOutput
+    }
+
+    specification "Extraction completes" {
+      when Extract
+      then Extracted
+    }
+  }
+}
+
+deployment Business {
+  includes Documents
+}

@@ -326,6 +326,7 @@ function normalizeSlices(config, aggregates, contexts, actors, valueTypes) {
             chapter: slice.chapter ?? context,
             context,
             tags: slice.tags ?? [],
+            ...(slice.aiPort ? {aiPort: slice.aiPort} : {}),
             startsLifecycle: !!slice.startsLifecycle,
             concepts: slice.concepts ?? [],
             aggregate,

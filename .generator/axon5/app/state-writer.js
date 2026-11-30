@@ -369,6 +369,7 @@ ${eventExpressions.map((item) => item.kind === 'single'
                         return [
                             'return when (portResult) {',
                             `            is ${capability.resultName}.Succeeded -> listOf(\n${successEvents.join(',\n')}\n            )`,
+                            ...(slice.aiPort ? [`            else -> emptyList()`] : []),
                             '        }'
                         ].join('\n        ');
                     }

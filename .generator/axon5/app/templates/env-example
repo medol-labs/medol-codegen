@@ -12,6 +12,12 @@ DB_USERNAME=medol
 DB_PASSWORD=medol
 DB_PORT=<%= dbPort %>
 
+<% if (typeof aiIntegrationEnabled !== 'undefined' && aiIntegrationEnabled) { -%>
+MEDOL_AI_OPERATIONS=
+MEDOL_AI_MODEL_TOKEN=
+MEDOL_AI_AGENT_TOKEN=
+
+<% } -%>
 MEDOL_SECURITY_ENABLED=true
 MEDOL_SECURITY_PROVIDER=local
 MEDOL_SECURITY_JWT_SECRET=change-me-change-me-change-me-change-me

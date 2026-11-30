@@ -527,6 +527,8 @@ Supported operations targets are:
 
 Each operations target also writes `docs/document-support/` with an engineering-facts collector. Run the collector after backend and frontend generation to read technology versions from their `pom.xml` and `package.json` files; operations generation alone does not create the final project documents.
 
+For an independent document target, see [Generate Engineering Documents](docs/engineering-docs.md).
+
 Generated operations files are grouped by component, then environment:
 
 ```text

@@ -31,7 +31,7 @@ module.exports = class extends Generator {
                 type: 'list',
                 name: 'generator',
                 message: 'Which generator?',
-                choices: ["axon5", "refine", "operations", "simulation"],
+                choices: ["axon5", "refine", "operations", "simulation", "docs"],
                 default: "axon5"
             }]);
         } else {
@@ -61,7 +61,7 @@ module.exports = class extends Generator {
     }
 
     writing() {
-        if (this.opts.workspaceFiles === false || this.opts.skipWorkspaceFiles) return;
+        if (this.answers?.generator === 'docs' || this.opts.workspaceFiles === false || this.opts.skipWorkspaceFiles) return;
         writeWorkspaceFiles(this, this.workspace);
     }
 

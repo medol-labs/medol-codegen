@@ -22,6 +22,10 @@ test('explicit technical references can be selected on create and prefilled from
                 }
             },
             {name: 'memberId', type: 'UUID'},
+            {name: 'notifyMember', type: 'Boolean'},
+            {name: 'note', type: 'String', optional: true},
+            {name: 'tags', type: 'String', cardinality: 'Multiple'},
+            {name: 'aliases', type: 'String', cardinality: 'Multiple', optional: true},
             {name: 'internalToken', type: 'String', technicalAttribute: true},
             {name: 'invitationId', type: 'UUID', technicalAttribute: true, generated: true}
         ],
@@ -82,5 +86,10 @@ test('explicit technical references can be selected on create and prefilled from
         assert.match(rendered, /type="hidden".*form\.register\("teamId"/);
         assert.match(rendered, /name="teamId"[\s\S]*resource="team_catalog"/);
         assert.match(rendered, /"teamName" as never/);
+        assert.match(rendered, /<FormLabel required>\{t\([^\n]+, "Team Id"\)\}/);
+        assert.match(rendered, /<FormLabel required>\{t\([^\n]+, "Notify Member"\)\}/);
+        assert.match(rendered, /<FormLabel>\{t\([^\n]+, "Note"\)\}/);
+        assert.match(rendered, /name="tags"\s+label=\{[^\n]+\}\s+required\s+inputType/);
+        assert.match(rendered, /name="aliases"\s+label=\{[^\n]+\}\s+inputType/);
     }
 });

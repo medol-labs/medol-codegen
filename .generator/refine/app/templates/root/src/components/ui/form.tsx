@@ -1,5 +1,6 @@
 import * as LabelPrimitive from "@radix-ui/react-label";
 import { Slot } from "@radix-ui/react-slot";
+import { useTranslate } from "@refinedev/core";
 import * as React from "react";
 import {
   Controller,
@@ -85,10 +86,23 @@ function FormItem({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
+function RequiredMark() {
+  const t = useTranslate();
+
+  return (
+    <>
+      <span aria-hidden="true" className="text-destructive">*</span>
+      <span className="sr-only"> {t("form.required", "Required")}</span>
+    </>
+  );
+}
+
 function FormLabel({
   className,
+  children,
+  required,
   ...props
-}: React.ComponentProps<typeof LabelPrimitive.Root>) {
+}: React.ComponentProps<typeof LabelPrimitive.Root> & { required?: boolean }) {
   const { error, formItemId } = useFormField();
 
   return (
@@ -98,7 +112,10 @@ function FormLabel({
       className={cn("data-[error=true]:text-destructive", className)}
       htmlFor={formItemId}
       {...props}
-    />
+    >
+      {children}
+      {required && <RequiredMark />}
+    </Label>
   );
 }
 

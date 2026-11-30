@@ -73,6 +73,7 @@ type ScalarArrayFieldProps = {
   control: Control<any>;
   name: string;
   label: string;
+  required?: boolean;
   inputType?: string | null;
   itemDefaultValue: string | number | boolean;
   options?: Array<{ value: string; label: string }>;
@@ -82,6 +83,7 @@ function ScalarArrayField({
   control,
   name,
   label,
+  required,
   inputType,
   itemDefaultValue,
   options,
@@ -99,7 +101,7 @@ function ScalarArrayField({
         return (
           <FormItem>
             <div className="flex items-center justify-between gap-2">
-              <FormLabel>{label}</FormLabel>
+              <FormLabel required={required}>{label}</FormLabel>
               <Button
                 type="button"
                 variant="outline"
@@ -534,7 +536,7 @@ export const <%= command.pageComponent %> = () => {
 <% if (field.object && field.list) { -%>
           <div className="space-y-4 rounded-md border p-4">
             <div className="flex items-center justify-between gap-2">
-              <FormLabel>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
+              <FormLabel<% if (!field.optional) { %> required<% } %>>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
               <Button
                 type="button"
                 variant="outline"
@@ -564,6 +566,9 @@ export const <%= command.pageComponent %> = () => {
                     control={form.control}
                     name={`<%= field.name %>.${index}.<%= nestedField.name %>`}
                     label={t("<%= nestedField.i18nKey %>", "<%= nestedField.label %>")}
+<% if (!nestedField.optional) { -%>
+                    required
+<% } -%>
                     inputType={<%- nestedField.inputType ? JSON.stringify(nestedField.inputType) : 'null' %>}
                     itemDefaultValue={<%- nestedField.scalarListItemDefaultValue %>}
                     options={<% if (nestedField.enumOptions && nestedField.enumOptions.length) { -%>[
@@ -579,7 +584,7 @@ export const <%= command.pageComponent %> = () => {
                     rules={<%- nestedField.rules %>}
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>{t("<%= nestedField.i18nKey %>", "<%= nestedField.label %>")}</FormLabel>
+                        <FormLabel<% if (!nestedField.optional) { %> required<% } %>>{t("<%= nestedField.i18nKey %>", "<%= nestedField.label %>")}</FormLabel>
 <% if (nestedField.boolean) { -%>
                         <Select
                           value={field.value === undefined || field.value === null ? undefined : String(field.value)}
@@ -638,7 +643,7 @@ export const <%= command.pageComponent %> = () => {
           </div>
 <% } else if (field.object) { -%>
           <div className="space-y-4 rounded-md border p-4">
-            <FormLabel>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
+            <FormLabel<% if (!field.optional) { %> required<% } %>>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
             <div className="grid gap-4 md:grid-cols-2">
 <% field.nestedFields.forEach((nestedField) => { -%>
 <% if (nestedField.scalarList) { -%>
@@ -646,6 +651,9 @@ export const <%= command.pageComponent %> = () => {
                 control={form.control}
                 name="<%= field.name %>.<%= nestedField.name %>"
                 label={t("<%= nestedField.i18nKey %>", "<%= nestedField.label %>")}
+<% if (!nestedField.optional) { -%>
+                required
+<% } -%>
                 inputType={<%- nestedField.inputType ? JSON.stringify(nestedField.inputType) : 'null' %>}
                 itemDefaultValue={<%- nestedField.scalarListItemDefaultValue %>}
                 options={<% if (nestedField.enumOptions && nestedField.enumOptions.length) { -%>[
@@ -661,7 +669,7 @@ export const <%= command.pageComponent %> = () => {
                 rules={<%- nestedField.rules %>}
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>{t("<%= nestedField.i18nKey %>", "<%= nestedField.label %>")}</FormLabel>
+                    <FormLabel<% if (!nestedField.optional) { %> required<% } %>>{t("<%= nestedField.i18nKey %>", "<%= nestedField.label %>")}</FormLabel>
 <% if (nestedField.boolean) { -%>
                     <Select
                       value={field.value === undefined || field.value === null ? undefined : String(field.value)}
@@ -723,7 +731,7 @@ export const <%= command.pageComponent %> = () => {
             rules={<%- field.rules %>}
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
+                <FormLabel<% if (!field.optional) { %> required<% } %>>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
                 <ResourceMultiSelect
                   withFormControl
                   resource="<%= field.select.resource %>"
@@ -765,6 +773,9 @@ export const <%= command.pageComponent %> = () => {
             control={form.control}
             name="<%= field.name %>"
             label={t("<%= field.i18nKey %>", "<%= field.label %>")}
+<% if (!field.optional) { -%>
+            required
+<% } -%>
             inputType={<%- field.inputType ? JSON.stringify(field.inputType) : 'null' %>}
             itemDefaultValue={<%- field.scalarListItemDefaultValue %>}
             options={<% if (field.enumOptions && field.enumOptions.length) { -%>[
@@ -780,7 +791,7 @@ export const <%= command.pageComponent %> = () => {
             rules={<%- field.rules %>}
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
+                <FormLabel<% if (!field.optional) { %> required<% } %>>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
 <% if (field.select) { -%>
                 <ResourceSelect
                   withFormControl

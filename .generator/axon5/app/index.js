@@ -12,6 +12,7 @@ const {applicationWriterMethods} = require('./application-writer');
 const {domainWriterMethods} = require('./domain-writer');
 const {sliceWriterMethods} = require('./slice-writer');
 const {cleanupRelocatedContexts} = require('./context-cleanup');
+const {captureJourneyInterface} = require('./journey-interface');
 
 function listOption(value) {
     if (Array.isArray(value)) {
@@ -188,9 +189,11 @@ class Axon5Generator extends Generator {
             } else {
                 const selected = this.answers.sliceNames ?? this.model.slices.map((slice) => slice.title);
                 const selectedSlices = this.model.slices.filter((slice) => selected.includes(slice.title));
-                this._writeConceptStates();
-                selectedSlices.forEach((slice) => this._writeSlice(slice));
-                this._writeConceptEntityStates(selectedSlices);
+                captureJourneyInterface(this, selectedSlices, () => {
+                    this._writeConceptStates();
+                    selectedSlices.forEach((slice) => this._writeSlice(slice));
+                    this._writeConceptEntityStates(selectedSlices);
+                });
             }
         }
         require('../../common/core/generation-provenance').writeGenerationSupport(this, 'axon5', this.answers);

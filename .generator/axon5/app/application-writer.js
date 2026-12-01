@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+const {captureJourneyInterface} = require('./journey-interface');
 const path = require('path');
 const fs = require('fs');
 const {tenantDatabaseName} = require('../../common/core/tenant-storage');
@@ -126,9 +127,11 @@ const applicationWriterMethods = {
             this._withDeployment(deployment, () => {
                 const selected = this.answers.sliceNames ?? this.model.slices.map((slice) => slice.title);
                 const selectedSlices = this.model.slices.filter((slice) => selected.includes(slice.title));
-                this._writeConceptStates();
-                selectedSlices.forEach((slice) => this._writeSlice(slice));
-                this._writeConceptEntityStates(selectedSlices);
+                captureJourneyInterface(this, selectedSlices, () => {
+                    this._writeConceptStates();
+                    selectedSlices.forEach((slice) => this._writeSlice(slice));
+                    this._writeConceptEntityStates(selectedSlices);
+                });
             });
         }
     },

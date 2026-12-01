@@ -28,6 +28,7 @@ module.exports = class extends Generator {
         }
         const loaded = loadGeneratorModel(this.env.cwd, this.opts);
         this.codegenModel = loaded.codegenModel;
+        this.rawCodegenModel = loaded.rawCodegenModel;
         this.simulationConfig = loadSimulationConfig(this.env.cwd);
     }
 
@@ -50,7 +51,7 @@ module.exports = class extends Generator {
         };
     }
 
-    writing() {
+    async writing() {
         if (!this.answers.force) {
             this.log('Skipped simulation generation.');
             return;
@@ -60,6 +61,24 @@ module.exports = class extends Generator {
             target: this.answers.target,
             root: '.'
         });
+
+        const journey = this.simulationConfig.journey;
+        if (journey && ['all', 'service', 'runtime'].includes(this.answers.target)) {
+            const {loadJourneyUpdate, previewJourneyUpdate, journeyUpdateArtifacts} = await import('./journey-adoption.mjs');
+            if (!this.rawCodegenModel) throw new Error('Journey adoption requires a MEDOL codegen model');
+            const store = this.destinationPath('cases/journeys');
+            const entries = loadJourneyUpdate(journey, this.env.cwd, this.rawCodegenModel);
+            const preview = previewJourneyUpdate(store, entries);
+            for (const change of preview.changes) {
+                this.log(`Journey ${change.id}@${change.version}: ${change.result}${change.error ? ' - ' + change.error : ''}`);
+            }
+            if (preview.changes.some(change => change.current && change.result !== 'unchanged')) {
+                throw new Error('Use journey-adoption.mjs preview and adopt to switch an installed journey version');
+            }
+            for (const [file, artifact] of journeyUpdateArtifacts(store, entries, preview)) {
+                files['cases/journeys/' + file] = JSON.stringify(artifact, null, 2) + '\n';
+            }
+        }
 
         Object.entries(files).forEach(([file, content]) => {
             this.fs.write(this.destinationPath(file), content);

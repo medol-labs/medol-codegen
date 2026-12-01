@@ -1,0 +1,224 @@
+import {createHash, randomUUID} from 'node:crypto';
+import {existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {dirname, isAbsolute, relative, resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {checkApproval, checkCases, checkCaseEnvironment} from './case-design.mjs';
+import {validateBaselineManifest} from './data-plan-runtime.mjs';
+import {compileJourneyCases, validateJourneyInputs, validateJourneyPreparationResult} from './journey-compiler.mjs';
+import {resolveInputs} from './flow-values.mjs';
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const digest = /^[a-f0-9]{64}$/;
+const read = file => JSON.parse(readFileSync(file, 'utf8'));
+const empty = () => ({schemaVersion: 1, active: [], history: []});
+const serialize = value => JSON.stringify(value, null, 2) + '\n';
+const catalogFile = 'catalog.json';
+
+export function readJourneyCatalog(root) {
+    const file = resolve(root, catalogFile);
+    if (!existsSync(file)) return empty();
+    const catalog = read(file);
+    if (catalog.schemaVersion !== 1 || !Array.isArray(catalog.active) || !Array.isArray(catalog.history)) {
+        throw new Error('Invalid journey catalog');
+    }
+    for (const entry of [...catalog.active, ...catalog.history]) {
+        if (typeof entry?.id !== 'string' || !Number.isSafeInteger(entry.version) || !digest.test(entry.fingerprint)) {
+            throw new Error('Invalid journey catalog entry');
+        }
+    }
+    const entryKey = entry => `${entry.id}@${entry.version}:${entry.fingerprint}`;
+    const history = new Set(catalog.history.map(entryKey));
+    if (history.size !== catalog.history.length || new Set(catalog.active.map(item => item.id)).size !== catalog.active.length
+        || catalog.active.some(item => !history.has(entryKey(item)))) throw new Error('Inconsistent journey catalog');
+    return catalog;
+}
+
+export function loadJourneyUpdate(config, cwd, codegenModel) {
+    const configModel = config.model;
+    if (codegenModel === undefined && !configModel) throw new Error('Journey configuration requires a model path');
+    if (typeof config.bundle !== 'string' || !Array.isArray(config.contracts) || !config.contracts.length) {
+        throw new Error('Journey configuration requires a bundle and at least one application contract');
+    }
+    return compileJourneyCases(
+        read(resolve(cwd, config.bundle)),
+        codegenModel ?? read(resolve(cwd, configModel)),
+        config.contracts.map(file => read(resolve(cwd, file))),
+        config,
+        config.preparation ? read(resolve(cwd, config.preparation)) : undefined
+    );
+}
+
+export function previewJourneyUpdate(root, entries) {
+    const catalog = readJourneyCatalog(root);
+    const changes = entries.map(({id, version, plan, error}) => {
+        const current = catalog.active.find(entry => entry.id === id);
+        const fingerprint = plan && hash(plan);
+        const changedVersion = version === current?.version ? 'rebound' : version < (current?.version ?? 0) ? 'older' : 'upgrade';
+        const result = error ? 'blocked' : !current ? 'new' : current.fingerprint === fingerprint ? 'unchanged' : changedVersion;
+        const prior = catalog.history.find(entry => entry.id === id && entry.version === version);
+        if (prior && plan && resolveJourneyPlan(root, id, version, prior.fingerprint).cases[0].journey.approval.fingerprint
+            !== plan.cases[0].journey.approval.fingerprint) {
+            return {id, version, result: 'blocked', error: 'Source content changed without a new case version', current};
+        }
+        return {id, version, result, ...(current && {current}), ...(fingerprint && {fingerprint}), ...(error && {error})};
+    });
+    return {changes, token: hash({catalog, changes})};
+}
+
+export function journeyUpdateArtifacts(root, entries, preview) {
+    const blocked = preview.changes.filter(change => change.result === 'blocked');
+    if (blocked.length) throw new Error(blocked.map(change => `${change.id}@${change.version}: ${change.error}`).join('\n'));
+    const current = readJourneyCatalog(root);
+    const active = new Map(current.active.map(entry => [entry.id, entry]));
+    const history = [...current.history];
+    const artifacts = new Map();
+    for (const {id, version, plan} of entries) {
+        const fingerprint = hash(plan);
+        const record = {id, version, fingerprint};
+        const file = `plans/${fingerprint}.json`;
+        const onDisk = resolve(root, file);
+        if (existsSync(onDisk) && hash(read(onDisk)) !== fingerprint) throw new Error('Immutable journey plan was modified');
+        if (!existsSync(onDisk)) artifacts.set(file, plan);
+        if (!history.some(entry => entry.fingerprint === fingerprint)) history.push(record);
+        active.set(id, record);
+    }
+    const catalog = {schemaVersion: 1, active: [...active.values()], history};
+    if (hash(current) !== hash(catalog)) artifacts.set(catalogFile, catalog);
+    return artifacts;
+}
+
+export function adoptJourneyUpdate(root, entries, token) {
+    mkdirSync(root, {recursive: true});
+    const lock = resolve(root, '.adopt-lock');
+    try {
+        mkdirSync(lock);
+    } catch (error) {
+        if (error.code === 'EEXIST') throw new Error('Another journey adoption is active. Retry after it finishes.');
+        throw error;
+    }
+    try {
+        const preview = previewJourneyUpdate(root, entries);
+        if (preview.token !== token) throw new Error('Journey import preview has changed. Preview again before adopting.');
+        for (const [file, content] of journeyUpdateArtifacts(root, entries, preview)) {
+            const target = resolve(root, file);
+            mkdirSync(dirname(target), {recursive: true});
+            const temp = `${target}.${randomUUID()}.tmp`;
+            try {
+                writeFileSync(temp, serialize(content), {flag: 'wx'});
+                renameSync(temp, target);
+            } finally {
+                rmSync(temp, {force: true});
+            }
+        }
+        return preview;
+    } finally {
+        rmSync(lock, {recursive: true});
+    }
+}
+
+export function resolveJourneyPlan(root, id, version, fingerprint) {
+    const catalog = readJourneyCatalog(root);
+    if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) throw new Error('Invalid journey version');
+    if (version === undefined && fingerprint) throw new Error('Select a version when choosing a plan fingerprint');
+    const matches = version
+        ? catalog.history.filter(entry => entry.id === id && entry.version === version && (!fingerprint || entry.fingerprint === fingerprint))
+        : catalog.active.filter(entry => entry.id === id);
+    if (matches.length !== 1) throw new Error(`Select exactly one recorded plan for ${id}; specify a fingerprint if versions share multiple plans`);
+    const selected = matches[0];
+    const plan = read(resolve(root, 'plans', `${selected.fingerprint}.json`));
+    if (hash(plan) !== selected.fingerprint) throw new Error('Immutable journey plan fingerprint mismatch');
+    checkCases(plan);
+    checkApproval(plan);
+    if (plan.cases.length !== 1 || plan.cases[0].id !== selected.id || plan.cases[0].journey?.version !== selected.version) {
+        throw new Error('Journey plan does not match the catalog entry');
+    }
+    return plan;
+}
+
+function resolveModule(project, path) {
+    const file = realpathSync(resolve(project, path));
+    const rel = relative(realpathSync(project), file);
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')) {
+        throw new Error('Journey preparation module must be inside the project');
+    }
+    return pathToFileURL(file);
+}
+
+export async function prepareJourneyData(plan, environment, inputs, {root, runId, baseline, preparation}) {
+    checkCases(plan);
+    checkApproval(plan);
+    checkCaseEnvironment(plan, environment);
+    if (plan.cases.length !== 1 || !plan.execution || !plan.cases[0].journey) throw new Error('Expected one adopted journey plan');
+    if (!environment.environment || !environment.deploymentId) throw new Error('Expected an identified deployment');
+    const journey = plan.cases[0].journey;
+    validateJourneyInputs(inputs, journey.parameters);
+    if (journey.preparations.length && (typeof runId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(runId))) {
+        throw new Error('A valid run id is required for preparation');
+    }
+    const actions = [];
+    for (const entry of journey.preparations) {
+        const registered = preparation?.flows?.filter(flow => flow.id === entry.flow.id) ?? [];
+        if (registered.length !== 1 || hash(registered[0]) !== hash(entry.flow)) {
+            throw new Error(`Preparation registration changed for ${entry.flow.id}; recompile the plan`);
+        }
+        if (!entry.flow.targets?.includes(environment.target)) throw new Error(`Unsupported deployment target for ${entry.flow.id}`);
+        if (entry.flow.requires?.includes('baseline')) validateBaselineManifest(baseline, environment);
+        const values = resolveInputs(entry.inputs, {data: {inputs}});
+        validateJourneyInputs(values, entry.flow.inputs);
+        const module = await import(resolveModule(root, entry.flow.binding.module));
+        const execute = module[entry.flow.binding.export];
+        if (typeof execute !== 'function') throw new Error(`Missing preparation method for ${entry.flow.id}`);
+        actions.push({id: entry.id, execute, values, outputs: entry.flow.outputs});
+    }
+    const prepared = {};
+    for (const action of actions) {
+        const result = await action.execute({environment, baseline, cases: plan, inputs: action.values}, {root, runId});
+        validateJourneyPreparationResult(result, action.outputs, action.id);
+        prepared[action.id] = result;
+    }
+    return {schemaVersion: 1, status: 'ready', mode: 'case', environment: environment.environment,
+        deploymentId: environment.deploymentId, casePlanFingerprint: hash(plan), caseIds: plan.cases.map(item => item.id),
+        inputs, records: [{journey: prepared}]};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+    try {
+        const [action, store, ...args] = process.argv.slice(2);
+        if (!store) throw new Error('Usage: journey-adoption.mjs preview|adopt|plan|prepare <journey-store> ...');
+        const root = resolve(store);
+        if (action === 'preview' || action === 'adopt') {
+            const [file, token] = args;
+            const config = read(file);
+            const entries = loadJourneyUpdate(config, process.cwd());
+            const result = action === 'preview' ? previewJourneyUpdate(root, entries) : adoptJourneyUpdate(root, entries, token);
+            console.log(serialize(result).trimEnd());
+        } else if (action === 'plan') {
+            const [id, output, version, fingerprint] = args;
+            const plan = resolveJourneyPlan(root, id, version === undefined ? undefined : Number(version), fingerprint);
+            writeFileSync(output, serialize(plan), {flag: 'wx'});
+        } else if (action === 'prepare') {
+            const [id, output, optionsFile, version, fingerprint] = args;
+            const options = read(optionsFile);
+            const plan = resolveJourneyPlan(root, id, version === undefined ? undefined : Number(version), fingerprint);
+            const environment = read(options.environment);
+            const context = {
+                root: process.cwd(), runId: options.runId,
+                ...(options.preparation && {preparation: read(options.preparation)}),
+                ...(options.baseline && {baseline: read(options.baseline)})
+            };
+            writeFileSync(output, serialize({status: 'preparing', runId: options.runId}), {flag: 'wx', mode: 0o600});
+            const temp = `${output}.${randomUUID()}.tmp`;
+            try {
+                const data = await prepareJourneyData(plan, environment, options.inputs, context);
+                writeFileSync(temp, serialize(data), {flag: 'wx', mode: 0o600});
+                renameSync(temp, output);
+            } finally {
+                // A reservation left behind signals incomplete preparation and prevents automatic replay.
+                rmSync(temp, {force: true});
+            }
+        } else throw new Error(`Unknown journey action: ${action}`);
+    } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+    }
+}

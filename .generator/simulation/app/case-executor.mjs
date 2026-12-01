@@ -5,6 +5,7 @@ import {randomUUID, createHash} from 'node:crypto';
 import {allSteps, checkCases, checkApproval, checkCaseEnvironment} from './case-design.mjs';
 import {createHttpExecutor} from './http-case-executor.mjs';
 import {at, compare, resolveInputs} from './flow-values.mjs';
+import {validateJourneyInputs, validateJourneyPreparationResult} from './journey-compiler.mjs';
 export {resolveInputs} from './flow-values.mjs';
 
 
@@ -27,6 +28,13 @@ export async function executeCases(plan, environment, data, adapter, options = {
     checkApproval(plan);
     if (plan.execution && data.casePlanFingerprint !== report.planFingerprint) throw new Error('Case data must match the selected execution plan');
     validateDataManifest(data, environment);
+    for (const item of plan.cases.filter(item => item.journey)) {
+      if (!plan.execution || plan.cases.length !== 1) throw new Error('Journey data requires a single selected journey plan');
+      validateJourneyInputs(data.inputs, item.journey.parameters);
+      for (const entry of item.journey.preparations) {
+        validateJourneyPreparationResult(data.records[0]?.journey?.[entry.id], entry.flow.outputs, entry.id);
+      }
+    }
     checkCaseEnvironment(plan, environment);
     if (typeof adapter.validateEnvironment !== 'function' || typeof adapter.validateData !== 'function') throw new Error('Executor requires live environment and data validators');
     if (typeof adapter.execute !== 'function') throw new Error('Executor requires execute');
@@ -56,7 +64,8 @@ export async function executeCases(plan, environment, data, adapter, options = {
         const runSteps = async (steps, context, results, outerAssertions = []) => {
         for (const step of steps) {
           controller.signal.throwIfAborted();
-          const stepResult = {id: step.id, status: 'running'};
+          const stepResult = {id: step.id, status: 'running',
+            ...(step.journeyRow && {journeyRow: step.journeyRow, phase: step.phase})};
           results.push(stepResult);
           if (step.when) {
             const condition = resolveInputs(step.when, context);
@@ -74,7 +83,8 @@ export async function executeCases(plan, environment, data, adapter, options = {
               const child = {...context, item: entry, index, steps: {...context.steps}, variables: {...context.variables}};
               if (step.as) child[step.as] = entry;
               if (step.indexAs) child[step.indexAs] = index;
-              const iteration = {index, steps: []};
+              const iteration = {index, steps: [],
+                ...(step.iterationEvidence && {target: resolveInputs(step.iterationEvidence, child)})};
               stepResult.iterations.push(iteration);
               await runSteps(step.steps, child, iteration.steps);
               items.push(resolveInputs(step.exports || {index: {$ref: 'index'}}, child));
@@ -89,6 +99,7 @@ export async function executeCases(plan, environment, data, adapter, options = {
           // Rejections must be explicit business responses; transport errors fail the case.
           if (!value || !['ok', 'rejected'].includes(value.status)) throw new Error(`Invalid executor response: ${step.id}`);
           context.steps[step.id] = value;
+          if (step.journeyRow && step.evidence) stepResult.output = resolveInputs(step.evidence, context);
           if (value.status === 'rejected' && !assertions.some(a => a.type === 'rejection')) throw new Error(`Unexpected rejection: ${step.id}`);
           for (const assertion of assertions) {
             const expected = resolveInputs(assertion, context);

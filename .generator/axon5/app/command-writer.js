@@ -1,3 +1,4 @@
+const {recordJourneyOperation, journeyField} = require('./journey-interface');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 /*
  * Copyright (c) 2025 Nebulit GmbH
@@ -675,7 +676,7 @@ ${handlers}
 `);
     },
 
-    _writeCommandResource(packageName, context, slicePackage, slice) {
+    _writeCommandResource(packageName, context, slicePackage, slice, selection) {
         const resourceName = `${pascal(slice.name)}Resource`;
         const conceptRoute = httpRoute(slice.concepts[0] ?? slice.name);
         const uploadCommands = slice.commands.filter(hasUploadFile);
@@ -701,8 +702,32 @@ ${handlers}
                 ? `commandGateway.send(command, MetadataFactory.from(request)).resultAs(${port.capability.resultName}::class.java)`
                 : `commandGateway.send(command, MetadataFactory.from(request)).resultMessage.thenApply { command }`;
             const preAuthorize = `    @PreAuthorize("hasAuthority('*:*') or hasAuthority('${permissionCode(command.name ?? command.title)}:execute')")`;
+            const commandRoute = httpRoute(command.title);
+            if (selection && !hasUploadFile(command)) {
+                const fields = commandFieldsWithSelection(command, selection).filter((field) => !field.portOutput);
+                recordJourneyOperation(this, slice, command, {
+                    kind: 'command',
+                    method: 'POST',
+                    path: `/${conceptRoute}/${commandRoute}`,
+                    request: {
+                        encoding: 'json',
+                        fields: fields.filter((field) => !field.numbering).map((field) => ({
+                            ...journeyField(field, mappedType(field, false)),
+                            nullable: !!field.optional,
+                            required: !field.optional && !field.generated
+                        }))
+                    },
+                    response: returnsPortResult ? {kind: 'opaque'} : {
+                        kind: 'command-echo',
+                        fields: fields.map((field) => ({
+                            ...journeyField(field, mappedType(field, false)),
+                            nullable: !!field.optional
+                        }))
+                    }
+                });
+            }
             const jsonEndpoint = hasUploadFile(command) ? '' : `${preAuthorize}
-    @PostMapping("/${httpRoute(command.title)}")
+    @PostMapping("/${commandRoute}")
     fun ${safeIdentifier(command.name)}(
         @Valid @RequestBody command: ${commandName},
         request: HttpServletRequest

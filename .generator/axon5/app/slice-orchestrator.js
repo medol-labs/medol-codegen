@@ -103,7 +103,7 @@ const sliceOrchestratorMethods = {
             }
             this._writeDecision(packageName, context, slicePackage, slice, selection, relatedEvents, reservations);
             this._writeCommandHandlers(packageName, context, slicePackage, slice, selection, relatedEvents, reservations);
-            this._writeCommandResource(packageName, context, slicePackage, slice);
+            this._writeCommandResource(packageName, context, slicePackage, slice, selection);
             this._writeDecisionTest(packageName, context, slicePackage, slice, selection, relatedEvents, reservations);
             this._writeSliceIntegrationTest(packageName, context, slicePackage, slice, selection, relatedEvents);
         }

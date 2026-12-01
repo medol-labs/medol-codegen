@@ -1,3 +1,4 @@
+const {recordJourneyOperation, journeyField} = require('./journey-interface');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 const {accessPolicyFor, policyLiteral, writeAccessSupport, writeBusinessAccessSource, dataAccessEnabled} = require('./access-policy');
 /*
@@ -2581,6 +2582,32 @@ ${entityToProjectionAssignments}
         const idType = idFields.length > 1 ? `${name}Key` : readModelStorageType(id, false);
         const conceptRoute = httpRoute(slice.concepts[0] ?? slice.name);
         const readmodelRoute = httpRoute(readmodel.title);
+        const path = `/${conceptRoute}/${readmodelRoute}`;
+        const fields = publicReadModelFields(this.model, slice, readmodel);
+        recordJourneyOperation(this, slice, readmodel, {
+            kind: 'query',
+            method: 'GET',
+            path,
+            request: {
+                filters: fields.filter(isCriteriaField).flatMap((field) => {
+                    const type = readModelStorageType(field, false);
+                    return [
+                        {field: field.name, operator: 'equals', parameter: `${field.name}.equals`, wireType: type === 'UUID' ? 'String' : type},
+                        {field: field.name, operator: 'specified', parameter: `${field.name}.specified`, wireType: 'Boolean'}
+                    ];
+                }),
+                page: {index: 'page', size: 'size', firstIndex: 0}
+            },
+            response: {
+                kind: 'page',
+                items: 'content',
+                total: 'page.totalElements',
+                fields: fields.map((field) => ({
+                    ...journeyField(field, readModelStorageType(field, false)),
+                    nullable: field.cardinality !== 'Multiple'
+                }))
+            }
+        });
         const readModelPermission = permissionCode(readmodel.name ?? readmodel.title);
         const effectiveAccess = readModelAccessPolicyFor(this.model, readmodel);
         const protectedAccess = effectiveAccess.rules.length > 0 || effectiveAccess.fields.length > 0;
@@ -2620,7 +2647,7 @@ ${resourceImports}
 
 @CrossOrigin
 @RestController
-@RequestMapping("/${conceptRoute}/${readmodelRoute}")
+@RequestMapping("${path}")
 class ${resourceName}(
     private val repository: ${repositoryName}${exportable ? ',\n    private val dataExportService: DataExportService' : ''}
 ) {

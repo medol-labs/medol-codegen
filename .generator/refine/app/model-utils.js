@@ -375,7 +375,9 @@ function buildI18nModel(source, chapters, resources, projectTitle, backendModule
         const localeTranslations = { ...builtinTranslations(locale), ...overrides };
         const localized = entries.map(([key, defaultValue]) => [
             key,
-            locale === 'en'
+            key === 'app.brand.title' && languagePolicy.applicationTitleKey
+                ? overrides[languagePolicy.applicationTitleKey] ?? defaultValue
+                : locale === 'en'
                 ? ((key === 'app.brand.title' || key.startsWith('backendModules.')) ? overrides[key] ?? defaultValue : defaultValue)
                 : localeTranslations[key] ?? translatedDefaultValue(defaultValue, locale, localeTranslations) ?? defaultValue
         ]);
@@ -1372,6 +1374,9 @@ function inputType(field) {
 }
 
 function cellValue(field) {
+    if (isListField(field) || isObjectField(field)) {
+        return 'formatValue(getValue(), t, dictionaryLabel)';
+    }
     const lower = (field.valueType?.resolvedBaseType ?? field.type)?.toLowerCase();
     if (lower === 'text') {
         return '<CopyableText value={getValue()} compact />';

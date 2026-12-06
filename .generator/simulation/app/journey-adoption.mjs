@@ -144,7 +144,7 @@ function resolveModule(project, path) {
     return pathToFileURL(file);
 }
 
-export async function prepareJourneyData(plan, environment, inputs, {root, runId, baseline, preparation}) {
+function preparationBindings(plan, environment, inputs, {root, runId, baseline, preparation}) {
     checkCases(plan);
     checkApproval(plan);
     checkCaseEnvironment(plan, environment);
@@ -165,11 +165,48 @@ export async function prepareJourneyData(plan, environment, inputs, {root, runId
         if (entry.flow.requires?.includes('baseline')) validateBaselineManifest(baseline, environment);
         const values = resolveInputs(entry.inputs, {data: {inputs}});
         validateJourneyInputs(values, entry.flow.inputs);
-        const module = await import(resolveModule(root, entry.flow.binding.module));
-        const execute = module[entry.flow.binding.export];
-        if (typeof execute !== 'function') throw new Error(`Missing preparation method for ${entry.flow.id}`);
-        actions.push({id: entry.id, execute, values, outputs: entry.flow.outputs});
+        actions.push({id: entry.id, module: resolveModule(root, entry.flow.binding.module), method: entry.flow.binding.export, values, outputs: entry.flow.outputs});
     }
+    return actions;
+}
+
+export function preflightJourney(plan, environment, inputs, context, executor) {
+    preparationBindings(plan, environment, inputs, context);
+    const at = (obj, path) => path.split('.').reduce((v, k) => v?.[k], obj);
+    function inspect(steps) {
+        for (const step of steps) {
+            if (step.steps) inspect(step.steps);
+            const req = step.request;
+            if (!req) continue;
+            const def = executor?.endpoints?.[req.endpoint];
+            if (!def || Boolean(def.collection) !== Object.hasOwn(req, 'target')) throw new Error(`Missing or incompatible endpoint binding: ${req.endpoint}`);
+            const members = def.collection ? at(environment, def.collection) : [environment.endpoints];
+            if (!Array.isArray(members) || !members.length) throw new Error(`Missing deployment endpoint: ${req.endpoint}`);
+            const keys = new Set();
+            for (const member of members) {
+                if (def.collection) {
+                    const key = member?.[def.key || 'slot'];
+                    if (key == null || keys.has(key)) throw new Error(`Invalid deployment member key: ${req.endpoint}`);
+                    keys.add(key);
+                }
+                const base = def.collection ? at(member, def.urlField || 'endpoint') : member?.[def.environmentEndpoint || req.endpoint];
+                const url = typeof base === 'string' && URL.canParse(base) && new URL(base);
+                if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error(`Invalid deployment URL: ${req.endpoint}`);
+            }
+        }
+    }
+    inspect(plan.cases[0].steps);
+    return {status: 'configuration-checked', caseId: plan.cases[0].id, version: plan.cases[0].journey.version,
+        deploymentId: environment.deploymentId, casePlanFingerprint: hash(plan)};
+}
+
+export async function prepareJourneyData(plan, environment, inputs, context) {
+    const actions = preparationBindings(plan, environment, inputs, context);
+    for (const action of actions) {
+        action.execute = (await import(action.module))[action.method];
+        if (typeof action.execute !== 'function') throw new Error(`Missing preparation method for ${action.id}`);
+    }
+    const {root, runId, baseline} = context;
     const prepared = {};
     for (const action of actions) {
         const result = await action.execute({environment, baseline, cases: plan, inputs: action.values}, {root, runId});
@@ -184,7 +221,7 @@ export async function prepareJourneyData(plan, environment, inputs, {root, runId
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
     try {
         const [action, store, ...args] = process.argv.slice(2);
-        if (!store) throw new Error('Usage: journey-adoption.mjs preview|adopt|plan|prepare <journey-store> ...');
+        if (!store) throw new Error('Usage: journey-adoption.mjs preview|adopt|plan|preflight|prepare <journey-store> ...');
         const root = resolve(store);
         if (action === 'preview' || action === 'adopt') {
             const [file, token] = args;
@@ -196,8 +233,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
             const [id, output, version, fingerprint] = args;
             const plan = resolveJourneyPlan(root, id, version === undefined ? undefined : Number(version), fingerprint);
             writeFileSync(output, serialize(plan), {flag: 'wx'});
-        } else if (action === 'prepare') {
-            const [id, output, optionsFile, version, fingerprint] = args;
+        } else if (action === 'prepare' || action === 'preflight') {
+            const [id, output, optionsFile, version, fingerprint] = action === 'prepare' ? args : [args[0], null, ...args.slice(1)];
             const options = read(optionsFile);
             const plan = resolveJourneyPlan(root, id, version === undefined ? undefined : Number(version), fingerprint);
             const environment = read(options.environment);
@@ -206,15 +243,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
                 ...(options.preparation && {preparation: read(options.preparation)}),
                 ...(options.baseline && {baseline: read(options.baseline)})
             };
-            writeFileSync(output, serialize({status: 'preparing', runId: options.runId}), {flag: 'wx', mode: 0o600});
-            const temp = `${output}.${randomUUID()}.tmp`;
-            try {
-                const data = await prepareJourneyData(plan, environment, options.inputs, context);
-                writeFileSync(temp, serialize(data), {flag: 'wx', mode: 0o600});
-                renameSync(temp, output);
-            } finally {
-                // A reservation left behind signals incomplete preparation and prevents automatic replay.
-                rmSync(temp, {force: true});
+            if (action === 'preflight') {
+                console.log(serialize(preflightJourney(plan, environment, options.inputs, context, read(options.executor))).trimEnd());
+            } else {
+                writeFileSync(output, serialize({status: 'preparing', runId: options.runId}), {flag: 'wx', mode: 0o600});
+                const temp = `${output}.${randomUUID()}.tmp`;
+                try {
+                    const data = await prepareJourneyData(plan, environment, options.inputs, context);
+                    writeFileSync(temp, serialize(data), {flag: 'wx', mode: 0o600});
+                    renameSync(temp, output);
+                } finally {
+                    // A reservation left behind signals incomplete preparation and prevents automatic replay.
+                    rmSync(temp, {force: true});
+                }
             }
         } else throw new Error(`Unknown journey action: ${action}`);
     } catch (error) {

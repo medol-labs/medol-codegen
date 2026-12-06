@@ -68,8 +68,12 @@ export function resolveInputs(value, context) {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveInputs(v, context)]));
 }
 
-export const operators = ['equals', 'exists', 'contains', 'notEquals', 'gte', 'gt', 'setEquals', 'unique'];
+export const operators = ['equals', 'jsonEquals', 'exists', 'contains', 'notEquals', 'gte', 'gt', 'setEquals', 'unique'];
 export function compare(actual, operator, expected) {
+  if (operator === 'jsonEquals') {
+    if (typeof actual !== 'string') return false;
+    try { return isDeepStrictEqual(JSON.parse(actual), expected); } catch { return false; }
+  }
   if (operator === 'enumIn') {
     const key = s => String(s).replace(/[_\s-]/g, '').toUpperCase();
     return typeof actual === 'string' && expected.some(v => key(v) === key(actual));

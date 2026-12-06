@@ -43,10 +43,19 @@ function renderApisixStandaloneConfig(model) {
     return `${renderYaml({
         routes,
         upstreams,
-        ...(gateway.plugins?.length ? { global_rules: [{
+        // NodePort and published ports can differ from the APISIX listener.
+        global_rules: [{
+            id: 'external-authority',
+            plugins: {
+                'serverless-post-function': {
+                    phase: 'before_proxy',
+                    functions: ["return function() local port = (ngx.var.http_host or ''):match(':(%d+)$'); ngx.var.var_x_forwarded_port = port or (ngx.var.scheme == 'https' and '443' or '80') end"]
+                }
+            }
+        }, ...(gateway.plugins?.length ? [{
             id: 'gateway-global-plugins',
             plugins: pluginsToObject(gateway.plugins)
-        }] } : {})
+        }] : [])]
     }).trimEnd()}\n#END\n`;
 }
 

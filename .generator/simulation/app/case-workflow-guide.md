@@ -1,5 +1,13 @@
 # Configuration-Driven Workflows
 
+For an adopted journey, run a configuration-only check before preparing data:
+
+```sh
+node simulation/src/journey-adoption.mjs preflight simulation/cases/journeys CASE_ID options.json
+```
+
+Use the same options as `prepare` (deployment manifest path `environment`, `runId`, `inputs`, and any required `baseline` and `preparation` paths), plus `executor` pointing to the HTTP executor configuration. Optionally append the case version and plan fingerprint. Success prints `configuration-checked`; invalid configuration exits nonzero. This neither tests live connectivity or credentials nor imports preparation modules or verifies their exports.
+
 Maintain business workflows as reviewed case JSON, not JavaScript callbacks named
 after business commands. The built-in HTTP executor is shared by preparation and
 test execution. Infrastructure provisioning and non-HTTP protocols may use trusted

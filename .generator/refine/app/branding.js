@@ -11,7 +11,10 @@ function domainBranding(model, frontendApplication) {
         .filter(Boolean);
     const initials = words.map((word) => Array.from(word)[0].toUpperCase()).join('') || 'A';
     const domain = model.domains?.find((item) => item.name === domainName);
-    const title = domain?.title || words.join(' ') || 'Application';
+    const applicationTitleKey = frontendApplication?.name && model.frontendApplications?.length > 1
+        ? `frontendApplications.${frontendApplication.name}.title` : undefined;
+    const title = (applicationTitleKey && (frontendApplication.title || frontendApplication.name))
+        || domain?.title || words.join(' ') || 'Application';
     const fontSize = Math.min(22, 24 / (Array.from(initials).length * 0.72));
     const escapeXml = (value) => value.replace(/[&<>"']/g, (character) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;'
@@ -20,7 +23,7 @@ function domainBranding(model, frontendApplication) {
   <rect width="32" height="32" rx="6" fill="#24684b"/>
   <text x="16" y="16" text-anchor="middle" dominant-baseline="central" font-family="Arial, sans-serif" font-weight="700" font-size="${fontSize.toFixed(2)}" letter-spacing="0" fill="#fff">${escapeXml(initials)}</text>
 </svg>\n`;
-    return { domainName, title, initials, icon };
+    return { domainName, title, initials, icon, applicationTitleKey };
 }
 
 module.exports = { domainBranding };

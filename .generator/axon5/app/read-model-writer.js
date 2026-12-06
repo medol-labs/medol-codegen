@@ -332,7 +332,8 @@ function jpaEntityImports(fields, rootPackage) {
 }
 
 function jpaEntityColumnAnnotation(field) {
-    return isJsonJpaField(field) || isLongTextField(field) ? '    @Column(columnDefinition = "text")\n' : '';
+    if (isJsonJpaField(field) || isLongTextField(field)) return '    @Column(columnDefinition = "text")\n';
+    return readModelStorageType(field, false) === 'BigDecimal' ? '    @Column(columnDefinition = "numeric")\n' : '';
 }
 
 function isLongTextField(field) {

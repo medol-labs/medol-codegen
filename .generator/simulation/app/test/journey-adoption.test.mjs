@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {journeyCaseFingerprint} from '../journey-case-bundle.mjs';
 import {compileJourneyCases} from '../journey-compiler.mjs';
-import {adoptJourneyUpdate, prepareJourneyData, previewJourneyUpdate, readJourneyCatalog, resolveJourneyPlan} from '../journey-adoption.mjs';
+import {adoptJourneyUpdate, preflightJourney, prepareJourneyData, previewJourneyUpdate, readJourneyCatalog, resolveJourneyPlan} from '../journey-adoption.mjs';
 import {executeCases} from '../case-executor.mjs';
 import {createHttpExecutor} from '../http-case-executor.mjs';
 
@@ -104,4 +104,16 @@ test('compiled journeys run through the existing executor and preserve failure e
     const duplicate = await executeCases(plan, environment, data, adapter);
     assert.equal(duplicate.status, 'failed');
     assert.equal(duplicate.cases[0].steps.some(step => step.journeyRow === 'check-aggregate'), false);
+});
+
+test('configuration preflight checks deployment bindings without loading preparation code', t => {
+    const root = mkdtempSync(join(tmpdir(), 'journey-preflight-'));
+    t.after(() => rmSync(root, {recursive: true, force: true}));
+    writeFileSync(join(root, 'prepare.mjs'), 'throw new Error("must not import");');
+    const [{plan}] = compile();
+    const env = {status: 'ready', target: 'test', environment: 'test', deploymentId: 'demo', endpoints: {platform: 'https://example.test'}};
+    const check = () => preflightJourney(plan, env, {recordId: 'a'}, {root, runId: 'trial', preparation: flows}, {endpoints: {platform: {}}});
+    assert.equal(check().status, 'configuration-checked');
+    delete env.endpoints.platform;
+    assert.throws(check, /Invalid deployment URL/);
 });

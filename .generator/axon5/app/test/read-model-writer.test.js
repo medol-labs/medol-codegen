@@ -111,6 +111,11 @@ test('maps lifecycle state changes onto boolean read model fields', () => {
     assert.equal(deactivatedAssignments.find((assignment) => assignment.fieldName === 'active')?.code, 'entity.active = false');
 });
 
+test('preserves decimal scale in scalar PostgreSQL projection columns', () => {
+    assert.equal(readModelWriterMethods._jpaEntityColumnAnnotation({name: 'ratio', type: 'Decimal'}),
+        '    @Column(columnDefinition = "numeric")\n');
+});
+
 test('maps Text read model fields to PostgreSQL text columns', () => {
     assert.equal(
         readModelWriterMethods._jpaEntityColumnAnnotation({name: 'bootstrapCommand', type: 'Text'}),

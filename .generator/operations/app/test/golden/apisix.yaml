@@ -34,4 +34,11 @@ upstreams:
     type: "roundrobin"
     nodes:
       "dataset-service:8081": 1
+global_rules:
+  - id: "external-authority"
+    plugins:
+      serverless-post-function:
+        phase: "before_proxy"
+        functions:
+          - "return function() local port = (ngx.var.http_host or ''):match(':(%d+)$'); ngx.var.var_x_forwarded_port = port or (ngx.var.scheme == 'https' and '443' or '80') end"
 #END

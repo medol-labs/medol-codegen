@@ -56,9 +56,17 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useCommandForm } from "@/hooks/command/useCommandForm";
+<% if (command.fields.some(f => f.longText)) { -%>
+import { createElement, type ComponentType } from "react";
+<% } -%>
 import { runFormBehavior } from "@/platform/composition";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { <%= command.schemaName %>, type <%= command.inputTypeName %> } from "@/contexts/domain/schemas";
+<% command.fields.filter(f => f.longText).forEach(f => { -%>
+const <%= f.name %>Editor = import.meta.glob<{ default: ComponentType }>(
+  "/src/domain/command-fields/*/*.tsx", { eager: true },
+)["/src/domain/command-fields/<%= command.name %>/<%= f.name %>.tsx"]?.default;
+<% }) -%>
 <% if (command.downloadCommand) { -%>
 import { useFileDownload } from "@/components/download/file-download";
 <% } -%>
@@ -785,6 +793,9 @@ export const <%= command.pageComponent %> = () => {
             ]<% } else { -%>undefined<% } -%>}
           />
 <% } else { -%>
+<% if (field.longText) { -%>
+          {<%= field.name %>Editor ? createElement(<%= field.name %>Editor) : (
+<% } -%>
           <FormField
             control={form.control}
             name="<%= field.name %>"
@@ -900,6 +911,9 @@ export const <%= command.pageComponent %> = () => {
               </FormItem>
             )}
           />
+<% if (field.longText) { -%>
+          )}
+<% } -%>
 <% } -%>
 <% if (field.selectWhenUnbound) { -%>
           )}

@@ -67,7 +67,7 @@ function buildFrontendModel(source, selectedCommandKeys, options = {}) {
     const fileUploadCapability = hasBuiltinCapability(source, 'FileUpload')
         ? buildFileUploadCapability(slices.filter((slice) => slice.context === 'FileUpload'), allAggregates, allContexts, backendModules, backendModuleForSlice)
         : null;
-    const i18n = buildI18nModel(frontendSource, chapters, resources, brand.title, modules, {...options.i18n, ...capabilities});
+    const i18n = buildI18nModel(frontendSource, chapters, resources, brand.title, modules, {...options.i18n, ...capabilities, applicationTitleKey: brand.applicationTitleKey});
 
     return {
         appName: frontendApplication?.title ?? source.domain ?? 'Event Sourcing App',

@@ -5,6 +5,17 @@ const test = require('node:test');
 const ejs = require('ejs');
 const {domainBranding} = require('../branding');
 
+test('frontends sharing a domain keep distinct titles even with a domain translation', () => {
+    const {buildFrontendModel} = require('../model-builder');
+    const source = {domain: 'Orders', frontendApplications: [
+        {name: 'Office', title: 'Orders Office'}, {name: 'Partner', title: 'Partner Desk'}
+    ], translations: {'zh-CN': {'app.brand.title': '订单', 'frontendApplications.Office.title': '订单管理台'}}};
+    const messages = name => buildFrontendModel(source, undefined, {frontendApp: name}).i18n.messages;
+    assert.equal(messages('Office')['zh-CN']['app.brand.title'], '订单管理台');
+    assert.equal(messages('Partner')['zh-CN']['app.brand.title'], 'Partner Desk');
+    assert.equal(messages('Office').en['app.brand.title'], 'Orders Office');
+});
+
 test('derives uppercase initials from domain words, not the frontend title', () => {
     for (const name of ['FederationLearningPlatform', 'federation-learning-platform', 'Federation Learning Platform', 'federation_learning_platform']) {
         assert.equal(domainBranding({domain: name}, {name: 'OperationsConsole', title: 'Fixed Title'}).initials, 'FLP');

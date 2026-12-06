@@ -3,6 +3,13 @@ const test = require('node:test');
 
 const {decorateField} = require('../model-utils');
 
+test('renders structured columns through the value formatter', () => {
+    for (const shape of [{cardinality: 'list'}, {valueType: {kind: 'object'}}]) {
+        assert.equal(decorateField({name: 'items', type: 'Item', ...shape}).cellValue,
+            'formatValue(getValue(), t, dictionaryLabel)');
+    }
+});
+
 test('renders Text fields as copyable long text without changing String fields', () => {
     const textField = decorateField({name: 'configuration', label: 'Configuration', type: 'Text'});
     const stringField = decorateField({name: 'name', label: 'Name', type: 'String'});

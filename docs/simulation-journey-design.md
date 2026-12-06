@@ -93,7 +93,7 @@ MEDOL 编写的用例与 Simulation 项目用例都通过同一个执行入口�
 
 模型提供命令、读模型、字段类型和元素 ID。目标生成器导出与实际接口一致的 HTTP 方法、路由、请求字段及编码、响应及分页结构、筛选能力和部署角色。执行前根据环境清单解析部署角色到实际服务或实例，按已配置的认证连接获取凭证。显式登记的项目扩展可以提供手写接口契约。
 
-Axon5 在生成控制器时记录受支持的 JSON 命令和分页查询，按应用模块输出 `src/main/resources/META-INF/medol/journey-interface.json`。指定 slice 的生成标为 `selected-slices`，契约只覆盖本次生成的接口。契约包含模型来源和应用角色，可随应用一起打包。当前契约覆盖普通 JSON 命令和分页查询的等值与非空筛选，端口自定义响应标为不透明。
+Axon5 在生成控制器时记录受支持的 JSON 命令和分页查询，按应用模块输出 `src/main/resources/META-INF/medol/journey-interface.json`。局部 slice 生成输出 `journey-interface.selected.json`，标为 `selected-slices`，只覆盖本次生成的接口。完整契约继续使用 `journey-interface.json`。契约包含模型来源和应用角色，可随应用一起打包。当前契约覆盖普通 JSON 命令和分页查询的等值与非空筛选，端口自定义响应标为不透明。
 
 已生成 Simulation 的项目可用以下命令检查用例格式和模型配对，也可附上本应用的多份契约检查接口覆盖。现有项目可先在生成器工作区使用 `.generator/simulation/app/journey-case-bundle.mjs`。该命令进行静态校验。应用侧使用 `journey-adoption.mjs` 编译并采用计划。
 
@@ -103,7 +103,7 @@ node simulation/src/journey-case-bundle.mjs journey-cases.json .medol/codegen-mo
 
 编译时检查模型版本、字段与操作 ID、类型兼容性、参数完整性、引用顺序、字段可观察性及执行器支持范围。无法绑定的用例行或断言应阻断执行，并报告缺失的契约。生成的 `command`、`query`、`assert` 和 `foreach` 沿用现有 v2 格式；新用例额外保留阶段、来源行和执行要求。旧计划按现有规则运行。
 
-当前编译器支持 Given 开头的项目准备流程、JSON 命令、分页读模型按键查询、有界等待、记录计数和逐项字段比较。运行时通过 `plan` 取出已采用的 v2 计划，通过 `prepare` 调用项目注册的准备流程并保存与该计划绑定的数据清单，最后调用现有 `execute-cases.mjs` 执行。运行报告可按来源行和阶段定位，比较失败时保留实际值和期望值。MEDOL 已接入按快照编写、审核及独立导出。统一运行 API、实际部署的契约证明及 MEDOL 查看执行记录属于后续实现。
+当前编译器支持 Given 开头的项目准备流程、指定逻辑参与方的 JSON 命令、分页读模型按键查询、有界等待、记录计数和逐项字段比较。运行时通过 `plan` 取出已采用的 v2 计划，通过 `prepare` 调用项目注册的准备流程并保存与该计划绑定的数据清单，最后调用现有 `execute-cases.mjs` 执行。旅程准备和执行报告共享 CLI 传入的 `runId`。采用时登记参数组版本与值指纹，同版本换值会阻止采用。准备和执行分别保留本地请求记录与结果，重复请求可查询或复用已有结果。运行报告可按来源行和阶段定位，比较失败时保留实际值和期望值。MEDOL 已接入按快照编写、审核及独立导出。统一运行 API、实际部署的契约证明及 MEDOL 查看执行记录属于后续实现。
 
 ### 校验契约与实际部署
 

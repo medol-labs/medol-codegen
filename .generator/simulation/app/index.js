@@ -72,7 +72,8 @@ module.exports = class extends Generator {
             for (const change of preview.changes) {
                 this.log(`Journey ${change.id}@${change.version}: ${change.result}${change.error ? ' - ' + change.error : ''}`);
             }
-            if (preview.changes.some(change => change.current && change.result !== 'unchanged')) {
+            if (preview.changes.some(change => change.current && (change.result !== 'unchanged'
+                || change.parameterSets?.some(set => set.result === 'new')))) {
                 throw new Error('Use journey-adoption.mjs preview and adopt to switch an installed journey version');
             }
             for (const [file, artifact] of journeyUpdateArtifacts(store, entries, preview)) {

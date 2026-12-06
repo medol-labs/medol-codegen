@@ -46,7 +46,7 @@ function serviceFiles(root, model) {
         [outputPath(root, 'src/runtime/kubernetes-access.mjs')]: readFileSync(path.join(__dirname, '../kubernetes-access.mjs'), 'utf8').replace("'./readiness-runtime.mjs'", "'./readiness.mjs'"),
         [outputPath(root, 'src/worker.mjs')]: readFileSync(path.join(__dirname, '../worker-transfer.mjs'), 'utf8').replace("'./task-entry.mjs'", "'./task.mjs'"),
         [outputPath(root, 'EXTENSIONS.md')]: readFileSync(path.join(__dirname, '../extension-guide.md'), 'utf8'),
-        ...Object.fromEntries(['journey-compiler.mjs', 'journey-adoption.mjs'].map(name =>
+        ...Object.fromEntries(['journey-compiler.mjs', 'journey-adoption.mjs', 'journey-run-record.mjs'].map(name =>
             [outputPath(root, 'src/' + name), readFileSync(path.join(__dirname, '../' + name), 'utf8')
                 .replace("'./case-design.mjs'", "'./cases.mjs'").replace("'./data-plan-runtime.mjs'", "'./data-plan.mjs'")])),
         [outputPath(root, 'src/journey-case-bundle.mjs')]: readFileSync(path.join(__dirname, '../journey-case-bundle.mjs'), 'utf8'),

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {approveCases, selectCases} from './case-design.mjs';
 import {verifyJourneyModelPair, verifyJourneyInterfaces} from './journey-case-bundle.mjs';
 
@@ -20,6 +21,11 @@ function literalMatches(value, type) {
     if (type === 'Number') return typeof value === 'number' && Number.isFinite(value);
     if (type === 'Boolean') return typeof value === 'boolean';
     return type === 'String' && typeof value === 'string';
+}
+
+export function journeyInputsFingerprint(values) {
+    const sorted = Object.fromEntries(Object.keys(values).sort().map(key => [key, values[key]]));
+    return createHash('sha256').update(JSON.stringify(sorted)).digest('hex');
 }
 
 export function validateJourneyInputs(values, declarations) {
@@ -160,6 +166,7 @@ function compileItem(item, model, contracts, config, preparation) {
             if (binding.repeated !== Object.hasOwn(row, 'target')) throw new Error(`${label}: endpoint target must match deployment role cardinality`);
             usedContracts.set(role, contract.fingerprint);
             const request = {endpoint: binding.alias, path: operation.path};
+            if (binding.repeated) request.target = value(row.target, scope, {type: 'Int'}, label).expr;
             if (row.kind === 'command') {
                 if (operation.method !== 'POST' || operation.request.encoding !== 'json') throw new Error(`${label}: unsupported command interface`);
                 request.body = Object.fromEntries(Object.entries(row.inputs).map(([name, input]) => {
@@ -197,7 +204,6 @@ function compileItem(item, model, contracts, config, preparation) {
             // A null lookup must not disappear from the HTTP query and match an unrelated record.
             steps.push({...trace, id: `${id}-lookup`, type: 'assert', value: lookup,
                 assertions: Object.keys(lookup).map(field => check(field, 'exists'))});
-            if (binding.repeated) request.target = value(row.target, scope, {type: 'Int'}, label).expr;
             const assertions = [check(total, 'equals', count)];
             if (single) {
                 assertions.push(check(`${items}.0`, 'exists'));

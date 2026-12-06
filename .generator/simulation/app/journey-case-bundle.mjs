@@ -60,7 +60,9 @@ function validateRows(rows, phase, context, at) {
         requireValue(isObject(row) && isId(row.id) && !context.ids.has(row.id), where, 'missing or duplicate row id');
         if ((phase === 'given' && row.kind === 'prepare') || (phase !== 'then' && row.kind === 'command')) {
             const key = row.kind === 'prepare' ? 'flow' : 'elementId';
-            jsonObject(row, where, ['id', 'kind', key, 'inputs']);
+            const fields = ['id', 'kind', key, 'inputs'];
+            jsonObject(row, where, row.kind === 'command' ? [...fields, 'target'] : fields, fields);
+            if (Object.hasOwn(row, 'target')) validateValue(row.target, context, `${where}.target`);
             requireValue(isId(row[key]), where, `invalid ${key}`);
             requireValue(isObject(row.inputs), where, 'expected named inputs');
             for (const [name, value] of Object.entries(row.inputs)) {

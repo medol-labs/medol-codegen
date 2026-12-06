@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {captureJourneyInterface, contractPath} = require('../journey-interface');
+const {captureJourneyInterface, contractPath, selectedContractPath} = require('../journey-interface');
 const {commandWriterMethods} = require('../command-writer');
 const {readModelWriterMethods} = require('../read-model-writer');
 
@@ -25,11 +25,15 @@ test('captures only emitted HTTP endpoints, using the controller route and seria
         _renderUploadFileCommandEndpoint: () => '',
         _renderDataImportCommandEndpoint: () => ''
     };
+    captureJourneyInterface(writer, writer.model.slices, () => {});
+    const full = writes.get(contractPath);
+    assert.equal(JSON.parse(full).coverage, 'full');
     captureJourneyInterface(writer, [slice], () => {
         commandWriterMethods._writeCommandResource.call(writer, 'sample', 'sales', 'order', slice, {fields: []});
         readModelWriterMethods._writeReadModelResource.call(writer, 'sample', 'sales', 'order', slice, readmodel, 'OrderCatalog', [id]);
     });
-    const result = JSON.parse(writes.get(contractPath));
+    assert.equal(writes.get(contractPath), full);
+    const result = JSON.parse(writes.get(selectedContractPath));
     assert.equal(result.coverage, 'selected-slices');
     assert.equal(result.application.deployment, 'SalesBackend');
     const commandContract = result.operations.find(op => op.elementId === command.id);

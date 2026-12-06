@@ -1,6 +1,7 @@
 const {createHash} = require('node:crypto');
 
 const contractPath = 'src/main/resources/META-INF/medol/journey-interface.json';
+const selectedContractPath = 'src/main/resources/META-INF/medol/journey-interface.selected.json';
 
 function captureJourneyInterface(generator, selectedSlices, write) {
     const source = generator.model.metadata?.source;
@@ -21,7 +22,8 @@ function captureJourneyInterface(generator, selectedSlices, write) {
             operations: operations.sort((left, right) => left.elementId.localeCompare(right.elementId))
         };
         const fingerprint = createHash('sha256').update(JSON.stringify(contract)).digest('hex');
-        generator.fs.write(generator._destPath(contractPath), JSON.stringify({...contract, fingerprint}, null, 2) + '\n');
+        const output = contract.coverage === 'full' ? contractPath : selectedContractPath;
+        generator.fs.write(generator._destPath(output), JSON.stringify({...contract, fingerprint}, null, 2) + '\n');
     } finally {
         delete generator.journeyOperations;
     }
@@ -47,4 +49,4 @@ function journeyField(field, wireType) {
     };
 }
 
-module.exports = {captureJourneyInterface, recordJourneyOperation, journeyField, contractPath};
+module.exports = {captureJourneyInterface, recordJourneyOperation, journeyField, contractPath, selectedContractPath};

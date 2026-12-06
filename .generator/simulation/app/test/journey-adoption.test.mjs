@@ -92,7 +92,9 @@ test('compiled journeys run through the existing executor and preserve failure e
             return Response.json({content: [{recordId: 'record-1', aggregateId}], page: {totalElements: total}});
         }
     });
-    assert.equal((await executeCases(plan, environment, data, adapter)).status, 'passed');
+    const passed = await executeCases(plan, environment, data, adapter);
+    assert.equal(passed.status, 'passed');
+    assert.equal(passed.runId, 'example');
     assert.deepEqual(writes, [{recordId: 'record-1'}]);
     aggregateId = 'wrong-model';
     const failed = await executeCases(plan, environment, data, adapter);

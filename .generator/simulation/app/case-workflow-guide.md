@@ -6,7 +6,17 @@ For an adopted journey, run a configuration-only check before preparing data:
 node simulation/src/journey-adoption.mjs preflight simulation/cases/journeys CASE_ID options.json
 ```
 
-Use the same options as `prepare` (deployment manifest path `environment`, `runId`, `inputs`, and any required `baseline` and `preparation` paths), plus `executor` pointing to the HTTP executor configuration. Optionally append the case version and plan fingerprint. Success prints `configuration-checked`; invalid configuration exits nonzero. This neither tests live connectivity or credentials nor imports preparation modules or verifies their exports.
+Use the same options as `prepare` (deployment manifest path `environment`, `runId`, `inputs` or an adopted `parameterSet`, and any required `baseline` and `preparation` paths), plus `executor` pointing to the HTTP executor configuration. Optionally append the case version and plan fingerprint. Success prints `configuration-checked`; invalid configuration exits nonzero. This neither tests live connectivity or credentials nor imports preparation modules or verifies their exports.
+
+Preview and adopt parameter set versions with the journey. A version is pinned to its
+registered values. Use a new parameter set version to change those values. Existing
+stores can register their exported parameter sets by previewing and adopting again.
+
+The journey preparation and execution CLIs write phase records under
+`simulation/reports/workflows/<runId>/` from the project root. A retry with the
+same inputs reuses the recorded result. A conflicting request under the same
+run ID fails. Use `journey-adoption.mjs status <journey-store> <runId>` to check
+whether an unfinished phase needs reconciliation before making a fresh run.
 
 Maintain business workflows as reviewed case JSON, not JavaScript callbacks named
 after business commands. The built-in HTTP executor is shared by preparation and

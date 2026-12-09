@@ -10,6 +10,7 @@ import { contextRoutes } from "@/contexts/routes";
 import { ErrorComponent } from "@/components/refine-ui/layout/error-component";
 import { Layout } from "@/components/refine-ui/layout/layout";
 import { Dashboard } from "@/pages/dashboard";
+import { resolvePageOverride } from "@/domain/page-overrides";
 <% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
 import { AccountProfile } from "@/pages/account/profile";
 <% } -%>
@@ -46,7 +47,7 @@ export const AppRouter = () => {
         }
       >
         <Route index element={<NavigateToResource resource="dashboard" />} />
-        <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/dashboard" element={resolvePageOverride("dashboard", "list", <Dashboard />)} />
 <% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
         <Route path="/account/profile" element={<AccountProfile />} />
 <% } -%>

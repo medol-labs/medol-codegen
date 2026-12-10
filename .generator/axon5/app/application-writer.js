@@ -17,6 +17,7 @@ const {writeTenantMigrations} = require('./tenant-schema');
 const {actorSecurityModel, iamSecurityContract} = require('./security-model');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 const {hasIamProfile} = require('../../common/util/iam-profile');
+const {preserveBusinessMavenDependencies} = require('./maven-dependencies');
 const {
     auditProcessingGroup,
     hasLocalOperationAudit,
@@ -177,7 +178,9 @@ const applicationWriterMethods = {
         const runtime = this._runtimeConfig(appName);
         const hasInfra = this._usesInfraModule();
         const hasEventStorage = hasInfra || Boolean(this.model.tenancy);
-        this.fs.copyTpl(this.templatePath('pom.xml.tpl'), this._destPath('pom.xml'), {
+        const pomPath = this._destPath('pom.xml');
+        const previousPom = this.fs.exists(pomPath) ? this.fs.read(pomPath) : undefined;
+        this.fs.copyTpl(this.templatePath('pom.xml.tpl'), pomPath, {
             rootPackage: this.model.rootPackage,
             appName,
             appPort: runtime.appPort,
@@ -186,6 +189,9 @@ const applicationWriterMethods = {
             documentGeneration: require('./document-generation-writer').localDocuments(this),
             hasSharedKernel: this._usesSharedKernelModule()
         });
+        if (previousPom) {
+            this.fs.write(pomPath, preserveBusinessMavenDependencies(this.fs.read(pomPath), previousPom, appName));
+        }
         if (this.model.tenancy && !hasInfra) {
             this.fs.copyTpl(this.templatePath('infra/src/main/java/umadb'),
                 this._destPath(`src/main/java/${this.model.rootPackage.replaceAll('.', '/')}/infra/umadb`),

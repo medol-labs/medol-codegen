@@ -55,6 +55,7 @@
         </dependencies>
     </dependencyManagement>
     <dependencies>
+        <!-- MEDOL generated dependencies: begin -->
 <% if (typeof documentGeneration !== 'undefined' && documentGeneration) { -%>
         <dependency>
             <groupId>org.apache.pdfbox</groupId>
@@ -225,6 +226,7 @@
             <artifactId>axon-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- MEDOL generated dependencies: end -->
     </dependencies>
     <build>
 <% if (typeof embeddedInfra !== 'undefined' && embeddedInfra) { -%>

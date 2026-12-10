@@ -440,6 +440,19 @@ generators:
     output: .
 ```
 
+Add dependencies for hand-written backend extensions directly to the
+application module's `pom.xml`, after the `MEDOL generated dependencies: end`
+comment inside the top-level `<dependencies>` element. Axon 5 refreshes the
+marked block and preserves application declarations outside it. A dependency
+declared in both blocks stops generation with the module and Maven coordinates.
+
+On the first regeneration of an unmarked POM, a declaration matching the
+template is adopted into the generated block. Additional direct dependencies
+are kept. If a legacy declaration shares the template's coordinates but
+differs in version, scope, or other fields, resolve the conflict in the POM
+before regenerating. This preservation applies to direct dependencies in
+application modules.
+
 When the model declares multiple `frontend` applications, generate each frontend
 into its own project directory before packaging:
 

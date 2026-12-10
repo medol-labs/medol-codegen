@@ -38,12 +38,24 @@ test('custom application extensions are created only when missing', () => {
     assert.match(generatorSource, /if \(!fs\.existsSync\(appExtensionsPath\)\)/);
     assert.match(generatorSource, /templates\/app-extensions\.tsx|app-extensions\.tsx/);
     assert.match(generatorSource, /if \(!fs\.existsSync\(pageOverridesPath\)\)/);
+    assert.match(generatorSource, /if \(!fs\.existsSync\(customPagesPath\)\)/);
     assert.match(generatorSource, /if \(!fs\.existsSync\(resourceOverridesPath\)\)/);
     assert.match(generatorSource, /if \(!fs\.existsSync\(customCompositionPath\)\)/);
     assert.ok(fs.existsSync(path.join(templates, 'page-overrides.tsx')));
     assert.ok(fs.existsSync(path.join(templates, 'resource-overrides.tsx')));
     assert.ok(fs.existsSync(path.join(templates, 'composition.custom.ts')));
     assert.ok(fs.existsSync(path.join(templates, 'composition.resolved.ts')));
+});
+
+test('standalone pages register separate routes and permission-checked sidebar entries', () => {
+    const router = readTemplate('root/src/providers/app-router.tsx');
+    const nav = readTemplate('root/src/components/refine-ui/layout/sidebar.tsx');
+    assert.match(router, /\{contextRoutes\}\s*\{customPages\.map/);
+    assert.match(router, /<CanAccess resource=\{resource\} action="list"/);
+    assert.match(nav, /page\.menuParent === item\.name/);
+    assert.match(nav, /name: page\.resource, key: page\.path/);
+    assert.match(nav, /filterMenuItemsForAccess\(moduleMenuItems, can\)/);
+    assert.match(readTemplate('custom-pages.tsx'), /customPages: readonly CustomPage\[\] = \[\]/);
 });
 
 test('frontend application selection is available to runtime configuration', () => {

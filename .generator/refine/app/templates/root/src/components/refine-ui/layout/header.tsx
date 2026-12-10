@@ -20,6 +20,7 @@ import {
   type SupportedLocale,
 } from "@/providers/i18n";
 import { backendModules, resources } from "@/providers/resources";
+import { resolvePageLocation } from "@/providers/custom-page-location";
 import {
   HeaderExtensionActions,
   useAppExtensions,
@@ -310,9 +311,10 @@ function ModuleSwitcher({ compact = false }: { compact?: boolean }) {
     return null;
   }
 
+  const { modulePath } = resolvePageLocation(location.pathname);
   const activeModule =
     visibleModules.find((module) =>
-      module.resources.some((route) => location.pathname.startsWith(`/${route}`)),
+      module.resources.some((route) => modulePath.startsWith(`/${route}`)),
     ) ?? visibleModules[0];
 
   return (

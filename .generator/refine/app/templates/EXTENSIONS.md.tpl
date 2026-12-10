@@ -43,6 +43,7 @@ overwritten by regeneration. Business customizations should live under
 | --- | --- | --- |
 | App extensions | `src/domain/app-extensions.tsx` | Provider, route guard, backend/module/resource filtering, header actions, access decisions |
 | Page overrides | `src/domain/page-overrides.tsx` | Replace generated list/show/command pages by override key |
+| Standalone pages | `src/domain/custom-pages.tsx` | Register a path, label, permission resource and element. Pages are route-only unless `menuParent` names a menu group. Use `activeMenuKey` to highlight an existing entry on a detail page or tab. This file is created only once. |
 | Resource metadata overrides | `src/domain/resource-overrides.tsx` | Refine resource metadata overrides |
 | Menu icons | `src/domain/menu-icons.tsx` | Dashboard/chapter/resource icon resolver |
 | Custom composition | `src/app/composition/composition.custom.ts` | Typed extension, override, and blueprint registrations |

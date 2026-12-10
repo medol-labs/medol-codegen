@@ -602,6 +602,10 @@ const RefineGenerator = class extends Generator {
                 menuIconsPath
             );
         }
+        const customPagesPath = this.destinationPath('./src/domain/custom-pages.tsx');
+        if (!fs.existsSync(customPagesPath)) {
+            this.fs.copy(this.templatePath('custom-pages.tsx'), customPagesPath);
+        }
         const pageOverridesPath = this.destinationPath('./src/domain/page-overrides.tsx');
         if (!fs.existsSync(pageOverridesPath)) {
             this.fs.copy(

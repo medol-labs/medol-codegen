@@ -1,4 +1,4 @@
-import { Authenticated } from "@refinedev/core";
+import { Authenticated, CanAccess } from "@refinedev/core";
 import {
   CatchAllNavigate,
   NavigateToResource,
@@ -11,6 +11,7 @@ import { ErrorComponent } from "@/components/refine-ui/layout/error-component";
 import { Layout } from "@/components/refine-ui/layout/layout";
 import { Dashboard } from "@/pages/dashboard";
 import { resolvePageOverride } from "@/domain/page-overrides";
+import { customPages } from "@/domain/custom-pages";
 <% if (typeof iamProfileEnabled !== 'undefined' && iamProfileEnabled) { -%>
 import { AccountProfile } from "@/pages/account/profile";
 <% } -%>
@@ -52,6 +53,13 @@ export const AppRouter = () => {
         <Route path="/account/profile" element={<AccountProfile />} />
 <% } -%>
         {contextRoutes}
+        {customPages.map(({ path, resource, element }) => (
+          <Route key={path} path={path} element={
+            <CanAccess resource={resource} action="list" fallback={<ErrorComponent />}>
+              {element}
+            </CanAccess>
+          } />
+        ))}
         <Route path="*" element={<ErrorComponent />} />
       </Route>
       <Route

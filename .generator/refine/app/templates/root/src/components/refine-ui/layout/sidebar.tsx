@@ -34,19 +34,23 @@ import React from "react";
 import { useLocation } from "react-router";
 
 import { resolveMenuIcon } from "@/domain/menu-icons";
+import { customPages } from "@/domain/custom-pages";
+import { resolvePageLocation } from "@/providers/custom-page-location";
 import { useAppExtensions } from "@/domain/app-extensions";
 import { backendModules } from "@/providers/resources";
 
 export function Sidebar() {
   const { open } = useShadcnSidebar();
   const { can } = useCanWithoutCache();
-  const { menuItems, selectedKey } = useMenu();
+  const { menuItems, selectedKey: resourceKey } = useMenu();
   const { filterBackendModules } = useAppExtensions();
   const location = useLocation();
   const visibleBackendModules = filterBackendModules(backendModules);
-  const activeModule = getActiveBackendModule(location.pathname, visibleBackendModules);
+  const { page, modulePath } = resolvePageLocation(location.pathname);
+  const selectedKey = page?.activeMenuKey ?? (page?.menuParent ? page.path : resourceKey);
+  const activeModule = getActiveBackendModule(modulePath, visibleBackendModules);
   const moduleMenuItems = React.useMemo(
-    () => filterMenuItemsForModule(menuItems, activeModule, visibleBackendModules),
+    () => attachCustomPages(filterMenuItemsForModule(menuItems, activeModule, visibleBackendModules)),
     [menuItems, activeModule, visibleBackendModules],
   );
   const moduleMenuItemsKey = menuItemsSignature(moduleMenuItems);
@@ -122,6 +126,20 @@ export function Sidebar() {
       </ShadcnSidebarContent>
     </ShadcnSidebar>
   );
+}
+
+function attachCustomPages(items: TreeMenuItem[]): TreeMenuItem[] {
+  return items.map((item) => {
+    const entries = customPages.filter((page) => page.menuParent === item.name);
+    if (!entries.length && !item.children?.length) return item;
+    return { ...item, children: [
+      ...entries.map((page) => ({
+        name: page.resource, key: page.path, route: page.path,
+        label: page.label, meta: { label: page.label }, children: [],
+      })),
+      ...attachCustomPages(item.children ?? []),
+    ] };
+  });
 }
 
 function getActiveBackendModule(

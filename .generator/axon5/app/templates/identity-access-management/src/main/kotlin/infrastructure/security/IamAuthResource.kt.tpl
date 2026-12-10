@@ -186,7 +186,7 @@ class IamAuthResource(
 
     private fun validatePortalJwt(jwt: Jwt) {
         val issuer = properties.portalSso.issuer.trim()
-        if (issuer.isNotBlank() && jwt.issuer?.toString() != issuer) {
+        if (issuer.isNotBlank() && jwt.getClaimAsString("iss") != issuer) {
             throw ResponseStatusException(HttpStatus.UNAUTHORIZED, "Portal JWT issuer is not trusted.")
         }
 

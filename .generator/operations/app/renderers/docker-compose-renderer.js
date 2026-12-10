@@ -152,7 +152,13 @@ function applicationService(application, infrastructure) {
             } : {}),
             ...(application.iam ? {
                 MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED: '${MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED:-false}',
-                MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN: '${MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN:-}'
+                MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN: '${MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN:-}',
+                MEDOL_SECURITY_PORTAL_SSO_ENABLED: '${MEDOL_SECURITY_PORTAL_SSO_ENABLED:-false}',
+                MEDOL_SECURITY_PORTAL_SSO_JWT_SECRET: '${MEDOL_SECURITY_PORTAL_SSO_JWT_SECRET:-}',
+                MEDOL_SECURITY_PORTAL_SSO_ISSUER: '${MEDOL_SECURITY_PORTAL_SSO_ISSUER:-}',
+                MEDOL_SECURITY_PORTAL_SSO_AUDIENCE: '${MEDOL_SECURITY_PORTAL_SSO_AUDIENCE:-}',
+                MEDOL_SECURITY_PORTAL_SSO_DEFAULT_REDIRECT_PATH: '${MEDOL_SECURITY_PORTAL_SSO_DEFAULT_REDIRECT_PATH:-/}',
+                MEDOL_SECURITY_PORTAL_SSO_USER_SOURCE: '${MEDOL_SECURITY_PORTAL_SSO_USER_SOURCE:-PORTAL_SSO}'
             } : {}),
             ...variablesObject(application.environmentVariables)
         },
@@ -319,7 +325,13 @@ function renderEnvironmentExample(model, environmentName) {
         ] : []),
         ...(resolved.applications.some((application) => application.iam) ? [
             'MEDOL_SECURITY_ADMIN_BOOTSTRAP_ENABLED=false',
-            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN='
+            'MEDOL_SECURITY_ADMIN_BOOTSTRAP_SETUP_TOKEN=',
+            'MEDOL_SECURITY_PORTAL_SSO_ENABLED=false',
+            'MEDOL_SECURITY_PORTAL_SSO_JWT_SECRET=',
+            'MEDOL_SECURITY_PORTAL_SSO_ISSUER=',
+            'MEDOL_SECURITY_PORTAL_SSO_AUDIENCE=',
+            'MEDOL_SECURITY_PORTAL_SSO_DEFAULT_REDIRECT_PATH=/',
+            'MEDOL_SECURITY_PORTAL_SSO_USER_SOURCE=PORTAL_SSO'
         ] : []),
         ...(resolved.applications.some((application) => application.tenantIsolation) ? [
             `DB_SCHEMA=${storage?.controlSchema ?? 'public'}`,

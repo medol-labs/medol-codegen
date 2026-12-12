@@ -362,6 +362,50 @@ test('writes read model projector as overridable projection updater', () => {
     assert.match(guarded, /archiving.project\("OrganizationManagement", "OrganizationDirectory", event\) \{ updater.update\(event, message\) \}/);
 });
 
+test('explicit event sources take precedence over same-name projection fields', () => {
+    const id = {name: 'recordId', type: 'UUID', idAttribute: true};
+    const label = {name: 'label', type: 'String', optional: true};
+    const events = ['RecordCreated', 'RecordChanged'].map(name => ({
+        id: name, name, title: name, modelContext: 'Catalog', fields: [id, label, {name: 'title', type: 'String'}]
+    }));
+    const slice = {context: 'Catalog', events};
+    const readmodel = {name: 'Records', fields: [id, {...label, source: {kind: 'direct', from: ['Catalog.RecordCreated.title']}}],
+        dependencies: events.map(({id}) => ({id, direction: 'INBOUND', elementType: 'EVENT'}))};
+    let result;
+    const writer = {...readModelWriterMethods, model: {rootPackage: 'sample', slices: [slice]},
+        _kotlinPath: path => path, fs: {write: (_, content) => { result = content; }}};
+    writer._writeReadModelProjector('sample.catalog', 'catalog', 'records', slice, readmodel, 'Records', [id]);
+    assert.equal(result.match(/entity\.label = event\.title/g)?.length, 1);
+    assert.doesNotMatch(result, /entity\.label = event\.label/);
+});
+
+test('optional event values preserve projection data unless clearing is explicit', () => {
+    const id = {name: 'recordId', type: 'UUID', idAttribute: true};
+    const note = {name: 'note', type: 'String', optional: true};
+    const event = {id: 'changed', name: 'UploadCompleted', title: 'Upload Completed', fields: [id, note]};
+    const slice = {context: 'Files', events: [event], stateChange: {eventId: event.id, to: 'Completed'}};
+    const readmodel = {
+        name: 'Records', dependencies: [{id: event.id, direction: 'INBOUND', elementType: 'EVENT'}],
+        fields: [id, note,
+            {...note, name: 'uploadFailureReason'},
+            {...note, name: 'uploadFailedAt', type: 'DateTime'},
+            {...note, name: 'caption', source: {kind: 'direct', from: ['UploadCompleted.note']}},
+            {...note, name: 'summary', source: {kind: 'derived', lookup: {sourceField: 'note'}}},
+            {...note, name: 'comment', source: {kind: 'direct', from: ['UploadCompleted.note'], lookup: {missingValuePolicy: 'clear'}}}
+        ]
+    };
+    let result;
+    const writer = {...readModelWriterMethods, model: {rootPackage: 'sample', slices: [slice],
+        transitions: [{event: {id: event.id}, from: 'Failed', to: 'Completed'}]},
+        _kotlinPath: path => path, fs: {write: (_, content) => { result = content; }}};
+    writer._writeReadModelProjector('sample.files', 'files', 'records', slice, readmodel, 'Records', [id]);
+    for (const name of ['note', 'caption', 'summary']) {
+        assert.ok(result.includes(`event.note?.let { entity.${name} = it }`));
+    }
+    assert.match(result, /entity\.comment = event\.note/);
+    assert.doesNotMatch(result, /entity\.\w+ = null/);
+});
+
 test('writes sync source read model updater with transactional outbox append', () => {
     const writes = new Map();
     const event = {

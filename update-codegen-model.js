@@ -206,13 +206,21 @@ async function main() {
   const requestedLocale = url.searchParams.get("locale") ?? url.searchParams.get("language");
   const translations = { ...translationBundle.translations };
 
-  if (requestedLocale && fs.existsSync(translationOutput)) {
+  if (fs.existsSync(translationOutput)) {
     const previous = readFileJson(translationOutput);
-    const otherLocales = Object.entries(previous.translations ?? {}).filter(([locale]) => locale !== requestedLocale);
-    if (otherLocales.length && previous.sourceHash !== translationBundle.sourceHash) {
-      throw new Error("Source changed since the last translation sync. Run update without --locale to refresh all languages together.");
+    for (const [locale, entries] of Object.entries(previous.translations ?? {})) {
+      if ((!requestedLocale || requestedLocale === locale) && Object.keys(entries).length
+          && !Object.keys(translations[locale] ?? {}).length) {
+        throw new Error(`MEDOL returned no ${locale} translations. Refusing to overwrite existing translations; no outputs were written.`);
+      }
     }
-    for (const [locale, entries] of otherLocales) translations[locale] = entries;
+    if (requestedLocale) {
+      const otherLocales = Object.entries(previous.translations ?? {}).filter(([locale]) => locale !== requestedLocale);
+      if (otherLocales.length && previous.sourceHash !== translationBundle.sourceHash) {
+        throw new Error("Source changed since the last translation sync. Run update without --locale to refresh all languages together.");
+      }
+      for (const [locale, entries] of otherLocales) translations[locale] = entries;
+    }
   }
 
   if (options.translationsPath) {

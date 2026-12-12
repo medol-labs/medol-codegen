@@ -15,7 +15,8 @@ test('update syncs all translations separately and preserves other languages on 
             global.fetch = async (url) => {
                 assert.equal(url.searchParams.get('translationBundle'), 'true');
                 const locale = url.searchParams.get('locale');
-                const translations = locale
+                const translations = hash === 'empty' ? {} : hash === 'empty-language'
+                    ? {'zh-CN': {}, 'ja-JP': {Order: '注文'}} : locale
                     ? {'ja-JP': {Order: '注文書'}}
                     : {'zh-CN': {Order: '订单'}, 'ja-JP': {Order: '注文'}};
                 return Response.json({
@@ -29,6 +30,9 @@ test('update syncs all translations separately and preserves other languages on 
             '--base-url', 'http://example.invalid', '--output', '.medol/codegen-model.json', '--no-source', ...args
         ], {cwd, env: {...process.env, CODEGEN_MODEL_LOCALE: '', MEDOL_LOCALE: '', TEST_MODEL_HASH: hash}, encoding: 'utf8'});
         const read = (file) => JSON.parse(fs.readFileSync(path.join(cwd, '.medol', file), 'utf8'));
+        const untranslated = update('empty');
+        assert.equal(untranslated.status, 0, untranslated.stderr);
+        assert.deepEqual(read('model-translations.json').locales, []);
         const initial = update('source-1');
         assert.equal(initial.status, 0, initial.stderr);
         assert.equal(read('codegen-model.json').translations, undefined);
@@ -41,6 +45,15 @@ test('update syncs all translations separately and preserves other languages on 
             'zh-CN': {Order: '订单'}, 'ja-JP': {Order: '注文書'}
         });
         assert.deepEqual(read('translations.json'), {});
+        for (const args of [[], ['--locale', 'ja-JP']]) {
+            const empty = update('empty', ...args);
+            assert.equal(empty.status, 1);
+            assert.match(empty.stderr, /Refusing to overwrite/);
+            assert.equal(read('model-translations.json').translations['ja-JP'].Order, '注文書');
+            assert.equal(read('codegen-model.json').metadata.source.sha256, 'source-1');
+        }
+        assert.equal(update('empty-language').status, 1);
+        assert.equal(read('model-translations.json').translations['zh-CN'].Order, '订单');
         const stale = update('source-2', '--locale', 'ja-JP');
         assert.equal(stale.status, 1);
         assert.match(stale.stderr, /Source changed/);

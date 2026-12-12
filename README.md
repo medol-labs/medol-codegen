@@ -1031,6 +1031,9 @@ MEDOL workspace and model version. It stores the inputs separately:
 
 The first two paths follow the model output directory when using `--output`.
 Update requires a MEDOL server that supports the separate translation bundle.
+If a previously populated language in the refresh scope is missing or empty in the
+server response, update stops before writing any files. Check the selected workspace
+and version rather than replacing the local translations with an empty bundle.
 An older server response is rejected before changing files.
 
 `update --locale zh-CN` refreshes one language. It keeps other synchronized
@@ -1389,6 +1392,21 @@ concept FederationMembership {
 
 This generates a composite Axon entity selection and matching event tags. If a slice does not declare `tags`, the Axon 5 generator now falls back to all command fields marked `id`; if there are no `id` fields, it falls back to the first command field.
 
+
+## Projection null handling (Axon 5)
+
+Generated event projectors keep the current business field value when an optional
+event field is null. A missing event field never clears the projection. This also
+applies to failure reasons and timestamps after a successful transition.
+Non-null values, including false, zero, empty strings and empty lists, still apply.
+To allow a specific event to clear a value, declare its source and policy:
+
+```medol
+note: String? from RecordUpdated.note { missing policy clear }
+```
+
+An explicit null then writes null for scalar fields or an empty list for
+non-null projection collections. Other events cannot update this mapped field.
 
 ## Operation audit (Axon 5)
 

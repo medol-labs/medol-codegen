@@ -2961,10 +2961,13 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
             .filter(Boolean), (value) => value)
             .join('\n');
         const updaterHandlers = events.map((event) => {
-            const eventFields = new Set((event.fields ?? []).map((field) => field.name));
-            const directFieldNames = new Set(readmodel.fields
-                .filter((field) => eventFields.has(field.name))
-                .map((field) => field.name));
+            const eventFields = new Map((event.fields ?? []).map(field => [field.name, field]));
+            const explicit = new Set(readmodel.fields.filter(field => field.source?.kind === 'direct' && field.source.from?.length));
+            const direct = readmodel.fields.map(field => ({
+                field,
+                source: explicit.has(field) ? sourceFieldFromMappings(field.source.from, event) : field.name
+            })).filter(({source}) => eventFields.has(source));
+            const directFieldNames = new Set([...explicit, ...direct.map(({field}) => field)].map(field => field.name));
             const derivedAssignments = this._readModelDerivedAssignments(readmodel, event, directFieldNames);
             const conventionalAssignments = this._readModelConventionalAssignments(
                 readmodel,
@@ -2972,9 +2975,7 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
                 new Set([...directFieldNames, ...derivedAssignments.map((assignment) => assignment.fieldName)])
             );
             const assignments = [
-                ...readmodel.fields
-                .filter((field) => eventFields.has(field.name))
-                .map((field) => `            entity.${field.name} = ${readModelStorageExpression(field, `event.${field.name}`)}`),
+                ...direct.map(({field, source}) => `            ${projectionAssignment(field, eventFields.get(source))}`),
                 ...derivedAssignments.map((assignment) => `            ${assignment.code}`),
                 ...conventionalAssignments.map((assignment) => `            ${assignment.code}`)
             ]
@@ -3159,18 +3160,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
                 continue;
             }
 
-            const expression = readModelStorageExpression(field, `event.${eventField.name}`);
-            if (String(lookup.missingValuePolicy ?? '').toLowerCase() === 'keep' && (eventField.optional || field.optional)) {
-                assignments.push({
-                    fieldName: field.name,
-                    code: `event.${eventField.name}?.let { entity.${field.name} = ${readModelStorageExpression(field, 'it')} }`
-                });
-            } else {
-                assignments.push({
-                    fieldName: field.name,
-                    code: `entity.${field.name} = ${expression}`
-                });
-            }
+            assignments.push({fieldName: field.name, code: projectionAssignment(field, eventField)});
             assignedFieldNames.add(field.name);
         }
 
@@ -3272,7 +3262,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
             );
             const field = bestSemanticFieldMatch(event, candidates, eventField.name);
             if (field) {
-                addAssignment(field, `entity.${field.name} = ${readModelStorageExpression(field, `event.${eventField.name}`)}`);
+                addAssignment(field, projectionAssignment(field, eventField));
             }
         }
 
@@ -3296,26 +3286,6 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
                 addAssignment(field, `entity.${field.name} = eventTime(message)`, true);
             }
 
-            if (!semanticWords(stateChange.to).includes('failed')) {
-                const resolvedEvent = {
-                    ...event,
-                    title: [event.title, stateChange.to].filter(Boolean).join(' '),
-                    name: [event.name, stateChange.to].filter(Boolean).join(' ')
-                };
-                (readmodel.fields ?? [])
-                    .filter((field) =>
-                        !assignedFieldNames.has(field.name)
-                        && field.optional
-                        && (
-                            field.name.endsWith('FailedAt')
-                            || field.name.endsWith('FailureReason')
-                        )
-                        && semanticFieldScore(resolvedEvent, field, stateChange.to) > 0
-                    )
-                    .forEach((field) => {
-                        addAssignment(field, `entity.${field.name} = null`);
-                    });
-            }
         }
 
         if (isFailureEvent(event)) {
@@ -3343,7 +3313,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
                 && field.name.endsWith('FailureReason')
             ), 'failureReason') : undefined;
             if (failureReasonField) {
-                addAssignment(failureReasonField, `entity.${failureReasonField.name} = event.failureReason`);
+                addAssignment(failureReasonField, projectionAssignment(failureReasonField, failureReasonEventField));
             }
 
             const concept = ownerSlice?.concepts?.[0];
@@ -3401,6 +3371,18 @@ function dictionaryValueProviderFor(readmodel) {
     return provider?.mappings;
 }
 
+function projectionAssignment(field, eventField) {
+    const source = `event.${eventField.name}`;
+    const clear = String(field.source?.lookup?.missingValuePolicy ?? '').toLowerCase() === 'clear';
+    if (eventField.optional && !clear) {
+        return `${source}?.let { entity.${field.name} = ${readModelStorageExpression({...field, optional: false}, 'it')} }`;
+    }
+    const value = readModelStorageExpression({...field, optional: eventField.optional}, source);
+    // Projection collections are stored as non-null lists.
+    const fallback = eventField.optional && field.cardinality === 'Multiple' ? ' ?: emptyList()' : '';
+    return `entity.${field.name} = ${value}${fallback}`;
+}
+
 function matchesLookupEvent(lookup, event, mappings = []) {
     const sourceEvent = lookup.sourceEvent ?? mappings
         .map((source) => String(source).split('.')[0])
@@ -3428,7 +3410,8 @@ function sourceFieldFromMappings(mappings = [], event) {
     ].filter(Boolean).map((value) => String(value).toLowerCase()));
     return mappings
         .map((source) => String(source).split('.'))
-        .find((parts) => parts.length > 1 && eventNames.has(String(parts[0]).toLowerCase()))
+        .find((parts) => (parts.length === 2 || (parts.length === 3 && parts[0] === event.modelContext))
+            && eventNames.has(String(parts.at(-2)).toLowerCase()))
         ?.at(-1);
 }
 

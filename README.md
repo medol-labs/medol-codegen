@@ -336,12 +336,11 @@ environments:
       - https://console.example.com
 ```
 
-Operations injects `MEDOL_SECURITY_ALLOWED_ORIGINS` into backend Compose/Kubernetes/K3s
-configuration. Explicit per-application values take precedence. Origins include
-the external scheme, hostname and port, not internal service URLs or API paths.
-Changing a host-mapped port requires updating these origins and rolling out the
-backend configuration. Wildcards and credentials are rejected here. CORS does not
-replace authentication, and request Origin headers are never trusted automatically.
+Generated Axon5 backends accept any browser Origin and support credentialed CORS
+requests. Existing `MEDOL_SECURITY_ALLOWED_ORIGINS` environment variables and
+`medol.security.allowed-origins` settings no longer restrict these backends.
+Operations retains `browserOrigins` configuration for compatibility with older
+generated applications. Authentication and permission checks continue to apply.
 
 ### Telemetry Configuration
 

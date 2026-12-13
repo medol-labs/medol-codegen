@@ -164,9 +164,9 @@ class MedolSecurityConfiguration {
     }
 
     @Bean
-    fun medolCorsConfigurationSource(properties: MedolSecurityProperties): CorsConfigurationSource {
+    fun medolCorsConfigurationSource(): CorsConfigurationSource {
         val configuration = CorsConfiguration()
-        configuration.allowedOriginPatterns = properties.allowedOrigins
+        configuration.allowedOriginPatterns = listOf("*")
         configuration.allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
         configuration.allowedHeaders = listOf("*")
         configuration.exposedHeaders = listOf("Authorization", "Location")

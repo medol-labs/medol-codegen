@@ -62,7 +62,6 @@ medol:
     provider: ${MEDOL_SECURITY_PROVIDER:local}
     jwt-secret: ${MEDOL_SECURITY_JWT_SECRET:change-me-change-me-change-me-change-me}
     local-token-ttl-seconds: ${MEDOL_SECURITY_LOCAL_TOKEN_TTL_SECONDS:28800}
-    allowed-origins: ${MEDOL_SECURITY_ALLOWED_ORIGINS:http://localhost:*,http://127.0.0.1:*}
     internal-token: ${MEDOL_SECURITY_INTERNAL_TOKEN:local-dev-internal-token}
     internal-subject: ${MEDOL_SECURITY_INTERNAL_SUBJECT:00000000-0000-0000-0000-000000000001}
     internal-username: ${MEDOL_SECURITY_INTERNAL_USERNAME:internal-service}

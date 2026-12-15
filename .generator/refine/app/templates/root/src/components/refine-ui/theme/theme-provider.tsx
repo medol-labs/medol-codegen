@@ -28,26 +28,26 @@ export function ThemeProvider({
   storageKey = "refine-ui-theme",
   ...props
 }: ThemeProviderProps) {
-  const [theme, setTheme] = useState<Theme>(
-    () => (localStorage.getItem(storageKey) as Theme) || defaultTheme
-  );
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem(storageKey);
+    return saved === "light" || saved === "dark" || saved === "system" ? saved : defaultTheme;
+  });
 
   useEffect(() => {
-    const root = window.document.documentElement;
-
-    root.classList.remove("light", "dark");
-
-    if (theme === "system") {
-      const systemTheme = window.matchMedia("(prefers-color-scheme: dark)")
-        .matches
-        ? "dark"
-        : "light";
-
-      root.classList.add(systemTheme);
+    const root = document.documentElement;
+    const apply = (dark: boolean) => {
+      root.classList.toggle("dark", dark);
+      root.classList.toggle("light", !dark);
+    };
+    if (theme !== "system") {
+      apply(theme === "dark");
       return;
     }
-
-    root.classList.add(theme);
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => apply(preference.matches);
+    sync();
+    preference.addEventListener("change", sync);
+    return () => preference.removeEventListener("change", sync);
   }, [theme]);
 
   const value = {

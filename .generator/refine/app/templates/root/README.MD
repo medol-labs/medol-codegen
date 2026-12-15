@@ -2,7 +2,9 @@
 
 <%= domainTitle %>
 
-The green icon uses the domain initials. The sidebar and browser tab use the full
+See EXTENSIONS.md for persistent theme, logo, favicon and title overrides.
+
+By default the green icon uses the domain initials. The sidebar and browser tab use the full
 project title. To localize it, define `app.brand.title` in the project's model
 translation bundle for each locale. The HTML title uses the default locale and
 the application updates it when the active locale changes. In a multi-frontend

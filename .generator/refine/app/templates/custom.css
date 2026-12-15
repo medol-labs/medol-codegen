@@ -1,0 +1,3 @@
+/* Application-wide component overrides. Keep page styles beside their pages.
+[data-slot="table-head"] { font-weight: 600; }
+*/

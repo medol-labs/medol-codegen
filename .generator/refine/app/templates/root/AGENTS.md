@@ -22,6 +22,7 @@ This repository is a MEDOL-generated Refine / React frontend.
 - Use `src/domain/page-overrides.tsx` to replace generated list/show/command
   pages.
 - Use `src/domain/resource-overrides.tsx` to adjust Refine resource metadata.
+- Edit `src/domain/styles/theme.css` for theme tokens, `src/domain/styles/custom.css` for global overrides and `src/domain/branding.ts` for branding. See EXTENSIONS.md.
 - Use `src/domain/menu-icons.tsx` to customize menu icons.
 - Use `src/domain/app-extensions.tsx` for app providers, backend URL
   resolution, resource/module filtering, header actions, route guards, and extra

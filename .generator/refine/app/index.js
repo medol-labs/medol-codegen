@@ -7,6 +7,7 @@ const YeomanGenerator = require('yeoman-generator');
 const Generator = YeomanGenerator.default ?? YeomanGenerator;
 var path = require('path');
 const fs = require('fs');
+const {writeAppearance} = require('./frontend-appearance');
 const {writePackage, writeBuildConfig, managedFiles, refreshLock} = require('./frontend-package');
 const {loadGeneratorModel} = require("../../common/core/config-loader");
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
@@ -252,6 +253,7 @@ const RefineGenerator = class extends Generator {
             : normalizeSelectedCommands(this.answers.commands);
         const model = buildFrontendModel(codegenModel, selectedCommandKeys, { frontendApp, i18n: this.i18nOptions });
         logGenerationWarnings(this, model.generationWarnings);
+        writeAppearance(this, model, false);
         writePackage(this, model, false);
         this._writeFrameworkComponents(model);
         require('./ai-capability-model').writeCapabilities(this, model.frontendSource, model);
@@ -575,7 +577,6 @@ const RefineGenerator = class extends Generator {
         const skeletonModel = {
             appName,
             appTitle,
-            appTitleLiteral: JSON.stringify(brand.title),
             domainTitle: brand.title,
             brandIconSvg: brand.icon,
             imageName,
@@ -594,8 +595,9 @@ const RefineGenerator = class extends Generator {
             this.destinationPath('.'),
             skeletonModel,
             {},
-            {globOptions: {ignore: [...managedFiles.map(file => '**/' + file), '**/node_modules/**', '**/public/medol-logo.png', '**/public/favicon.ico', '**/src/ai/**']}}
+            {globOptions: {ignore: [...managedFiles.map(file => '**/' + file), '**/src/App.css', '**/src/App.tsx', '**/node_modules/**', '**/public/medol-logo.png', '**/public/favicon.ico', '**/src/ai/**']}}
         );
+        writeAppearance(this, model, true);
         writePackage(this, model, true);
         writeBuildConfig(this);
         this._writeTenantRuntime(model);

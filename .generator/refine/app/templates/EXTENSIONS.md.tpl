@@ -53,6 +53,34 @@ overwritten by regeneration. Business customizations should live under
 | Future blueprints | `src/domain/blueprints/**` | Planned typed resource/page/toolbar/field composition |
 | Future override registry | `src/domain/overrides/**` | Planned typed override registry for static composition |
 
+## Appearance
+
+Each frontend owns three files created only when missing.
+
+- `src/domain/styles/theme.css` overrides variables from `src/App.css`. Use
+  `:root:not(.dark)` and `:root.dark` for separate palettes. Set foreground
+  and background pairs together, including sidebar and chart tokens as needed.
+- `src/domain/styles/custom.css` loads last. Target stable selectors such as
+  `[data-slot="button"]`, `[data-slot="card"]` and `[data-slot="table-head"]`.
+  Keep page-specific CSS Modules alongside hand-written pages.
+- `src/domain/branding.ts` sets optional title, logo, favicon, themeColor and
+  defaultTheme. A fixed title takes precedence over translated frontend titles.
+  Omitted icons use the generated domain initials. Put files in `public/brand/`
+  and use paths like `brand/logo.svg` relative to the Vite base URL.
+  Stored user preferences take precedence over the initial theme.
+
+Commit these files, any assets and both `.medol/generated-app-*.sha256` files when present. Skeleton
+updates the base stylesheet when it matches the recorded template. For a local
+stylesheet, migrate your differences to the two extension files, then remove
+the old App.css and regenerate to restore the base.
+
+Both generation modes upgrade the previous stock entry point and preserve local edits. For a custom
+App.tsx, import App.css, domain/styles/theme.css and domain/styles/custom.css
+in that order. Import `appBrand` and `applyBrowserBrand` from `./lib/app-branding`.
+Call `useEffect(applyBrowserBrand, [])` in the app, pass `appBrand.defaultTheme`
+to the root ThemeProvider and use `appBrand.title` and `appBrand.logo` with
+the existing translated title and domain icon as fallbacks. After migrating customizations, remove the local App.tsx and run Skeleton to resume entry point updates.
+
 ## Dependencies and build configuration
 
 Use `pnpm add`, `pnpm add -D` and `pnpm remove` in this frontend as usual.

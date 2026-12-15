@@ -1,0 +1,18 @@
+/* Override only the tokens you need. Use both selectors for shared values.
+:root, :root.dark {
+  --font-sans: Inter, sans-serif;
+  --radius: 0.375rem;
+}
+:root:not(.dark) {
+  --primary: #2563eb;
+  --primary-foreground: #fff;
+  --ring: var(--primary);
+  --sidebar-primary: var(--primary);
+}
+:root.dark {
+  --primary: #93c5fd;
+  --primary-foreground: #172554;
+  --ring: var(--primary);
+  --sidebar-primary: var(--primary);
+}
+*/

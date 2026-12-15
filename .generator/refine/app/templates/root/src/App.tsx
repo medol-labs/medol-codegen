@@ -32,7 +32,10 @@ import {
   useAppExtensions,
 } from "./domain/app-extensions";
 
+import { appBrand, applyBrowserBrand } from "./lib/app-branding";
 import "./App.css";
+import "./domain/styles/theme.css";
+import "./domain/styles/custom.css";
 
 const configuredLiveProvider = isSupabaseConfigured()
   ? liveProvider(supabaseClient)
@@ -40,7 +43,8 @@ const configuredLiveProvider = isSupabaseConfigured()
 
 function RefineApplication() {
   const [localeVersion, setLocaleVersion] = useState(0);
-  const projectTitle = i18nProvider.translate("app.brand.title", {}, <%- appTitleLiteral %>);
+  useEffect(applyBrowserBrand, []);
+  const projectTitle = appBrand.title ?? i18nProvider.translate("app.brand.title", {}, <%- appTitleLiteral %>);
   const extensions = useAppExtensions();
   const visibleBackendModules = extensions.filterBackendModules(backendModules);
   const visibleResources = extensions.filterResources(resources);
@@ -72,7 +76,7 @@ function RefineApplication() {
 
   return (
     <RefineKbarProvider>
-        <ThemeProvider>
+        <ThemeProvider defaultTheme={appBrand.defaultTheme}>
           <DevtoolsProvider>
             <Refine
               key={`${localeVersion}:${extensions.dataProviderKey}`}
@@ -96,7 +100,7 @@ function RefineApplication() {
                   text: projectTitle,
                   icon: (
                     <img
-                      src={`${import.meta.env.BASE_URL}domain-icon.svg`}
+                      src={appBrand.logo || `${import.meta.env.BASE_URL}domain-icon.svg`}
                       alt=""
                       className="block h-full w-full shrink-0 object-contain"
                     />

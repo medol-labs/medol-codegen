@@ -42,7 +42,9 @@ public final class GrpcUmaDbClient implements UmaDbClient, AutoCloseable {
 
     public GrpcUmaDbClient(UmaDbEventStorageProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
-        var channelBuilder = ManagedChannelBuilder.forTarget(properties.target());
+        // Conflict trailers can include matching events. Bound them separately from message bodies.
+        var channelBuilder = ManagedChannelBuilder.forTarget(properties.target())
+                .maxInboundMetadataSize(128 * 1024);
         if (properties.plaintext()) {
             channelBuilder.usePlaintext();
         }

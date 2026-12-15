@@ -7,6 +7,7 @@ const YeomanGenerator = require('yeoman-generator');
 const Generator = YeomanGenerator.default ?? YeomanGenerator;
 var path = require('path');
 const fs = require('fs');
+const {writePackage, writeBuildConfig, managedFiles, refreshLock} = require('./frontend-package');
 const {loadGeneratorModel} = require("../../common/core/config-loader");
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 const {generatorOutputRoot, loadMedolWorkspace} = require("../../common/core/medol-workspace");
@@ -116,6 +117,9 @@ const RefineGenerator = class extends Generator {
 
     constructor(args, opts) {
         super(args, opts);
+        // Disable Yeoman's automatic install independently of the requested lockfile policy.
+        this.skipLockRefresh = Boolean(opts?.skipInstall);
+        this.pendingLocks = new Set();
         this.opts = { ...(opts ?? {}), skipInstall: true };
         this.options.skipInstall = true;
         if (this.env?.options) {
@@ -226,6 +230,11 @@ const RefineGenerator = class extends Generator {
         });
     }
 
+    end() {
+        // Yeoman has flushed all applications and resolved file conflicts at this point.
+        for (const root of this.pendingLocks) refreshLock(root);
+    }
+
     _writeFrontendApplication(frontendApp) {
         if (this.answers.generatorType === 'Skeleton') {
             this._writeSkeleton(frontendApp);
@@ -243,6 +252,7 @@ const RefineGenerator = class extends Generator {
             : normalizeSelectedCommands(this.answers.commands);
         const model = buildFrontendModel(codegenModel, selectedCommandKeys, { frontendApp, i18n: this.i18nOptions });
         logGenerationWarnings(this, model.generationWarnings);
+        writePackage(this, model, false);
         this._writeFrameworkComponents(model);
         require('./ai-capability-model').writeCapabilities(this, model.frontendSource, model);
         this._writeDomainModel(buildDomainModel(model.frontendSource));
@@ -584,8 +594,10 @@ const RefineGenerator = class extends Generator {
             this.destinationPath('.'),
             skeletonModel,
             {},
-            {globOptions: {ignore: ['**/public/medol-logo.png', '**/public/favicon.ico', '**/src/ai/**']}}
+            {globOptions: {ignore: [...managedFiles.map(file => '**/' + file), '**/node_modules/**', '**/public/medol-logo.png', '**/public/favicon.ico', '**/src/ai/**']}}
         );
+        writePackage(this, model, true);
+        writeBuildConfig(this);
         this._writeTenantRuntime(model);
         this._writeOptionalFeatures(model);
         const appExtensionsPath = this.destinationPath('./src/domain/app-extensions.tsx');

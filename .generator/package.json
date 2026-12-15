@@ -11,6 +11,7 @@
   "license": "Apache-2.0",
   "description": "",
   "dependencies": {
+    "ejs": "^3.1.10",
     "uuid": "^9.0.1",
     "glob": "^11.0.3",
     "fluent-json-schema": "^4.2.1",

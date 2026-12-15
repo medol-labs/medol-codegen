@@ -53,6 +53,46 @@ overwritten by regeneration. Business customizations should live under
 | Future blueprints | `src/domain/blueprints/**` | Planned typed resource/page/toolbar/field composition |
 | Future override registry | `src/domain/overrides/**` | Planned typed override registry for static composition |
 
+## Dependencies and build configuration
+
+Use `pnpm add`, `pnpm add -D` and `pnpm remove` in this frontend as usual.
+Commit `package.json`, `pnpm-lock.yaml` and `.medol/generated-dependencies.json`
+together. Regenerate in the same directory. The version 2 baseline records
+only dependencies and scripts written by the generator. A null value tracks
+a local deletion. Local additions and pins stay local even if a later template
+requests the exact same version. Existing entries without ownership evidence
+(including older snapshots) are treated as local, so review them on upgrades.
+Skeleton reconciles all defaults. Incremental passes only reconcile the Agent
+SDK dependencies needed by the generated feature.
+
+New projects start with the template lockfile. The generator checks direct
+dependency specifiers against the root importer in pnpm v9 lockfiles. For a
+missing or stale lock, it runs pnpm in each affected frontend after files are
+written, with lockfile-only and scripts disabled, then checks a frozen install.
+With `--skip-install`, existing lockfiles are preserved and a warning identifies
+the affected frontend. Run `pnpm install --lockfile-only --no-frozen-lockfile`
+there before a frozen build. No generation pass installs node_modules.
+
+Run Skeleton once to install the following entry points. The generator refreshes
+`*.generated.*` defaults and creates the custom files only when missing.
+
+- `vite.config.custom.ts` exports a Vite configuration object. Vite merges it
+  after generated defaults, including plugins, aliases and server options.
+- `tsconfig.custom.json` overrides application options.
+- `tsconfig.node.custom.json` overrides options for the Vite configuration.
+  TypeScript extends generated defaults first and custom options second.
+  If overriding `paths` or `include`, repeat the entries you need, including
+  `"@/*": ["./src/*"]` or `"src"` respectively.
+
+On first migration, a modified standalone entry is saved intact as
+`*.legacy.*`. The wrapper uses that file as its base and applies the custom
+file last. This avoids duplicate Vite plugins. To adopt future generated
+defaults, move the overrides to the custom file and switch the wrapper's
+base from legacy to generated. Keep legacy files under version control while
+they are in use. Existing custom wrappers, TypeScript project references and
+legacy filename collisions are preserved with a warning. Review those entry
+points to ensure they load the intended custom file.
+
 ## Application Extension Points
 
 | ID | Layer | Type signature | Default | Override path |

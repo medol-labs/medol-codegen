@@ -3124,6 +3124,7 @@ function useDataGrid<TData>({
         return () => cancelAnimationFrame(rafId);
       }
     }
+    return undefined;
   }, [store, propsRef, data, columns, navigableColumnIds, focusCell]);
 
   // Restore focus to container when virtualized cells are unmounted

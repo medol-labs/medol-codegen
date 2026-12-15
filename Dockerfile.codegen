@@ -15,7 +15,7 @@ WORKDIR /workspace
 
 COPY .generator /opt/codegen/.generator
 
-RUN cd /opt/codegen/.generator && npm ci --omit=dev
+RUN cd /opt/codegen/.generator && npm ci --omit=dev && npm install -g pnpm@10.25.0
 
 COPY gen.sh /usr/local/bin/gen
 COPY update-codegen-model.js /usr/local/bin/update

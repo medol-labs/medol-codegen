@@ -34,7 +34,6 @@ function bindRuntimeCapabilities(manifest, frontend) {
   return manifest;
 }
 
-const dependencies = {'@tanstack/ai':'1.4.0','@tanstack/ai-react':'1.0.2','@tanstack/ai-client':'1.1.0'};
 function agentRuntimeFiles(generator) {
   const source = generator.templatePath('agent-runtime');
   const files = new Map();
@@ -54,26 +53,6 @@ function writeAgentRuntime(generator, frontend) {
   const tenant = Boolean(frontend.frontendSource.tenancy?.enabled);
   generator.fs.write(generator.destinationPath('src/ai/scope.ts'),
     `import {cachedCurrentUser} from '@/providers/api-auth';\n${tenant ? "import {selectedTenant} from '@/lib/tenant-session';\n" : ''}export const currentAgentScope = () => ({user:cachedCurrentUser()?.id ?? '',tenant:${tenant ? "selectedTenant()?.id ?? ''" : "''"}});\n`);
-  const packagePath = generator.destinationPath('package.json');
-  if (generator.fs.exists(packagePath)) {
-    const pkg = JSON.parse(generator.fs.read(packagePath));
-    pkg.dependencies = {...pkg.dependencies, ...dependencies};
-    generator.fs.write(packagePath, JSON.stringify(pkg,null,2)+'\n');
-  }
-  syncAgentLock(generator, true);
-}
-
-function syncAgentLock(generator, enabled) {
-  const lock = generator.destinationPath('pnpm-lock.yaml');
-  if (!generator.fs.exists(lock)) return;
-  const content = generator.fs.read(lock);
-  const source = fs.readFileSync(generator.templatePath('root/pnpm-lock.yaml'), 'utf8');
-  const entries = source.match(/^      '@tanstack\/ai':\r?\n[\s\S]*?(?=^<% } -%>)/m)?.[0];
-  if (!entries) return;
-  const next = enabled
-    ? (content.includes("      '@tanstack/ai':") ? content : content.replace(/^      '@tanstack\/react-query':/m, entries + "$&"))
-    : content.replace(entries, '');
-  if (next !== content) generator.fs.write(lock, next);
 }
 
 function removeAgentRuntime(generator) {
@@ -90,15 +69,6 @@ function removeAgentRuntime(generator) {
   generator.fs.delete(manifest);
   generator.fs.delete(generator.destinationPath('agent-service/model-knowledge.generated.json'));
   generator.fs.delete(generator.destinationPath('src/ai/scope.ts'));
-  const packagePath = generator.destinationPath('package.json');
-  if (!generator.fs.exists(packagePath)) return;
-  const pkg = JSON.parse(generator.fs.read(packagePath));
-  if (!pkg.dependencies) return;
-  for (const [name, version] of Object.entries(dependencies)) {
-    if (pkg.dependencies[name] === version) delete pkg.dependencies[name];
-  }
-  generator.fs.write(packagePath,JSON.stringify(pkg,null,2)+'\n');
-  if (Object.keys(dependencies).every((name) => !pkg.dependencies[name])) syncAgentLock(generator, false);
 }
 
-module.exports = {bindRuntimeCapabilities, writeAgentRuntime, removeAgentRuntime, dependencies};
+module.exports = {bindRuntimeCapabilities, writeAgentRuntime, removeAgentRuntime};

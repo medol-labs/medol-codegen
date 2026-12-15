@@ -6,6 +6,7 @@
 const { buildBackendModules } = require('../../refine/app/backend-modules');
 const {tenantDatabaseName} = require('../../common/core/tenant-storage');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
+const {rancherConfig} = require('./rancher-config');
 const {resolveOperationsModel} = require('./environment-resolver');
 const {
     cleanTitle,
@@ -46,6 +47,7 @@ function buildOperationsModel(source = {}, config = {}) {
         title: cleanTitle(source.domain ?? source.title ?? domainName),
         imagePrefix,
         imageTag,
+        ...(operationsConfig.rancher !== undefined ? {rancher: rancherConfig(operationsConfig.rancher)} : {}),
         ...(operationsConfig.observability ? {observability: operationsConfig.observability} : {}),
         ...(source.tenancy ? {tenancy: operationsConfig.tenancy ?? {}} : {}),
         ...(registry ? { registry } : {}),
@@ -531,6 +533,7 @@ function buildEnvironments(applications, infrastructure, operationsConfig, image
         return {
             ...defaults,
             ...override,
+            ...(override.rancher !== undefined ? {rancher: rancherConfig(override.rancher)} : {}),
             variables: {
                 ...defaults.variables,
                 ...(override.variables ?? {})

@@ -9,6 +9,7 @@ const { loadGeneratorModel } = require('../../common/core/config-loader');
 const { generatorOutputRoot, loadMedolWorkspace } = require('../../common/core/medol-workspace');
 const { buildOperationsModel } = require('./operations-model-builder');
 const { loadOperationsConfig } = require('./operations-config');
+const {obsoleteRancherFiles} = require('./renderers/rancher-renderer');
 const { generateOperationsFiles, targets } = require('./operations-generator');
 
 module.exports = class extends Generator {
@@ -78,6 +79,14 @@ module.exports = class extends Generator {
             for (const name of ['docker-compose.yml', '.env-example']) {
                 this.fs.delete(this.destinationPath(`operations/docker-compose/${this.answers.environment}/${name}`));
             }
+        }
+        if (['all', 'rancher', 'k3s', 'kubernetes', 'docker-compose'].includes(target)) {
+            const previousPath = this.destinationPath(`operations/rancher/${this.answers.environment}/configuration.json`);
+            let previous;
+            if (this.fs.exists(previousPath)) {
+                try { previous = this.fs.readJSON(previousPath); } catch { /* Preserve unrecognized files. */ }
+            }
+            for (const file of obsoleteRancherFiles(previous, files, this.answers.environment)) this.fs.delete(this.destinationPath(file));
         }
         Object.entries(files).forEach(([file, content]) => {
             this.fs.write(this.destinationPath(file), content);

@@ -13,9 +13,11 @@ const { renderNetworkTopology } = require('./renderers/network-topology-renderer
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const { serviceCatalogFiles } = require('./renderers/service-catalog-renderer');
+const {resolveRancher} = require('./rancher-config');
+const {rancherFiles} = require('./renderers/rancher-renderer');
 const {observabilityFiles} = require('./observability');
 
-const targets = ['all', 'model', 'apisix', 'docker-compose', 'kubernetes', 'k3s', 'harbor', 'zot'];
+const targets = ['all', 'model', 'apisix', 'docker-compose', 'kubernetes', 'k3s', 'harbor', 'zot', 'rancher'];
 
 function generateOperationsFiles(model, options = {}) {
     if (model.applications.some((application) => application.kind === 'backend' && application.tenantIsolation)) {
@@ -24,9 +26,11 @@ function generateOperationsFiles(model, options = {}) {
     const target = options.target ?? 'all';
     const environment = options.environment ?? 'dev';
     const environmentName = environmentDirectory(environment).split('/')[1];
+    resolveRancher(model, environmentName);
     const modelRoot = `operations/model/${environmentName}`;
     const imagesRoot = 'operations/images';
     const baseModel = portableOperationsModel(model);
+    if (target === 'rancher') return rancherFiles(baseModel, environmentName);
     const files = {
         ...serviceCatalogFiles(baseModel),
         [`${modelRoot}/.gitignore`]: 'operations-model.private.json\noperations-model.local.json\n',
@@ -84,6 +88,7 @@ function generateOperationsFiles(model, options = {}) {
         }));
     }
 
+    if (['all', 'rancher', 'k3s', 'kubernetes', 'docker-compose'].includes(target)) Object.assign(files, rancherFiles(baseModel, environmentName));
     return files;
 }
 

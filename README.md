@@ -528,7 +528,7 @@ Those workspace file contents live under
 
 Supported operations targets are:
 
-- `all`: operations model, APISIX, Docker Compose, Kubernetes, K3s, Harbor, and zot
+- `all`: operations model, APISIX, Docker Compose, Kubernetes, K3s, Harbor, zot, and enabled Rancher assets
 - `model`: operations model and shared operations/document-support files
 - `apisix`: APISIX standalone/declarative configuration
 - `docker-compose`: Docker Compose operations files
@@ -536,8 +536,33 @@ Supported operations targets are:
 - `k3s`: K3s-flavored manifests rendered from the same Kubernetes renderer
 - `harbor`: optional Harbor registry operations assets
 - `zot`: optional lightweight OCI registry operations assets with ARM64-friendly container deployment
+- `rancher`: opt-in shared management deployment; Helm for cloud environments or Docker/k3d for local tests
 
-Each operations target also writes `docs/document-support/` with an engineering-facts collector. Run the collector after backend and frontend generation to read technology versions from their `pom.xml` and `package.json` files; operations generation alone does not create the final project documents.
+Rancher is disabled unless explicitly enabled in `operations/config/common.yml` or an environment override. It is management infrastructure, outside application/site manifests, and is generated once under `operations/rancher/<environment>/`. No business MEDOL syntax is required.
+
+```yaml
+rancher:
+  enabled: true
+  version: v2.13.1
+  hostname: rancher.example.com
+  privateCA: true
+  tlsTermination: external # or ingress with a supplied TLS Secret
+  # site: cloud          # optional; must name an existing networkTopology site
+
+environments:
+  local:
+    rancher:
+      mode: docker
+      hostname: rancher.k3d.test
+      httpsPort: 24443
+      apiPort: 26443
+```
+
+Generate with `--generator operations --generator-type rancher --environment prod` (also included in `all`, `k3s`, `kubernetes`, and `docker-compose` when enabled). Generated `rancher.mjs` requires an explicit management context for installation, accepts runtime TLS file references, and supports non-mutating `--dry-run`. Docker preparation creates credentials only at runtime in ignored `.work/`; its single-node k3d configuration preserves the default kubeconfig context. Participants register their independent K3s clusters using runtime credentials from Rancher.
+
+The Docker compatibility profile for **v2.13.1 only** contains the matching CAPI setup and narrowly scoped API-extension CA Secret watch permission. Other versions do not silently reuse these patches. Admission policies and TLS verification are never disabled by the generated helpers. Review the generated README and vendor compatibility before deploying a new Rancher version.
+
+The dedicated `rancher` target writes only its management directory and generation provenance; it does not refresh business models, images scripts or monitoring examples. Other operations targets also write `docs/document-support/` with an engineering-facts collector. Run the collector after backend and frontend generation to read technology versions from their `pom.xml` and `package.json` files; operations generation alone does not create the final project documents.
 
 For an independent document target, see [Generate Engineering Documents](docs/engineering-docs.md).
 

@@ -85,6 +85,19 @@ function trimRoot(value) {
     return String(value ?? '').replace(/^\/+|\/+$/g, '') || '.';
 }
 
+function gatewayForSite(model, applicationNames) {
+    if (!model.gateway?.enabled) return undefined;
+    const routes = model.gateway.routes.filter(route => applicationNames.has(route.upstreamId));
+    const frontend = model.applications.find(application => application.kind === 'frontend' && applicationNames.has(application.name));
+    const frontendRoute = frontend && routes.find(route => route.id === `${frontend.name}-root`);
+    if (frontendRoute && !routes.some(route => route.paths.includes('/*'))) {
+        routes.push({...frontendRoute, id: `${frontend.name}-site-root`, paths: ['/*'],
+            plugins: (frontendRoute.plugins ?? []).filter(plugin => plugin.name !== 'proxy-rewrite')});
+    }
+    return {...model.gateway, routes,
+        upstreams: model.gateway.upstreams.filter(upstream => applicationNames.has(upstream.serviceName))};
+}
+
 function pluginsToObject(plugins = []) {
     return Object.fromEntries(plugins.map((plugin) => [
         plugin.name,
@@ -100,6 +113,7 @@ function requireGateway(model) {
 }
 
 module.exports = {
+    gatewayForSite,
     apisixFiles,
     renderApisixConfig,
     renderApisixStandaloneConfig

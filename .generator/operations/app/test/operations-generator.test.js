@@ -301,6 +301,34 @@ test('renders APISIX standalone declarative config', () => {
     assert.equal(actual, expected);
 });
 
+test('each split site serves its own frontend at root and preserves the combined path', () => {
+    const YAML = require('yaml');
+    const model = buildOperationsModel(sampleModel);
+    const original = model.applications.find(application => application.kind === 'frontend');
+    model.applications.push({...original, name: 'remote-console', artifactName: 'remote-console'});
+    model.gateway.upstreams.push({id: 'remote-console', serviceName: 'remote-console', servicePort: 80});
+    model.gateway.routes.push({id: 'remote-console-root', name: 'Remote console', paths: ['/remote-console/*'],
+        methods: [], upstreamId: 'remote-console', plugins: [{name: 'proxy-rewrite', configuration: {regex_uri: ['^/remote-console/(.*)', '/$1']}}]});
+    model.networkTopology = {sites: [
+        {name: 'central', applications: ['console', 'federation-service'], infrastructure: model.infrastructure.map(item => item.name), gateway: true},
+        {name: 'remote', applications: ['remote-console', 'dataset-service'], infrastructure: model.infrastructure.map(item => item.name), gateway: true}
+    ], connections: []};
+    const files = generateOperationsFiles(model, {environment: 'test'});
+    const configs = [YAML.parse(files['operations/docker-compose/test/sites/remote/gateway/apisix.yaml'])];
+    for (const target of ['k3s', 'kubernetes']) {
+        const cm = YAML.parse(files[`operations/${target}/environments/test/sites/remote/apisix-config.yaml`]);
+        configs.push(YAML.parse(cm.data['apisix.yaml']));
+    }
+    for (const config of configs) {
+        const root = config.routes.find(route => route.uri === '/*');
+        assert.equal(root.upstream_id, 'remote-console');
+        assert.equal(root.plugins, undefined);
+        assert(config.routes.some(route => route.uri === '/remote-console/*'));
+    }
+    const combined = YAML.parse(files['operations/apisix/test/apisix.yaml']);
+    assert.equal(combined.routes.filter(route => route.uri === '/*').length, 1);
+});
+
 test('renders Docker Compose topology with gateway, applications, infrastructure, and volumes', () => {
     const model = buildOperationsModel(sampleModel);
     const actual = renderDockerCompose(model, 'dev');

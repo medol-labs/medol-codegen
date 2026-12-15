@@ -7,6 +7,7 @@ const { resolveOperationsModel } = require('../environment-resolver');
 const { renderYaml } = require('./yaml');
 const {tenantStorageYaml, tenantDeploymentNotes} = require('../tenant-deployment');
 const {observabilityCompose} = require('../observability');
+const {gatewayForSite} = require('./apisix-renderer');
 
 function renderDockerCompose(model, environmentName = 'dev') {
     const resolved = resolveOperationsModel(model, environmentName);
@@ -111,10 +112,7 @@ function composeSiteModel(model, site) {
                         : `http://${host}.example.com:${new URL(variable.value).port || 80}${new URL(variable.value).pathname.replace(/\/$/, '')}`};
             })
         })),
-        gateway: site.gateway && model.gateway?.enabled ? {...model.gateway,
-            routes: model.gateway.routes.filter((item) => names.has(item.upstreamId)),
-            upstreams: model.gateway.upstreams.filter((item) => names.has(item.serviceName))
-        } : undefined
+        gateway: site.gateway ? gatewayForSite(model, names) : undefined
     };
 }
 

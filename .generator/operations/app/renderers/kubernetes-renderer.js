@@ -11,7 +11,8 @@ const {
 } = require('./yaml');
 const {
     renderApisixConfig,
-    renderApisixStandaloneConfig
+    renderApisixStandaloneConfig,
+    gatewayForSite
 } = require('./apisix-renderer');
 const { renderPostgresInitSql } = require('./docker-compose-renderer');
 const {tenantStorageYaml, tenantStorageChecksum, tenantDeploymentNotes} = require('../tenant-deployment');
@@ -203,13 +204,7 @@ function modelForSite(model, site) {
     const infrastructureNames = new Set(site.infrastructure);
     const applications = model.applications.filter((application) => applicationNames.has(application.name));
     const infrastructure = model.infrastructure.filter((component) => infrastructureNames.has(component.name));
-    const gateway = site.gateway && model.gateway?.enabled
-        ? {
-            ...model.gateway,
-            routes: model.gateway.routes.filter((route) => applicationNames.has(route.upstreamId)),
-            upstreams: model.gateway.upstreams.filter((upstream) => applicationNames.has(upstream.serviceName))
-        }
-        : undefined;
+    const gateway = site.gateway ? gatewayForSite(model, applicationNames) : undefined;
     return {
         ...model,
         applications,

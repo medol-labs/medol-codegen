@@ -57,6 +57,14 @@ axon:
       enabled: ${AXON_SERVER_EVENT_STORE_ENABLED:true}
 
 medol:
+<% if (typeof modelDirectory !== 'undefined' && modelDirectory) { -%>
+  # Deny outbound calls until a deployment authorizes exact base URLs.
+  # model-integration:
+  #   targets:
+  #     scoring:
+  #       urls: https://models.example.org/api
+  #       token: ${SCORING_TOKEN:}
+<% } -%>
   security:
     enabled: ${MEDOL_SECURITY_ENABLED:true}
     provider: ${MEDOL_SECURITY_PROVIDER:local}

@@ -896,3 +896,10 @@ test('without data-access generated queries, export and sync have no data permis
     assert.doesNotMatch(output, /shared\.application\.access|accessPolicyFilter|backgroundAccess|requireUnrestricted/);
     assert.match(output, /ownedDownload/); // Artifact safety is independent of row scope capabilities.
 });
+
+test('JSON collections of enums never receive the scalar JPA @Enumerated mapping', () => {
+    const {isJpaEnumField} = require('../model-helpers');
+    const field = {name:'states',type:'Revision.State'};
+    assert.ok(isJpaEnumField(field));
+    assert.equal(isJpaEnumField({...field,cardinality:'Multiple'}),false);
+});

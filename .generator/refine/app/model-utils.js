@@ -59,6 +59,12 @@ function buildI18nModel(source, chapters, resources, projectTitle, backendModule
     }
     const entries = [
         ['resources.dashboard.label', 'Dashboard'],
+        ['modelIntegration.directory', 'Use model directory'],
+        ['modelIntegration.model', 'Published model revision'],
+        ['modelIntegration.mode', 'Select execution mode first'],
+        ['modelIntegration.choose', 'Select a compatible model'],
+        ['modelIntegration.error', 'Could not load models'],
+        ['modelIntegration.manual', 'Unconfirmed submissions require manual verification.'],
         ['header.switchModule', 'Switch backend module'],
         ['header.changeLanguage', 'Change language'],
         ['header.userMenu', 'Account menu'],
@@ -742,6 +748,12 @@ function builtinTranslations(locale) {
         'Desc': '降序',
         'Sort': '排序',
         'Sort by': '排序方式',
+        'Use model directory': '使用模型目录',
+        'Published model revision': '已发布的模型修订',
+        'Select execution mode first': '请先选择执行模式',
+        'Select a compatible model': '选择兼容的模型',
+        'Could not load models': '模型列表加载失败',
+        'Unconfirmed submissions require manual verification.': '提交状态不明时需人工核对。',
         'No sorting applied': '未设置排序',
         'Modify sorting to organize your rows.': '调整排序以组织数据行。',
         'Add sorting to organize your rows.': '添加排序以组织数据行。',
@@ -1025,9 +1037,15 @@ function dictionaryProviderField(readModel, role) {
     return dictionaryProviderFor(readModel)?.[role];
 }
 
-function normalizeFields(fields = []) {
+// A generated lifecycle state is readable on a projection, never a form input.
+function normalizeReadModelFields(fields) {
+    return normalizeFields(fields, {projection: true});
+}
+
+function normalizeFields(fields = [], {projection = false} = {}) {
     return fields
-        .filter((field) => field?.name && !field.excludeFromApi && !field.generated)
+        .filter((field) => field?.name && !field.excludeFromApi &&
+            (!field.generated || (projection && field.type?.endsWith('.State'))))
         .map((field) => decorateField({
             name: field.name,
             label: titleCase(field.name),
@@ -1509,6 +1527,7 @@ module.exports = {
     dictionaryProviderFor,
     dictionaryProviderField,
     normalizeFields,
+    normalizeReadModelFields,
     decorateField,
     optionSetForField,
     optionSetFromValues,

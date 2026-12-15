@@ -1,0 +1,101 @@
+package <%= rootPackage %>.modelinference.runtime
+
+import <%= rootPackage %>.modelinference.events.*
+import <%= rootPackage %>.modelinference.createinferencetask.*
+import <%= rootPackage %>.modelinference.domain.types.InferenceExecutionMode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.sun.net.httpserver.HttpServer
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Assertions.*
+import org.springframework.core.io.ClassPathResource
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator
+import org.springframework.mock.env.MockEnvironment
+import java.net.InetSocketAddress
+import java.util.UUID
+
+class InferenceRuntimeTest {
+    private val task = UUID.randomUUID()
+    private val attempt = UUID.randomUUID()
+
+    @Test fun contracts() {
+        val schema = """{"type":"object","required":["x"]}"""
+        InferenceJson.validate(schema, """{"x":42}""")
+        assertThrows(IllegalArgumentException::class.java) { InferenceJson.validate(schema, "{}") }
+        assertThrows(IllegalArgumentException::class.java) { InferenceJson.contract("""{"type":"bad"}""", schema) }
+        assertThrows(IllegalArgumentException::class.java) {
+            InferenceJson.contract("{\"\$ref\":\"https://invalid.example/schema\"}", schema)
+        }
+        assertEquals(InferenceJson.digest("""{"x":1,"y":2}"""), InferenceJson.digest("""{"y":2,"x":1}"""))
+    }
+
+    @Test fun scopedRequestIdentity() {
+        val c = CreateInferenceTaskCommand(requestId = UUID.randomUUID(), operation = "Score", inputJson = "{}")
+        val owner = UUID.randomUUID()
+        val requests = InferenceRequests().evolve(InferenceTaskCreatedEvent(task, c.requestId, c.operation, "{}",
+            owner, InferenceJson.digest("{}"), UUID.randomUUID(), UUID.randomUUID(), "hash", 1, "key", "v1",
+            InferenceExecutionMode.SYNC, 60, 2, false, inferenceNow()))
+        assertEquals(task, requests.previous(owner, c)?.taskId)
+        assertNull(requests.previous(UUID.randomUUID(), c))
+        assertThrows(IllegalArgumentException::class.java) { requests.previous(owner, c.copy(inputJson = "[]")) }
+    }
+
+    @Test fun durableLeaseAndRecovery() {
+        val ds = DriverManagerDataSource("jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "")
+        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121501__inference_queue.sql")).execute(ds)
+        val q = InferenceQueue(JdbcTemplate(ds))
+        val e = InferenceDispatchQueuedEvent(task, attempt, inferenceNow())
+        q.on(e)
+        q.on(e)
+        val first = requireNotNull(q.claim())
+        assertNull(q.claim())
+        assertTrue(q.begin(first, 1))
+        val recovered = requireNotNull(q.claim(System.currentTimeMillis() + 90000))
+        assertEquals("submitting", recovered.action)
+        assertFalse(q.save(first, "{}"))
+        assertTrue(q.save(recovered, """{"status":"accepted"}"""))
+        q.defer(recovered)
+        val next = requireNotNull(q.claim(System.currentTimeMillis() + 12000))
+        assertNotNull(next.receipt)
+        val cancel = InferenceCancellationQueuedEvent(task, attempt, inferenceNow())
+        q.on(cancel)
+        q.release(next, "done")
+        val work = requireNotNull(q.claim())
+        assertEquals("cancel", work.action)
+        assertNull(work.receipt)
+        q.release(work, "done")
+        q.on(e)
+        q.on(cancel)
+        assertNull(q.claim())
+    }
+
+    @Test fun httpProtocol() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val request = InferenceJson.parse(exchange.requestBody.bufferedReader().readText())
+            val action = exchange.requestURI.path.drop(1)
+            val ok = request.has("input") == (action == "submit") &&
+                exchange.requestHeaders.getFirst("Idempotency-Key") == attempt.toString() + "-" + action &&
+                exchange.requestHeaders.getFirst("Authorization") == "Bearer fixture"
+            val reply = """{"attemptId":"$attempt","status":"$action"}""".toByteArray()
+            exchange.sendResponseHeaders(if (ok) 200 else 400, reply.size.toLong())
+            exchange.responseBody.use { it.write(reply) }
+        }
+        server.start()
+        try {
+            val env = MockEnvironment().withProperty("medol.inference.providers.demo.url", "http://127.0.0.1:" + server.address.port)
+                .withProperty("medol.inference.providers.demo.token", "fixture")
+            val p = HttpInferenceProvider(env, ObjectMapper())
+            val call = InferenceCall(task, attempt, "demo", "Score", "v1", "ASYNC", null, 5, InferenceJson.parse("{}"))
+            assertTrue(p.supports("demo"))
+            assertFalse(p.supports("unknown"))
+            assertEquals("submit", p.submit(call)["status"].asText())
+            assertEquals("observe", p.observe(call)["status"].asText())
+            assertEquals("cancel", p.cancel(call)["status"].asText())
+            assertThrows(IllegalArgumentException::class.java) { p.observe(call.copy(attemptId = UUID.randomUUID())) }
+        } finally {
+            server.stop(0)
+        }
+    }
+}

@@ -249,6 +249,22 @@ ${commandArguments(command, selection)}
         )`;
 }
 
+// A single transition event cannot reconstruct fields frozen earlier in the scenario.
+function lifecycleHistory(scenario, seed, state, allowed) {
+    if (state === null) return [];
+    if (!seed) return scenario.given;
+    const history = asArray(scenario.given);
+    if (!allowed || !history.length) return [seed.event];
+    if (history.at(-1).id === seed.event.id) return history;
+    const examples = new Map();
+    for (const item of history) {
+        for (const field of item.fields ?? []) {
+            if (field.example !== undefined) examples.set(field.name, field);
+        }
+    }
+    return [...history, {...seed.event, fields: [...examples.values()]}];
+}
+
 function stateEventsForSlice(model, slice, events) {
     const concept = primaryConcept(slice);
     if (!concept) return events;
@@ -281,7 +297,7 @@ const testWriterMethods = {
             return [...(concept?.states ?? []), null].map(state => {
                 const seed = (this.model.transitions ?? []).find(item => item.context === transition.context && item.owner.name === transition.owner.name && item.to === state && item.event);
                 return this._decisionSpecificationTest(
-                    {...scenario, title: `${command.name} lifecycle ${state ?? 'uninitialized'}`, given: seed ? [seed.event] : state === null ? [] : scenario.given}, packageName, slice, selection, events, reservations, decisionName, stateName,
+                    {...scenario, title: `${command.name} lifecycle ${state ?? 'uninitialized'}`, given: lifecycleHistory(scenario, seed, state, transition.fromStates.includes(state))}, packageName, slice, selection, events, reservations, decisionName, stateName,
                     {value: state, seeded: Boolean(seed) || state === null, enumType: `${this.model.rootPackage}.${context}.domain.states.${pascal(transition.owner.name)}StateEnum`, reject: !transition.fromStates.includes(state)}
                 );
             }).filter(Boolean);
@@ -340,6 +356,11 @@ ${tests.map((test) => tenantScoped(this.model, slice.context)
 
     _writeSliceIntegrationTest(packageName, context, slicePackage, slice, selection, events) {
         if (require('./management-writer').isManagement(this.model,slice.context) || this.model.scheduling?.context === slice.context || this.model.archiving?.context === slice.context || this.model.documentGeneration?.context === slice.context) return;
+        // Cross-command prerequisites are exercised by the generated inference flow test.
+        if (require('./model-inference-writer').enabled(this.model, slice)) {
+            this.fs.delete(this._testKotlinPath(`${context}/${slicePackage}/${pascal(slice.name)}IntegrationTest.kt`));
+            return;
+        }
         const tests = this._sliceIntegrationTests(slice, selection, events);
         const testName = `${pascal(slice.name)}IntegrationTest`;
         if (tests.length === 0) {
@@ -468,7 +489,10 @@ ${commandArguments(command, selection)}
         ];
         const usesUuid = JSON.stringify(fields).includes('"UUID"');
 
-        if (expectedEvents.length === 0) {
+        const stateRejection = expectedEvents.length === 0 && includeState && !relatedState
+            && (specification.validates ?? []).some(expr => expr.startsWith('assert ')
+                && expr.includes(primaryConcept(slice) + '.'));
+        if (expectedEvents.length === 0 && !stateRejection) {
             const uniqueViolation = specHasUniqueReservation(specification);
             const assertionViolation = (specification.validates ?? []).some((expression) => String(expression).trim().startsWith('assert '));
             if (!commandStartsLifecycle(specCommand) || (!uniqueViolation && !assertionViolation) || (uniqueViolation && reservations.length === 0)) return undefined;
@@ -514,7 +538,7 @@ ${eventArguments(event, this.model)}
         const stateFields = includeState ? uniqueBy(stateEventsForSlice(this.model, relatedState?.slice ?? slice, events)
             .filter((event) => !outputIds.has(event.id))
             .flatMap((event) => event.fields ?? []), (field) => field.name) : [];
-        const portResult = port ? renderPortResult(port, expectedEvents[0], specCommand, stateFields) : undefined;
+        const portResult = port ? renderPortResult(port, expectedEvents[0] ?? port.successEvent, specCommand, stateFields) : undefined;
         const portArgs = port ? `,\n            portResult = ${portResult}${port.failureEvent ? ',\n            now = LocalDateTime.parse("2026-01-01T00:00:00")' : ''}` : '';
         const eventAssertions = expectedEvents.map((event) => {
             const eventName = _eventTitle(event.title);
@@ -532,7 +556,7 @@ ${fieldAssertions || `        assertTrue(event is ${eventName})`}`;
             stateTarget: includeState ? commandStateTarget : undefined,
             usesNow: Boolean(port?.failureEvent),
             usesUuid,
-            throws: Boolean(lifecycleState?.reject),
+            throws: Boolean(lifecycleState?.reject || stateRejection),
             body: `    @Test
     fun ${testMethodName(specification.title)}() {
 ${stateSetup}${stateSetup && reservationSetup ? '\n' : ''}${reservationSetup}${lifecycleState ? `\n        ${lifecycleState.seeded ? 'assertEquals(' : 'state.currentState = '}${lifecycleState.value === null ? 'null' : `${lifecycleState.enumType}.${stateEnumEntry(lifecycleState.value)}`}${lifecycleState.seeded ? ', state.currentState)' : ''}\n` : ''}
@@ -541,11 +565,11 @@ ${stateSetup}${stateSetup && reservationSetup ? '\n' : ''}${reservationSetup}${l
 ${commandArguments(specCommand, selection)}
         )
 
-        ${lifecycleState?.reject ? `assertThrows<${this.model.rootPackage}.shared.domain.CommandRejectedException> {\n            ` : 'val events = '}(object : ${decisionName} {}).decide(
+        ${lifecycleState?.reject || stateRejection ? `assertThrows<${this.model.rootPackage}.shared.domain.CommandRejectedException> {\n            ` : 'val events = '}(object : ${decisionName} {}).decide(
             command${stateArg}${reservationArgs}${portArgs}
         )
 
-${lifecycleState?.reject ? '        }' : eventAssertions}
+${stateRejection ? '        }.also { assertEquals("COMMAND_ASSERTION_FAILED", it.code) }' : lifecycleState?.reject ? '        }' : eventAssertions}
     }`
         };
     },

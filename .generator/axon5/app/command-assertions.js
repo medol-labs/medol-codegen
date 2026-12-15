@@ -21,20 +21,27 @@ function parseAssertion(expression) {
     return tokens;
 }
 
-function operand(token, command) {
+function operand(token, command, model, slice) {
     if (/^-?\d+(?:\.\d+)?$/.test(token)) return {expression: `java.math.BigDecimal("${token}")`, kind: 'numeric', literal: true};
     if (token.startsWith('"')) return {expression: kotlinString(JSON.parse(token)), kind: 'string'};
     if (['true', 'false', 'null'].includes(token)) return {expression: token, kind: token === 'null' ? 'null' : 'boolean'};
     const parts = token.split('.');
     const name = parts.at(-1);
-    if (parts.length > 2 || (parts.length === 2 && parts[0] !== command.name)) throw new Error(`Assertion must reference the current command: ${token}`);
-    const field = command.fields?.find(item => item.name === name);
+    const state = parts.length === 2 && parts[0] !== command.name;
+    if (parts.length > 2 || (state && (parts[0] !== slice.concepts?.[0] || command.startsLifecycle || command.createsAggregate))) {
+        throw new Error(`Cannot generate ${command.name} assertion with an external operand: ${token}`);
+    }
+    const field = state ? (model.slices ?? [])
+        .filter(s => s.context === slice.context && s.concepts?.[0] === parts[0])
+        .flatMap(s => s.events ?? []).flatMap(e => e.fields ?? []).find(f => f.name === name)
+        : command.fields?.find(item => item.name === name);
     if (!field || field.cardinality === 'Multiple') throw new Error(`Unsupported assertion field: ${token}`);
     const valueType = valueTypeForField(field);
     const type = String(valueType?.kind === 'scalar' ? resolvedBaseType(valueType) : field.type).toLowerCase();
-    const base = `command.${field.name}`;
-    const access = valueType?.kind === 'scalar' ? `${base}${field.optional ? '?' : ''}.value` : base;
-    return {expression: access, kind: numeric.has(type) ? 'numeric' : type, nullable: field.optional};
+    const base = `${state ? 'state' : 'command'}.${field.name}`;
+    const nullable = state || field.optional;
+    const access = valueType?.kind === 'scalar' ? `${base}${nullable ? '?' : ''}.value` : base;
+    return {expression: access, kind: numeric.has(type) ? 'numeric' : type, nullable};
 }
 
 function renderCommandAssertions(model, slice, command, options = {}) {
@@ -49,11 +56,8 @@ function renderCommandAssertions(model, slice, command, options = {}) {
             .map(token => /^([A-Za-z_]\w*)\./.exec(token)?.[1])
             .filter(Boolean);
         if (owners.length && owners.every(owner => owner !== command.name && slice.commands?.some(item => item.name === owner))) return '';
-        if (owners.some(owner => owner !== command.name)) {
-            throw new Error(`Cannot generate ${command.name} assertion with an external operand: ${expression}`);
-        }
-        const left = operand(leftToken, command);
-        const right = operand(rightToken, command);
+        const left = operand(leftToken, command, model, slice);
+        const right = operand(rightToken, command, model, slice);
         let predicate;
         if (left.kind === 'numeric' && right.kind === 'numeric') {
             const decimal = value => value.literal ? value.expression : `java.math.BigDecimal(${value.expression}.toString())`;

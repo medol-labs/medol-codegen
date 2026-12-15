@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+const {eventCalculation} = require('./event-calculation');
 const {
     selectionFor,
     uniqueReservationsForSlice,
@@ -131,7 +132,9 @@ function shouldReadPortEventFieldFromState(field) {
     return Boolean(field.source?.from?.length || field.source?.rule || field.idAttribute);
 }
 
-function resultEventArgument(field, command, resultVariable, selection = {fields: []}, stateFields = []) {
+function resultEventArgument(field, command, resultVariable, selection = {fields: []}, stateFields = [], slice) {
+    const calculated = eventCalculation(field, stateFields, slice);
+    if (calculated !== undefined) return `${field.name} = ${calculated}`;
     const commandField = commandFieldsWithSelection(command, selection).find((candidate) => candidate.name === field.name);
     const commandArgument = () => {
         if (field.optional || !commandField.optional) return `${field.name} = command.${field.name}`;
@@ -152,7 +155,9 @@ function resultEventArgument(field, command, resultVariable, selection = {fields
     return `${field.name} = ${resultVariable}.${field.name}`;
 }
 
-function unavailableEventArgument(field, command, resultVariable, fallbackTime = 'now', selection = {fields: []}, stateFields = []) {
+function unavailableEventArgument(field, command, resultVariable, fallbackTime = 'now', selection = {fields: []}, stateFields = [], slice) {
+    const calculated = eventCalculation(field, stateFields, slice);
+    if (calculated !== undefined) return `${field.name} = ${calculated}`;
     const commandField = commandFieldsWithSelection(command, selection).find((candidate) => candidate.name === field.name);
     if (field.name === 'failedAt' || field.name === 'verifiedAt') return `${field.name} = ${fallbackTime}`;
     if (field.name === 'failureReason') return `${field.name} = ${resultVariable}.failureReason`;
@@ -200,7 +205,7 @@ ${imports}
 ${note}
 @Event
 data class ${eventName}(
-${properties}${scoped ? `,\n    @EventTag(key = "__medol_tenant")\n    val medolTenantScope: String = ${this.model.rootPackage}.shared.application.tenancy.TenantScope.requireTenant()` : ''}
+${properties}${require('./model-integration-writer').eventProperty(this.model,eventSlice,event)}${require('./model-inference-writer').eventProperty(this.model, eventSlice, event)}${scoped ? `,\n    @EventTag(key = "__medol_tenant")\n    val medolTenantScope: String = ${this.model.rootPackage}.shared.application.tenancy.TenantScope.requireTenant()` : ''}
 )
 `);
     },
@@ -226,7 +231,9 @@ ${properties}${scoped ? `,\n    @EventTag(key = "__medol_tenant")\n    val medol
             : undefined;
         const hasConceptState = Boolean(stateConcept?.states?.length);
         const stateEnumName = hasConceptState ? conceptStateEnumName(concept) : undefined;
+        const hasRoute = events.some(event => require('./model-integration-writer').snapshot(this.model,slice,event));
         const stateFields = [
+            ...(hasRoute ? ['    var modelRoute: ' + this.model.rootPackage + '.modelintegration.domain.types.ModelRouteSnapshot? = null'] : []),
             ...(hasConceptState ? [`    var currentState: ${stateEnumName}? = null`] : []),
             ...fields.map((field) => `    var ${field.name}: ${stateFieldType(field)} = ${stateFieldDefault(field)}`),
             ...(hasChildMemberState ? ['    private val members: MutableMap<String, String> = mutableMapOf()'] : [])
@@ -235,6 +242,7 @@ ${properties}${scoped ? `,\n    @EventTag(key = "__medol_tenant")\n    val medol
             const transition = childTransitionByEventId.get(event.id);
             const stateTransition = transitionByEventId.get(event.id);
             const assignments = [
+                ...(require('./model-integration-writer').snapshot(this.model,slice,event) ? ['        modelRoute = event.modelRoute'] : []),
                 ...(hasConceptState && stateTransition && (stateTransition.from !== stateTransition.to || this.model.scheduling?.context === slice.context) && !transition && conceptHasState(this.model, slice.context, concept, stateTransition.to) ? [`        currentState = ${stateEnumName}.${stateEnumEntry(stateTransition.to)}`] : []),
                 ...event.fields
                     .filter((field) => !(transition?.keyField && field.name === transition.keyField))
@@ -360,7 +368,7 @@ ${eventExpressions.map((item) => item.kind === 'single'
                     const success = port.successEvent;
                     const failure = port.failureEvent;
                     const successFields = eventFieldsWithTags(success.fields ?? [], eventTagFieldsFor(slice, success, selection, true));
-                    const successArgs = successFields.map((field) => resultEventArgument(field, command, 'portResult', selection, readableStateFields)).join(', ');
+                    const successArgs = successFields.map((field) => resultEventArgument(field, command, 'portResult', selection, readableStateFields, slice)).join(', ');
                     const successEvents = [
                         ...reservationEvents,
                         `            ${_eventTitle(success.title)}(${successArgs})`
@@ -374,8 +382,8 @@ ${eventExpressions.map((item) => item.kind === 'single'
                         ].join('\n        ');
                     }
                     const failureFields = eventFieldsWithTags(failure.fields ?? [], eventTagFieldsFor(slice, failure, selection, true));
-                    const failureArgs = failureFields.map((field) => resultEventArgument(field, command, 'portResult', selection, readableStateFields)).join(', ');
-                    const unavailableArgs = failureFields.map((field) => unavailableEventArgument(field, command, 'portResult', 'now', selection, readableStateFields)).join(', ');
+                    const failureArgs = failureFields.map((field) => resultEventArgument(field, command, 'portResult', selection, readableStateFields, slice)).join(', ');
+                    const unavailableArgs = failureFields.map((field) => unavailableEventArgument(field, command, 'portResult', 'now', selection, readableStateFields, slice)).join(', ');
                     return [
                         'return when (portResult) {',
                         `            is ${capability.resultName}.Succeeded -> listOf(\n${successEvents.join(',\n')}\n            )`,

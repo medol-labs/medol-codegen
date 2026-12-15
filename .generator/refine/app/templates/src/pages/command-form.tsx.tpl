@@ -9,9 +9,14 @@ import { useTranslate } from "@refinedev/core";
 <% if (command.hasFileFields) { -%>
 import { useNotification } from "@refinedev/core";
 <% } -%>
-<% const reactImports = []; if (command.hasFileFields || command.hasResultFields) reactImports.push('useState'); if (command.hasHistoryPrefillFields) reactImports.push('useEffect', 'useRef'); -%>
+<% const reactImports = []; if (command.hasFileFields || command.hasResultFields || command.integratedBinding) reactImports.push('useState'); if (command.hasHistoryPrefillFields) reactImports.push('useEffect', 'useRef'); -%>
 <% if (reactImports.length) { -%>
 import { <%= reactImports.join(', ') %> } from "react";
+<% } -%>
+<% if (command.integratedBinding) { -%>
+import { useEffect as useModelOptions } from "react";
+import { backendModules } from "@/contexts/resources";
+import { authFetch } from "@/providers/api-auth";
 <% } -%>
 import { useNavigate, useSearchParams } from "react-router";
 <% if (command.hasArrayFields) { -%>
@@ -199,9 +204,15 @@ export const <%= command.pageComponent %> = () => {
 <% }) -%>
   } as unknown as Partial<<%= command.inputTypeName %>>;
 
+<% if (command.integratedBinding) { -%>
+  const [directory, setDirectory] = useState(false);
+  const [revisionId, setRevisionId] = useState("");
+  const [options, setOptions] = useState<{id:string; label:string; lookup:boolean}[]>([]);
+  const [loadError, setLoadError] = useState(false);
+<% } -%>
   const { refineCore: { onFinish }, ...form } = useCommandForm<<%= command.inputTypeName %>, <%= command.inputTypeName %>>({
     resource: "<%= resource.name %>",
-    command: "<%= command.name %>",
+    command: <% if (command.integratedBinding) { %>directory ? "<%= command.integratedBinding.entry %>" : <% } %>"<%= command.name %>",
     aggregateId: id?.toString(),
     redirect: <%- command.hasResultFields ? 'false' : '"list"' %>,
     dataProviderName: "<%= command.dataProviderName %>",
@@ -230,6 +241,10 @@ export const <%= command.pageComponent %> = () => {
         <%= field.name %>: true,
 <% }) -%>
       })) as never,
+<% } else if (command.integratedBinding) { -%>
+      resolver: (directory ? zodResolver(<%= command.schemaName %>.pick({
+        capabilityId: true, revision: true, executionMode: true, timeoutSeconds: true, maxAttempts: true,
+      })) : zodResolver(<%= command.schemaName %>)) as never,
 <% } else { -%>
       resolver: zodResolver(<%= command.schemaName %>) as never,
 <% } -%>
@@ -407,7 +422,31 @@ export const <%= command.pageComponent %> = () => {
   }
 
 <% } -%>
+<% if (command.integratedBinding) { -%>
+  const mode = form.watch("executionMode");
+  useModelOptions(() => {
+    setOptions([]);
+    setRevisionId("");
+    setLoadError(false);
+    if (!directory || !mode) return;
+    const abort = new AbortController();
+    const base = backendModules.find(m => m.name === "<%= command.dataProviderName %>")?.apiUrl;
+    authFetch(base + "/inferencebinding/models?mode=" + encodeURIComponent(mode), {signal: abort.signal})
+      .then(r => { if (!r.ok) throw Error(); return r.json(); })
+      .then(data => { if (!abort.signal.aborted) setOptions(data); })
+      .catch(() => { if (!abort.signal.aborted) setLoadError(true); });
+    return () => abort.abort();
+  }, [directory, mode]);
+<% } -%>
   async function onSubmit(values: <%= command.inputTypeName %>) {
+<% if (command.integratedBinding) { -%>
+    if (directory) {
+      if (!options.some(o => o.id === revisionId)) return;
+      const result = await onFinish({ ...values, modelRevisionId: revisionId } as <%= command.inputTypeName %>);
+      navigate("/<%= resource.route %>");
+      return result;
+    }
+<% } -%>
 <% if (command.hasFileFields) { -%>
     const nextValues = {
       ...defaultValues,
@@ -535,7 +574,26 @@ export const <%= command.pageComponent %> = () => {
             <input type="hidden" {...form.register("<%= field.name %>" as never)} />
           ) : null}
 <% }) -%>
+<% if (command.integratedBinding) { -%>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={directory} onChange={e => { setDirectory(e.target.checked); form.clearErrors(); }} />
+            {t("modelIntegration.directory", "Use model directory")}
+          </label>
+          {directory && <div className="space-y-2">
+            <label htmlFor="modelRevisionId">{t("modelIntegration.model", "Published model revision")}</label>
+            <select id="modelRevisionId" required className="block w-full rounded border p-2" value={revisionId} onChange={e => setRevisionId(e.target.value)}>
+              <option value="">{mode ? t("modelIntegration.choose", "Select a compatible model") : t("modelIntegration.mode", "Select execution mode first")}</option>
+              {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+            </select>
+            {loadError && <p role="alert">{t("modelIntegration.error", "Could not load models")}</p>}
+            {options.find(o => o.id === revisionId)?.lookup === false &&
+              <p>{t("modelIntegration.manual", "Unconfirmed submissions require manual verification.")}</p>}
+          </div>}
+<% } -%>
 <% command.fields.forEach((field) => { -%>
+<% const directOnly = command.integratedBinding && !command.integratedBinding.inputs.includes(field.name); if (directOnly) { -%>
+          {!directory && <>
+<% } -%>
 <% if (field.selectWhenUnbound) { -%>
           {defaultValues.<%= field.name %> !== undefined && defaultValues.<%= field.name %> !== null && defaultValues.<%= field.name %> !== "" ? (
             <input type="hidden" {...form.register("<%= field.name %>" as never)} />
@@ -917,6 +975,9 @@ export const <%= command.pageComponent %> = () => {
 <% } -%>
 <% if (field.selectWhenUnbound) { -%>
           )}
+<% } -%>
+<% if (directOnly) { -%>
+          </>}
 <% } -%>
 <% }) -%>
           <div className="flex gap-2">

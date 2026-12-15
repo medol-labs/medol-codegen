@@ -1,0 +1,149 @@
+package <%= rootPackage %>.modelinference.runtime
+
+import <%= rootPackage %>.modelinference.definecapability.DefineCapabilityCommand
+import <%= rootPackage %>.modelinference.enablecapability.EnableCapabilityCommand
+import <%= rootPackage %>.modelinference.inferencecapabilitycatalog.InferenceCapabilityCatalogReadModelRepository
+import <%= rootPackage %>.modelinference.definebinding.DefineBindingCommand
+import <%= rootPackage %>.modelinference.activatebinding.ActivateBindingCommand
+import <%= rootPackage %>.modelinference.createinferencetask.CreateInferenceTaskCommand
+import <%= rootPackage %>.modelinference.domain.types.InferenceExecutionMode
+import <%= rootPackage %>.modelinference.inferenceresult.InferenceResultReadModelRepository
+import org.axonframework.messaging.commandhandling.gateway.CommandGateway
+import org.axonframework.messaging.core.Metadata
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.context.TestConfiguration
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Import
+import com.fasterxml.jackson.databind.JsonNode
+import java.util.UUID
+<% if (integrated) { -%>
+import <%= rootPackage %>.modelintegration.runtime.*
+import <%= rootPackage %>.modelintegration.domain.types.*
+import <%= rootPackage %>.modelintegration.definemodelservicerevision.DefineModelServiceRevisionCommand
+import <%= rootPackage %>.modelintegration.publishmodelservicerevision.PublishModelServiceRevisionCommand
+import <%= rootPackage %>.modelintegration.defineremotemodelrevision.DefineRemoteModelRevisionCommand
+import <%= rootPackage %>.modelintegration.publishremotemodelrevision.PublishRemoteModelRevisionCommand
+import <%= rootPackage %>.modelintegration.retiremodelservicerevision.RetireModelServiceRevisionCommand
+<% } -%>
+import java.util.concurrent.atomic.AtomicInteger
+
+@SpringBootTest(properties = [
+<% if (integrated) { -%>
+    "medol.model-integration.targets.anonymous.urls=https://fixture.example",
+<% } -%>
+    "spring.docker.compose.enabled=false", "spring.flyway.enabled=false",
+    "spring.datasource.url=jdbc:h2:mem:inferenceflow;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;INIT=CREATE DOMAIN IF NOT EXISTS BLOB AS BINARY LARGE OBJECT",
+    "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
+    "spring.sql.init.schema-locations=classpath:db/migration/V2026121501__inference_queue.sql",
+    "spring.jpa.hibernate.ddl-auto=create-drop", "axon.axonserver.enabled=false",
+    "axon.axonserver.event-store.enabled=false", "medol.axon.event-storage=inmemory",
+    "axon.update-check.disabled=true", "medol.inference.poll-ms=100", "medol.inference.worker-enabled=true"
+])
+@Import(InferenceFlowTest.Fixture::class)
+class InferenceFlowTest @Autowired constructor(
+    private val gateway: CommandGateway, private val catalog: InferenceCapabilityCatalogReadModelRepository,
+    private val results: InferenceResultReadModelRepository, private val provider: TestProvider
+) {
+    @TestConfiguration
+    class Fixture {
+<% if (integrated) { -%>
+        @Bean fun directoryFixture() = object : ModelServiceAdapter {
+            override val key = "fixture-v1"
+            override val actions = setOf(ModelAction.INVOKE)
+            override val inferenceJson = true
+            override fun execute(route: ModelRoute, call: ModelCall): JsonNode =
+                InferenceJson.parse("""{"attemptId":"${call.callId}","status":"completed","output":{"score":7},"actualVersion":"v1"}""")
+        }
+<% } -%>
+        @Bean fun testInferenceProvider() = TestProvider()
+    }
+
+    class TestProvider : InferenceProvider {
+        val calls = AtomicInteger()
+        override fun supports(providerKey: String) = providerKey == "fixture"
+        override fun submit(call: InferenceCall): JsonNode {
+            calls.incrementAndGet()
+            return if (call.executionMode == "ASYNC")
+                InferenceJson.parse("""{"status":"accepted","executionId":"remote"}""")
+            else completed()
+        }
+        override fun cancel(call: InferenceCall): JsonNode = error("Unexpected cancel")
+        override fun observe(call: InferenceCall): JsonNode {
+            check(call.executionId == "remote")
+            return completed()
+        }
+        private fun completed() = InferenceJson.parse("""{"status":"completed","output":{"score":7},"actualVersion":"v1"}""")
+    }
+
+    private fun awaitProjection(check: () -> Boolean) {
+        repeat(150) {
+            if (check()) return
+            Thread.sleep(100)
+        }
+        error("Projection not updated")
+    }
+
+    @ParameterizedTest
+    @EnumSource(InferenceExecutionMode::class)
+    fun inferenceFromRegistrationToResult(mode: InferenceExecutionMode) {
+        val previous = provider.calls.get()
+        val schema = """{"type":"object"}"""
+        val d = DefineCapabilityCommand(operation = "Score" + mode.name + "@v1", inputSchema = schema, outputSchema = schema)
+        gateway.send(d).resultMessage.join()
+        gateway.send(EnableCapabilityCommand(d.capabilityId)).resultMessage.join()
+        awaitProjection { catalog.findById(d.capabilityId)?.state?.name == "Enabled" }
+        val b = DefineBindingCommand(capabilityId = d.capabilityId, operation = d.operation,
+            schemaDigest = InferenceJson.contract(schema, schema), revision = 1, providerKey = "fixture",
+            modelVersion = "v1", executionMode = mode, timeoutSeconds = 60,
+            maxAttempts = 2, supportsCancellation = false)
+        gateway.send(b).resultMessage.join()
+        gateway.send(ActivateBindingCommand(b.bindingId)).resultMessage.join()
+        val metadata = Metadata.from(mapOf("userId" to UUID.randomUUID().toString()))
+        val c = CreateInferenceTaskCommand(requestId = UUID.randomUUID(), operation = d.operation, inputJson = "{}")
+        gateway.send(c, metadata).resultMessage.join()
+        val duplicate = gateway.send(c.copy(taskId = UUID.randomUUID()), metadata).resultMessage.join().payload()
+        assertEquals(c.taskId, (duplicate as CreateInferenceTaskCommand).taskId)
+        awaitProjection { results.findById(c.taskId)?.outputJson == """{"score":7}""" }
+        assertEquals(previous + 1, provider.calls.get())
+    }
+<% if (integrated) { -%>
+    @org.junit.jupiter.api.Test
+    fun directoryBindingAndRetirement() {
+        fun send(c: Any) = gateway.send(c).resultMessage.join()
+        val s = DefineModelServiceRevisionCommand(serviceKey = "sample", serviceRevision = 1,
+            serviceName = "Sample", adapterKey = "fixture-v1", baseUrl = "https://fixture.example",
+            credentialRef = null, endpoints = listOf(ModelEndpoint(ModelAction.INVOKE, ModelHttpMethod.POST, "/score", 5)))
+        send(s)
+        send(PublishModelServiceRevisionCommand(s.serviceRevisionId))
+        val m = DefineRemoteModelRevisionCommand(modelKey = "score", revision = 1, serviceRevisionId = s.serviceRevisionId,
+            remoteModelName = "score", modelVersion = "v1", supportedActions = listOf(ModelAction.INVOKE),
+            supportsLookupByCallId = false, idempotentSubmit = false, reportsActualVersion = true, endpointOverrides = emptyList())
+        send(m)
+        send(PublishRemoteModelRevisionCommand(m.modelRevisionId))
+        val d = DefineCapabilityCommand(operation = "Directory@v1", inputSchema = "{}", outputSchema = "{}")
+        send(d)
+        send(EnableCapabilityCommand(d.capabilityId))
+        val b = DefineIntegratedBinding(d.capabilityId, m.modelRevisionId, 1, InferenceExecutionMode.SYNC, 60, 1)
+        fun options(mode: InferenceExecutionMode) = (send(ListBindingModels(mode)).payload() as BindingModelOptions).items
+        assertEquals(m.modelRevisionId, options(InferenceExecutionMode.SYNC).single().id)
+        assertTrue(options(InferenceExecutionMode.ASYNC).isEmpty())
+        send(b)
+        send(ActivateBindingCommand(b.bindingId))
+        val metadata = Metadata.from(mapOf("userId" to UUID.randomUUID().toString()))
+        val c = CreateInferenceTaskCommand(requestId = UUID.randomUUID(), operation = d.operation, inputJson = "{}")
+        gateway.send(c, metadata).resultMessage.join()
+        send(RetireModelServiceRevisionCommand(s.serviceRevisionId))
+        assertTrue(options(InferenceExecutionMode.SYNC).isEmpty())
+        val duplicate = gateway.send(c.copy(taskId = UUID.randomUUID()), metadata).resultMessage.join().payload()
+        assertEquals(c.taskId, (duplicate as CreateInferenceTaskCommand).taskId)
+        assertThrows(Exception::class.java) {
+            gateway.send(c.copy(taskId = UUID.randomUUID(), requestId = UUID.randomUUID()), metadata).resultMessage.join()
+        }
+        awaitProjection { results.findById(c.taskId)?.outputJson == """{"score":7}""" }
+    }
+<% } -%>
+}

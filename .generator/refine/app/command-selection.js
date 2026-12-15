@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+const {internalInferenceCommand} = require('../../common/core/model-inference');
 const {cleanTitle} = require('./model-utils');
 const {buildAutomationCommandKeys, isAutomationCommand} = require('./workflow-model');
 const {aggregateName} = require('./resource-naming');
@@ -14,7 +15,7 @@ function buildCommandChoices(source) {
 
     slices.forEach((slice) => {
         (slice.commands ?? [])
-            .filter((command) => command?.title)
+            .filter((command) => command?.title && !internalInferenceCommand(source, slice, command))
             .filter((command) => !isAutomationCommand(command, automationCommandKeys))
             .forEach((command) => {
                 const key = commandKey(command);

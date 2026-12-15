@@ -1854,3 +1854,22 @@ test('own lifecycle selectors use preconditions while new references retain defa
  const referenced=commandWorkflowFields(use,catalog,[],workflow).selects.get('widgetId');
  assert.deepEqual(referenced.filters,[{field:'state',operator:'eq',value:'Active'}]);
 });
+
+test('generated lifecycle states are selectable on read models but excluded from command inputs', () => {
+    const {normalizeFields, normalizeReadModelFields} = require('../model-utils');
+    const state = {name: 'state', type: 'Workspace.State', generated: true};
+    const fields = [state, {name: 'computed', type: 'String', generated: true}];
+    assert.deepEqual(normalizeFields(fields), []);
+    assert.deepEqual(normalizeReadModelFields(fields).map(f => f.name), ['state']);
+    const catalog = {
+        id: 'workspaces', title: 'Workspace Catalog', listElement: true,
+        fields: [{name: 'workspaceId', type: 'UUID', idAttribute: true}, state],
+        eligibility: [{profile: 'UseWorkspace', operator: 'AND',
+            conditions: [{left: 'Workspace.state', operator: '==', right: 'Active'}]}]
+    };
+    const command = {id: 'use', name: 'UseWorkspace', title: 'Use Workspace', fields: []};
+    const workflow = buildWorkflowModel([
+        {id: 'use-slice', title: command.title, context: 'Workspaces', commands: [command], readmodels: [catalog]}
+    ], [], [], undefined, [], [], () => ({dataProviderName: 'default'}));
+    assert.deepEqual(workflow.stateControlForCommand(command, catalog).allowedStates, ['Active']);
+});

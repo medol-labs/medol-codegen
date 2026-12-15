@@ -145,6 +145,7 @@ function resultFieldsForEvent(event, command = null, stateFields = []) {
     const commandFieldNames = new Set((command?.fields ?? []).map((field) => field.name));
     return (event.fields ?? []).filter((field) =>
         (!commandFieldNames.has(field.name) || isPortOutputField(field))
+        && !field.source?.calculation
         && !isStateResolvableResultField(field, stateFields)
         && !(field.idAttribute && field.generated)
     );
@@ -291,7 +292,7 @@ interface ${capability.portName} {
 }
 
 data class ${capability.inputName}(
-${inputProperties}
+${inputProperties}${require('./model-inference-writer').hooks(this.model, slice, command).properties ?? ''}
 )
 
 sealed interface ${capability.resultName} {
@@ -305,11 +306,12 @@ ${unavailableVariant ? `\n${unavailableVariant}` : ''}
 `);
 
         const routerClass = `${capability.portName}Router`;
+        const integrated = require('./model-integration-writer').aiPort(this.model,slice,command);
         const aiCall = ai && `ai.execute(
                 "${ai.operation}",
                 ${aiInvocationKey(slice, command, 'input')},
                 input.${ai.input},
-                ${capability.resultName}.Succeeded::class.java,
+                ${capability.resultName}.Succeeded::class.java,${integrated ? "\n                executor.bind(input.directory)," : ""}
             )`;
         this.fs.write(this._kotlinPath(`${port.secondaryPathPrefix}/${routerClass}.kt`), `package ${port.secondaryPackageName}
 
@@ -324,8 +326,8 @@ import org.springframework.stereotype.Component
 
 @Primary
 @Component
-class ${routerClass}(${ai ? 'private val ai: AiIntegrationAdapter' : `private val adapters: ObjectProvider<${capability.portName}>`}) : ${capability.portName} {
-    override fun supports(input: ${capability.inputName}): Boolean = true
+class ${routerClass}(${ai ? 'private val ai: AiIntegrationAdapter' + (integrated ? ', private val executor: ' + this.model.rootPackage + '.modelintegration.runtime.IntegratedAiExecutor' : '') : `private val adapters: ObjectProvider<${capability.portName}>`}) : ${capability.portName} {
+${ai ? `    init { ai.validateOperation("${ai.operation}", ${!!integrated}) }\n` : ''}    override fun supports(input: ${capability.inputName}): Boolean = true
 
     override fun ${capability.methodName}(input: ${capability.inputName}): ${capability.resultName} {
         ${ai ? `return try {

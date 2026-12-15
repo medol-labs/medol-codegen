@@ -1,0 +1,189 @@
+package <%= rootPackage %>.modelinference.runtime
+
+import <%= rootPackage %>.modelinference.inferencetask.InferenceTaskState
+import <%= rootPackage %>.modelinference.completeinference.CompleteInferenceCommand
+import <%= rootPackage %>.modelinference.failinference.FailInferenceCommand
+import <%= rootPackage %>.modelinference.marksubmissionunknown.MarkSubmissionUnknownCommand
+import <%= rootPackage %>.modelinference.markcancellationunknown.MarkCancellationUnknownCommand
+import <%= rootPackage %>.modelinference.recordacceptance.RecordAcceptanceCommand
+import <%= rootPackage %>.modelinference.recordinferenceprogress.RecordInferenceProgressCommand
+import <%= rootPackage %>.modelinference.confirmcancellation.ConfirmCancellationCommand
+import <%= rootPackage %>.modelinference.recordcancellationdenied.RecordCancellationDeniedCommand
+import com.fasterxml.jackson.databind.JsonNode
+import org.axonframework.messaging.commandhandling.annotation.Command
+import org.axonframework.messaging.commandhandling.annotation.CommandHandler
+import org.axonframework.messaging.commandhandling.gateway.CommandGateway
+import org.axonframework.modelling.annotation.InjectEntity
+import org.axonframework.modelling.annotation.TargetEntityId
+import org.slf4j.LoggerFactory
+import org.springframework.scheduling.annotation.Scheduled
+import org.springframework.stereotype.Component
+import java.time.Duration
+import java.util.UUID
+<% if (integrated) { -%>
+import <%= rootPackage %>.modelintegration.runtime.IntegratedInferenceProvider
+import <%= rootPackage %>.modelintegration.runtime.ModelDirectory
+<% } -%>
+
+@Command
+data class InspectInference(@get:TargetEntityId val taskId: UUID) {
+    <% if (integrated) { -%>
+    val directoryKey get() = "directory"
+<% } -%>
+    val inferenceCatalogKey: String get() = "catalog"
+}
+
+data class InferenceSnapshot(val state: InferenceTaskState, val outputSchema: String?<% if (integrated) { %>, val directory: ModelDirectory<% } %>)
+
+@Component
+class InferenceGate {
+    @CommandHandler
+    fun inspect(command: InspectInference, @InjectEntity(idProperty="taskId") state: InferenceTaskState,
+<% if (integrated) { -%>
+                @InjectEntity(idProperty="directoryKey") directory: ModelDirectory,
+<% } -%>
+                @InjectEntity(idProperty="inferenceCatalogKey") catalog: InferenceCatalog) =
+        InferenceSnapshot(state, state.taskId?.let { catalog.outputSchema(state) }<% if (integrated) { %>, directory<% } %>)
+}
+
+@org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+class InferenceScheduling {
+    @org.springframework.context.annotation.Bean(defaultCandidate = false)
+    fun inferenceScheduler() = org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler().apply {
+        setThreadNamePrefix("model-inference-")
+    }
+}
+
+@Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("\${medol.inference.worker-enabled:\${spring.flyway.enabled:true}}")
+class InferenceWorker(private val queue: InferenceQueue, private val gateway: CommandGateway,
+                      private val providers: List<InferenceProvider>) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
+    @Scheduled(scheduler = "inferenceScheduler", fixedDelayString = "\${medol.inference.poll-ms:1000}")
+    fun drain() {
+        repeat(16) {
+            val w = queue.claim() ?: return
+            try {
+                process(w)
+            } catch (ex: Exception) {
+                log.warn("Inference work deferred task={} attempt={} error={}", w.task, w.attempt, ex.javaClass.simpleName)
+                queue.defer(w)
+            }
+        }
+    }
+
+    private fun send(c: Any) { gateway.send(c).resultMessage.join() }
+
+    private fun process(w: InferenceWork) {
+        val snapshot = gateway.send(InspectInference(w.task)).resultMessage.join().payload() as InferenceSnapshot
+        val s = snapshot.state
+        val phase = s.currentState?.name
+        if (s.attemptId != w.attempt || phase !in setOf("Submitting","SubmitUnknown","Running","Cancelling","CancelUnknown"))
+            return queue.release(w, "done")
+
+        val action = when {
+            w.action == "submit" && phase == "Submitting" -> "submit"
+            w.action == "cancel" && phase == "Cancelling" -> "cancel"
+            else -> "observe"
+        }
+        if (phase == "Cancelling" && w.action !in setOf("cancel", "cancelling")) {
+            // Wait for the cancellation queue event before changing phase.
+            return queue.release(w, "observe", 5000)
+        }
+        if (action == "observe" && w.receipt == null && phase in setOf("Submitting", "Cancelling")) {
+            unknown(w, phase)
+            return queue.release(w, "observe", 5000)
+        }
+        val receipt = if (w.receipt != null) InferenceJson.parse(w.receipt) else {
+            val key = requireNotNull(s.providerKey)
+            val provider = <% if (integrated) { %>if (s.modelRoute != null) providers.filterIsInstance<IntegratedInferenceProvider>().singleOrNull() else <% } %>providers.singleOrNull { it.supports(key) }
+            val remaining = Duration.between(inferenceNow(), requireNotNull(s.deadline)).seconds
+            if (action == "submit" && (provider == null || remaining < 0)) {
+                send(FailInferenceCommand(w.task, w.attempt, if (provider == null) "PROVIDER_CONFIGURATION" else "DEADLINE", true, inferenceNow()))
+                return queue.release(w, "done")
+            }
+            requireNotNull(provider)
+            val timeout = minOf(remaining.coerceAtLeast(1).takeIf { action == "submit" } ?: 30L, 3600L)
+            val call = InferenceCall(w.task, w.attempt, key, requireNotNull(s.operation), requireNotNull(s.modelVersion),
+                requireNotNull(s.executionMode).name, s.executionId, timeout, InferenceJson.parse(requireNotNull(s.inputJson))<% if (integrated) { %>, s.modelRoute, snapshot.directory<% } %>)
+<% if (integrated) { -%>
+            // Detect unavailable configuration before recording a potentially sent submission.
+            if (action == "submit" && provider is IntegratedInferenceProvider) {
+                try {
+                    provider.verify(call)
+                } catch (_: Exception) {
+                    send(FailInferenceCommand(w.task, w.attempt, "MODEL_ROUTE_CONFIGURATION", true, inferenceNow()))
+                    return queue.release(w, "done")
+                }
+            }
+<% } -%>
+            if (!queue.begin(w, timeout)) return
+            val reply = try {
+                when (action) {
+                    "submit" -> provider.submit(call)
+                    "cancel" -> provider.cancel(call)
+                    else -> provider.observe(call)
+                }
+            } catch (ex: Exception) {
+                log.warn("Inference {} unresolved attempt={} error={}", action, w.attempt, ex.javaClass.simpleName)
+                unknown(w, phase)
+                return queue.release(w, "observe", 10000)
+            }
+            if (!queue.save(w, reply.toString())) return
+            reply
+        }
+        val done = applyReceipt(w, snapshot, receipt)
+        queue.release(w, if (done) "done" else "observe", if (inferenceNow().isAfter(s.deadline)) 30000 else 5000)
+    }
+
+    private fun unknown(w: InferenceWork, phase: String?) {
+        when (phase) {
+            "Submitting" -> send(MarkSubmissionUnknownCommand(w.task, w.attempt, "UNRESOLVED"))
+            "Cancelling" -> send(MarkCancellationUnknownCommand(w.task, w.attempt, "UNRESOLVED"))
+        }
+    }
+
+    private fun applyReceipt(w: InferenceWork, snapshot: InferenceSnapshot, r: JsonNode): Boolean {
+        val s = snapshot.state
+        val phase = s.currentState?.name
+        val id = r.path("executionId").asText("")
+        if (s.executionId != null && id.isNotBlank() && id != s.executionId) return false
+        when (r.path("status").asText()) {
+            "completed" -> {
+                val valid = r.has("output") && r.path("actualVersion").asText() == s.modelVersion &&
+                    InferenceJson.matches(requireNotNull(snapshot.outputSchema), r["output"])
+                if (!valid) {
+                    send(FailInferenceCommand(w.task, w.attempt, "INVALID_RESULT", false, inferenceNow()))
+                } else {
+                    val json = r["output"].toString()
+                    send(CompleteInferenceCommand(w.task, w.attempt, json, InferenceJson.digest(json),
+                        requireNotNull(s.modelVersion), inferenceNow()))
+                }
+                return true
+            }
+            "failed" -> {
+                send(FailInferenceCommand(w.task, w.attempt, r.path("reasonCode").asText("PROVIDER_FAILED").take(100),
+                    r.path("retryable").asBoolean(false), inferenceNow()))
+                return true
+            }
+            "cancelled" -> if (phase in setOf("Cancelling","CancelUnknown")) {
+                send(ConfirmCancellationCommand(w.task, w.attempt, inferenceNow()))
+                return true
+            }
+            "denied" -> if (phase in setOf("Cancelling","CancelUnknown"))
+                send(RecordCancellationDeniedCommand(w.task, w.attempt, "CANCELLATION_DENIED"))
+            "accepted", "running" -> {
+                if (phase in setOf("Submitting","SubmitUnknown") && id.isNotBlank())
+                    send(RecordAcceptanceCommand(w.task, w.attempt, id))
+                else if (phase == "Running") {
+                    val p = r.path("progressPercent")
+                    if (p.isInt && p.intValue() in 0..100 && p.intValue() > (s.progressPercent ?: -1))
+                        send(RecordInferenceProgressCommand(w.task, w.attempt, p.intValue(), inferenceNow()))
+                } else unknown(w, phase)
+            }
+            else -> unknown(w, phase)
+        }
+        return false
+    }
+}

@@ -1,3 +1,4 @@
+const inference = require('./model-inference-writer');
 const {recordJourneyOperation, journeyField} = require('./journey-interface');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 /*
@@ -507,7 +508,7 @@ ${ownerSlice?.aiPort ? `    @get:com.fasterxml.jackson.annotation.JsonIgnore
     val medolAiInvocationId: String
         get() = ${aiInvocationKey(ownerSlice, command, 'this')}
 ` : ''}\
-${relatedProperty}
+${require('./model-integration-writer').commandProperty(this.model,ownerSlice,command)}${inference.commandProperty(this.model, ownerSlice, command)}${relatedProperty}
 ${selectionEntityIds ? `\n${selectionEntityIds}` : ''}
 ${reservationSelections ? `\n${reservationSelections}` : ''}
 }
@@ -544,8 +545,10 @@ ${reservationSelections ? `\n${reservationSelections}` : ''}
             const commandInjectEntity = relatedState
                 ? `(idProperty = "${scoped ? 'medolRelatedSelection' : escapeKotlin(relatedState.idProperty)}")`
                 : injectEntity;
+            const runtime = inference.hooks(this.model, slice, command);
             const methodParameters = [
                 `command: ${commandName}`,
+                ...(runtime.params ?? []),
                 includeState ? `@InjectEntity${commandInjectEntity} state: ${commandStateName}` : undefined,
                 ai ? '@InjectEntity(idProperty = "medolAiInvocationId") aiApplication: AiInvocationApplicationState' : undefined,
                 ...commandReservations.map((reservation) =>
@@ -574,19 +577,19 @@ ${reservationSelections ? `\n${reservationSelections}` : ''}
                 : '';
             const assertionPrecondition = usePort && !numbered ? renderCommandAssertions(this.model, slice, command) : '';
             const portStatements = usePort
-                ? `${portPrecondition}${assertionPrecondition ? assertionPrecondition + '\n' : ''}        val input = ${capability.inputName}(${constructorArgsFromCommand(inputFields)})
+                ? `${portPrecondition}${assertionPrecondition ? assertionPrecondition + '\n' : ''}        val input = ${capability.inputName}(${constructorArgsFromCommand(inputFields)}${runtime.args ?? ""})
         val portResult = ${lowerCamel(capability.portName)}.${capability.methodName}(input)
 ${ai ? `        if (portResult !is ${capability.resultName}.Succeeded) return portResult\n` : ''}\
 ${port?.failureEvent ? '        val now = java.time.LocalDateTime.now()\n' : ''}
 `
                 : '';
-            const returnType = returnsPortResult ? `: ${capability.resultName}` : '';
+            const returnType = runtime.echo ? `: ${commandName}` : returnsPortResult ? `: ${capability.resultName}` : '';
             const appendEvents = ai
                 ? `val events = decision.decide(${decisionArgs})
         if (events.isNotEmpty()) {
             eventAppender.append(events + AiInvocationApplied(command.medolAiInvocationId))
         }`
-                : `eventAppender.append(decision.decide(${decisionArgs}))`;
+                : `eventAppender.append(decision.decide(${decisionArgs})${runtime.mapEvents ?? ""})`;
             const bodyEnd = returnsPortResult
                 ? `        ${appendEvents}
         ${scoped ? '' : 'return '}portResult`
@@ -599,10 +602,10 @@ ${scoped ? `        return tenantExecution.run(
             ${this.model.rootPackage}.shared.application.tenancy.TenantIdentity(requireNotNull(command.medolTenantScope), requireNotNull(command.medolTenantUser))
         ) {\n` : ''}
 ${ai ? `        if (aiApplication.applied) return ${capability.resultName}.AlreadyApplied()\n` : ''}\
-${eligibilityStatements ? `${eligibilityStatements}\n` : ''}\
+${runtime.guards ?? ""}${eligibilityStatements ? `${eligibilityStatements}\n` : ''}\
 ${numberPrecondition}${require('./numbering-writer').numberAssignments(this, slice, command)}\
 ${portStatements}\
-${bodyEnd}
+${bodyEnd}${runtime.echo ? "\n        return command" : ""}
 ${scoped ? '        }' : ''}
     }`;
         }).join('\n\n');
@@ -669,7 +672,7 @@ ${handlerImports}
 
 @Component
 class ${pascal(slice.name)}CommandHandler(
-    private val decision: ${decisionName}${usesNumbering ? `,\n    private val numbering: ${this.model.rootPackage}.shared.application.numbering.NumberingClient` : ''}${portConstructorParams}${eligibilityConstructorParams}${scoped ? `,\n    private val tenantExecution: ${this.model.rootPackage}.shared.application.tenancy.TenantExecution = ${this.model.rootPackage}.shared.application.tenancy.TenantExecution()` : ''}
+    private val decision: ${decisionName}${usesNumbering ? `,\n    private val numbering: ${this.model.rootPackage}.shared.application.numbering.NumberingClient` : ''}${portConstructorParams}${[...new Set(slice.commands.map(c => inference.hooks(this.model,slice,c).constructorParam))].join('')}${eligibilityConstructorParams}${scoped ? `,\n    private val tenantExecution: ${this.model.rootPackage}.shared.application.tenancy.TenantExecution = ${this.model.rootPackage}.shared.application.tenancy.TenantExecution()` : ''}
 ) {
 ${handlers}
 }
@@ -678,6 +681,10 @@ ${handlers}
 
     _writeCommandResource(packageName, context, slicePackage, slice, selection) {
         const resourceName = `${pascal(slice.name)}Resource`;
+        if (inference.internal(this.model, slice)) {
+            this.fs.delete(this._kotlinPath(`${context}/${slicePackage}/${resourceName}.kt`));
+            return;
+        }
         const conceptRoute = httpRoute(slice.concepts[0] ?? slice.name);
         const uploadCommands = slice.commands.filter(hasUploadFile);
         const importCommands = importableCommands(slice);
@@ -698,7 +705,9 @@ ${handlers}
             const port = infrastructurePortForCommand(command, relatedEventsForSlice(this.model, slice), slice, this.model);
             const returnsPortResult = port && (slice.aiPort || commandResultFields(command).length > 0);
             const returnType = returnsPortResult ? port.capability.resultName : commandName;
-            const sendExpression = returnsPortResult
+            const sendExpression = inference.hooks(this.model, slice, command).echo
+                ? `commandGateway.send(command, MetadataFactory.from(request)).resultAs(${commandName}::class.java)`
+                : returnsPortResult
                 ? `commandGateway.send(command, MetadataFactory.from(request)).resultAs(${port.capability.resultName}::class.java)`
                 : `commandGateway.send(command, MetadataFactory.from(request)).resultMessage.thenApply { command }`;
             const preAuthorize = `    @PreAuthorize("hasAuthority('*:*') or hasAuthority('${permissionCode(command.name ?? command.title)}:execute')")`;

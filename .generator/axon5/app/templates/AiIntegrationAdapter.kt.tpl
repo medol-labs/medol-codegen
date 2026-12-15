@@ -22,6 +22,12 @@ class AiExecutionUnresolved(val status: String = "unknown") :
 class AiExecutionFailed(val status: String = "failed") :
     IllegalStateException("AI execution returned an unsuccessful result.")
 
+interface AiDirectory {
+    fun prepare(config: JsonNode): JsonNode
+    fun execute(snapshot: JsonNode, operation: String, id: String, input: JsonNode,
+                instructions: String?, remoteId: String?): JsonNode
+}
+
 @Component
 class AiIntegrationAdapter(
     private val mapper: ObjectMapper,
@@ -37,8 +43,94 @@ class AiIntegrationAdapter(
         value
     }
 
-    fun <T> execute(operation: String, invocationId: String, input: Any, resultType: Class<T>): T {
+    fun validateOperation(operation: String, integrated: Boolean) {
+        val config = operations.path(operation)
+        if (!config.has("modelRevisionId")) return
+        require(integrated) { "AI operation has no local model directory binding" }
+        require(!config.has("endpoint") && !config.has("model") && !config.has("tokenEnv"))
+        java.util.UUID.fromString(config.path("modelRevisionId").asText())
+        when (config.path("kind").asText()) {
+            "model" -> require(config.path("instructions").asText("").isNotBlank())
+            "externalAgent" -> require(!config.has("instructions"))
+            else -> error("Unsupported AI execution kind")
+        }
+    }
+
+    fun <T> execute(operation: String, invocationId: String, input: Any, resultType: Class<T>,
+                    directory: AiDirectory? = null): T {
         val route = operations.path(operation)
+        val payload = mapper.valueToTree<JsonNode>(input)
+        val fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
+            mapper.writeValueAsBytes(canonical(mapper.valueToTree(mapOf("operation" to operation, "input" to payload)))),
+        ))
+        val record = try {
+            records.find(invocationId) ?: run {
+                val initial = state("dispatching")
+                if (route.has("modelRevisionId")) {
+                    validateOperation(operation, directory != null)
+                    initial.set<JsonNode>("modelRoute", requireNotNull(directory).prepare(route))
+                    initial.put("operationDigest", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                        .digest(mapper.writeValueAsBytes(canonical(route)))))
+                    initial.put("contract", operation + "/" + resultType.name)
+                } else direct(route)
+                records.claim(invocationId, fingerprint, initial.toString())
+            }
+        } catch (_: java.sql.SQLException) {
+            throw AiExecutionUnresolved()
+        }
+        check(record.fingerprint == fingerprint) { "AI invocation ID was already used with different input." }
+        val previous = mapper.readTree(record.state)
+        val status = previous.path("status").asText()
+        val current = if (record.claimed || status == "running") {
+            val next = if (previous.has("modelRoute")) {
+                if (previous.path("contract").asText() != operation + "/" + resultType.name) throw AiExecutionUnresolved()
+                val snapshot = previous.path("modelRoute")
+                val result = try {
+                    val remote = if (record.claimed) null else previous.path("remoteId").asText()
+                    val reply = requireNotNull(directory).execute(snapshot, operation, invocationId, payload,
+                        if (record.claimed) route.get("instructions")?.asText() else null, remote)
+                    terminalAgentState(reply) ?: run {
+                        val handle = reply.path("executionId").asText("")
+                        require(snapshot.path("submissionAction").asText() == "SUBMIT" &&
+                            handle.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&
+                            reply.path("status").asText() in setOf("running", "pending", "accepted"))
+                        state("running").put("remoteId", handle)
+                    }
+                } catch (_: Exception) {
+                    if (record.claimed) state("unknown") else previous
+                }
+                result.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>().apply {
+                    set<JsonNode>("modelRoute", snapshot)
+                    put("operationDigest", previous.path("operationDigest").asText())
+                    put("contract", previous.path("contract").asText())
+                }
+            } else try {
+                if (route.has("modelRevisionId")) throw AiExecutionUnresolved()
+                val (kind, endpoint, token) = direct(route)
+                if (record.claimed) {
+                    if (kind == "model") runModel(route, endpoint, token, payload)
+                    else submitAgent(endpoint, token, operation, invocationId, payload)
+                } else if (kind == "externalAgent" && previous.path("endpoint").asText() == endpoint) {
+                    observeAgent(endpoint, token, previous.path("remoteId").asText()) ?: previous
+                } else previous
+            } catch (_: AiExecutionUnresolved) {
+                if (record.claimed) state("unknown") else previous
+            }
+            try {
+                mapper.readTree(records.update(invocationId, record.state, mapper.writeValueAsString(next)))
+            } catch (_: java.sql.SQLException) {
+                throw AiExecutionUnresolved()
+            }
+        } else previous
+        return when (current.path("status").asText()) {
+            "completed" -> decodeOutput(current.path("output"), resultType)
+            "failed", "rejected" -> throw AiExecutionFailed(current.path("status").asText())
+            "running", "dispatching" -> throw AiExecutionUnresolved("pending")
+            else -> throw AiExecutionUnresolved()
+        }
+    }
+
+    private fun direct(route: JsonNode): Triple<String,String,String> {
         check(route.isObject) { "AI operation is not configured." }
         val kind = route.path("kind").asText()
         check(kind == "model" || kind == "externalAgent") { "Unsupported AI execution kind." }
@@ -49,45 +141,7 @@ class AiIntegrationAdapter(
         check(tokenEnv.isNotBlank()) { "AI upstream credential property is missing." }
         val token = environment.getProperty(tokenEnv).orEmpty()
         check(token.isNotBlank()) { "AI upstream credential is missing." }
-        val payload = mapper.valueToTree<JsonNode>(input)
-        val fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
-            mapper.writeValueAsBytes(canonical(mapper.valueToTree(mapOf("operation" to operation, "input" to payload)))),
-        ))
-        val record = try {
-            records.claim(invocationId, fingerprint)
-        } catch (_: java.sql.SQLException) {
-            throw AiExecutionUnresolved()
-        }
-        check(record.fingerprint == fingerprint) { "AI invocation ID was already used with different input." }
-        val previous = mapper.readTree(record.state)
-        val status = previous.path("status").asText()
-        val current = if (record.claimed || status == "running") {
-            val next = try {
-                if (record.claimed) {
-                    if (kind == "model") runModel(route, endpoint, token, payload)
-                    else submitAgent(endpoint, token, operation, invocationId, payload)
-                } else if (kind == "externalAgent" && previous.path("endpoint").asText() == endpoint) {
-                    observeAgent(endpoint, token, previous.path("remoteId").asText()) ?: previous
-                } else {
-                    previous
-                }
-            } catch (_: AiExecutionUnresolved) {
-                if (record.claimed) state("unknown") else previous
-            }
-            try {
-                mapper.readTree(records.update(invocationId, record.state, mapper.writeValueAsString(next)))
-            } catch (_: java.sql.SQLException) {
-                throw AiExecutionUnresolved()
-            }
-        } else {
-            previous
-        }
-        return when (current.path("status").asText()) {
-            "completed" -> decodeOutput(current.path("output"), resultType)
-            "failed", "rejected" -> throw AiExecutionFailed(current.path("status").asText())
-            "running", "dispatching" -> throw AiExecutionUnresolved("pending")
-            else -> throw AiExecutionUnresolved()
-        }
+        return Triple(kind, endpoint, token)
     }
 
     private fun canonical(node: JsonNode): JsonNode = when {
@@ -198,17 +252,19 @@ private class AiInvocationRecords(private val dataSource: DataSource) {
     data class Record(val fingerprint: String, val state: String, val claimed: Boolean)
 
     // Use an independent committed connection: rolling back the command must not undo the dispatch claim.
-    fun claim(id: String, fingerprint: String): Record = dataSource.connection.use { connection ->
+    fun find(id: String): Record? = dataSource.connection.use { read(it, id, false) }
+
+    fun claim(id: String, fingerprint: String, initial: String): Record = dataSource.connection.use { connection ->
         connection.autoCommit = true
         val claimed = connection.prepareStatement(
             "INSERT INTO medol_ai_invocation (invocation_id, fingerprint, state) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
         ).use {
             it.setString(1, id)
             it.setString(2, fingerprint)
-            it.setString(3, """{"status":"dispatching"}""")
+            it.setString(3, initial)
             it.executeUpdate() == 1
         }
-        read(connection, id, claimed)
+        read(connection, id, claimed) ?: throw AiExecutionUnresolved()
     }
 
     fun update(id: String, previous: String, next: String): String = dataSource.connection.use { connection ->
@@ -219,15 +275,14 @@ private class AiInvocationRecords(private val dataSource: DataSource) {
             it.setString(3, previous)
             it.executeUpdate()
         }
-        read(connection, id, false).state
+        read(connection, id, false)?.state ?: throw AiExecutionUnresolved()
     }
 
-    private fun read(connection: java.sql.Connection, id: String, claimed: Boolean): Record =
+    private fun read(connection: java.sql.Connection, id: String, claimed: Boolean): Record? =
         connection.prepareStatement("SELECT fingerprint, state FROM medol_ai_invocation WHERE invocation_id = ?").use {
             it.setString(1, id)
             it.executeQuery().use { result ->
-                if (!result.next()) throw AiExecutionUnresolved()
-                Record(result.getString(1), result.getString(2), claimed)
+                if (result.next()) Record(result.getString(1), result.getString(2), claimed) else null
             }
         }
 }

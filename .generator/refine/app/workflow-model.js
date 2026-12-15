@@ -13,6 +13,7 @@ const {
     dictionaryProviderFor,
     dictionaryProviderField,
     normalizeFields,
+    normalizeReadModelFields,
     optionLabel,
     isReferenceSelectField,
     isJsonField,
@@ -113,7 +114,7 @@ function buildWorkflowModel(
             const deployment = backendModuleForSlice(slice);
             const optionLabel = optionLabelField(readModel);
             const eligibility = eligibilityForReadModel(readModel);
-            const fields = normalizeFields(readModel.fields);
+            const fields = normalizeReadModelFields(readModel.fields);
             const baseSelectModel = {
                 resource: snake(cleanTitle(readModel.title)),
                 dataProviderName: deployment.dataProviderName,
@@ -513,7 +514,7 @@ function historyPrefillForField(readModelInfos, command, ownerReadModel, field, 
     const candidates = readModelInfos
         .filter(({readModel}) => readModel?.id !== ownerReadModel?.id)
         .map(({readModel, aggregate, deployment}) => {
-            const fields = normalizeFields(readModel.fields);
+            const fields = normalizeReadModelFields(readModel.fields);
             const fieldNames = new Set(fields.map((candidateField) => candidateField.name));
             const contextField = contextFields.find((candidateField) => fieldNames.has(candidateField.name));
             if (!contextField || !fieldNames.has(valueField)) {
@@ -901,7 +902,7 @@ function eligibilityStateControlForCommand(command, readModel, slice) {
         return null;
     }
 
-    const fields = normalizeFields(readModel?.fields ?? []);
+    const fields = normalizeReadModelFields(readModel?.fields ?? []);
     const selectableFields = new Set(fields.map((field) => field.name).filter(Boolean));
     const fieldDefinitionsByName = new Map(fields
         .filter((field) => field?.name)
@@ -934,7 +935,7 @@ function eligibilityStateControlForCommand(command, readModel, slice) {
 }
 
 function stateFieldForReadModel(readModel, conceptName, transition) {
-    const fields = normalizeFields(readModel?.fields ?? []);
+    const fields = normalizeReadModelFields(readModel?.fields ?? []);
     const conceptStateType = conceptName ? `${conceptName}.State` : undefined;
     const workflowStateTokens = workflowTokensForTransition(transition);
     const statusFields = fields.filter((field) => /Status$/.test(field.name ?? ''));

@@ -3008,6 +3008,9 @@ ${indent})`
                 const initializeIds = idFields
                     .map((field) => `                this.${field.name} = ${singleKeyEventField?.optional && field.name === idFields[0].name ? 'key' : readModelStorageExpression(field, `event.${field.name}`)}`)
                     .join('\n');
+                const healthGuard = hasBuiltinCapability(this.model, 'ModelIntegration') &&
+                    slice.context === 'ModelIntegration' && readmodel.name === 'ModelServiceHealth'
+                    ? '        if (entity.checkedAt?.isAfter(event.checkedAt) == true) return\n        entity.reasonCode = null\n' : '';
                 const numberingVersionGuard = managementCapability ? '        if ((entity.revision ?: 0L) >= event.revision) return\n' : this.model.documentGeneration?.context === slice.context && ['DocumentTemplateCatalog','GeneratedDocumentCatalog'].includes(readmodel.name)
                     ? '        if ((entity.revision ?: 0L) >= event.revision) return\n'
                     : this.model.numbering?.context === slice.context && readmodel.name === 'NumberingRuleCatalog'
@@ -3023,7 +3026,7 @@ ${keyGuard}
         val entity = repository.findProjectionById(${keyExpression}) ?: ${name}Projection().apply {
 ${initializeIds}
         }
-${numberingVersionGuard}${saveAssignments || '        // No read-model fields are present on this event.'}
+${healthGuard}${numberingVersionGuard}${saveAssignments || '        // No read-model fields are present on this event.'}
         repository.save(entity)
 ${appendOutbox(keyExpression)}
     }`;
@@ -3377,7 +3380,8 @@ function dictionaryValueProviderFor(readmodel) {
 
 function projectionAssignment(field, eventField) {
     const source = `event.${eventField.name}`;
-    const clear = String(field.source?.lookup?.missingValuePolicy ?? '').toLowerCase() === 'clear';
+    const clear = eventField.source?.calculation?.kind === 'clear'
+        || String(field.source?.lookup?.missingValuePolicy ?? '').toLowerCase() === 'clear';
     if (eventField.optional && !clear) {
         return `${source}?.let { entity.${field.name} = ${readModelStorageExpression({...field, optional: false}, 'it')} }`;
     }

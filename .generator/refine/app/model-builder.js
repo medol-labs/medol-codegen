@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+const {internalInferenceCommand} = require('../../common/core/model-inference');
 const {uniqueChapters, buildI18nModel, normalizeFields, axonRoute, cleanTitle, titleCase, pascal, constant} = require('./model-utils');
 const {buildBackendModules, backendModuleForContext, withModuleResourceRoutes} = require('./backend-modules');
 const {buildDomainModel, withResolvedValueTypes} = require('./domain-model');
@@ -36,12 +37,25 @@ function buildFrontendModel(source, selectedCommandKeys, options = {}) {
                 ...aggregateName(readModel, slice, allAggregates, allContexts),
                 deployment: backendModuleForSlice(slice),
                 slice,
-                commands: workflow.commandsForReadModel(readModel),
+                commands: workflow.commandsForReadModel(readModel)
+                    .filter(command => !internalInferenceCommand(source, workflow.commandSliceFor(command), command)),
                 producerCommandKeys: workflow.producerCommandKeys(readModel),
                 itemCommandKeys: workflow.itemCommandKeys(readModel)
             }, readModel, allEvents, workflow)))
         .filter(Boolean)));
+    const binding = hasBuiltinCapability(source, 'ModelIntegration') && source.modelIntegration?.deployments
+        .find(d => d.inference && source.deployments?.some(m => m.name === d.name &&
+            m.contexts.some(c => (c.name ?? c) === 'ModelInference')))?.inference;
     for (const resource of resources) {
+        if (hasBuiltinCapability(source, 'ModelIntegration') && resource.chapter?.name === 'modelintegration' &&
+            resource.createCommand?.component === 'DefineRemoteModelRevision') {
+            const overrides = resource.createCommand.defaultValueEntries.find(f => f.name === 'endpointOverrides');
+            if (overrides) overrides.value = '[]';
+        }
+        if (binding && resource.chapter?.name === binding.context.toLowerCase() &&
+            resource.createCommand?.component === binding.command) {
+            resource.createCommand.integratedBinding = binding;
+        }
         if (source.reporting?.context && resource.chapter?.name === source.reporting.context.toLowerCase() && resource.queryRoute === 'reportdefinitioncatalog') resource.reporting = true;
         if (source.documentGeneration?.context && resource.chapter?.name === source.documentGeneration.context.toLowerCase()) {
             if (resource.queryRoute === 'generateddocumentcatalog') {

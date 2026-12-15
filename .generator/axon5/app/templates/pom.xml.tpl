@@ -56,6 +56,13 @@
     </dependencyManagement>
     <dependencies>
         <!-- MEDOL generated dependencies: begin -->
+<% if (typeof modelInference !== 'undefined' && modelInference) { -%>
+        <dependency>
+            <groupId>com.github.java-json-tools</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>2.2.14</version>
+        </dependency>
+<% } -%>
 <% if (typeof documentGeneration !== 'undefined' && documentGeneration) { -%>
         <dependency>
             <groupId>org.apache.pdfbox</groupId>

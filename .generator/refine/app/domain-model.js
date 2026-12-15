@@ -4,6 +4,7 @@
  */
 
 const {
+    constant,
     normalizeFields,
     tsValueType,
     zodValueTypeExpression,
@@ -11,6 +12,7 @@ const {
     cleanTitle,
     pascal
 } = require('./model-utils');
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 const {buildAutomationCommandKeys, isAutomationCommand, commandKey} = require('./workflow-model');
 const {commandFieldsWithSelection} = require('./selection-fields');
 
@@ -44,8 +46,13 @@ function buildDomainModel(source) {
 }
 
 function withResolvedValueTypes(source) {
+    // Axon persists the directory's action and health enums using Kotlin enum constants.
+    const directory = hasBuiltinCapability(source, 'ModelIntegration');
+    const wireTypes = (source.valueTypes ?? []).map(t =>
+        directory && t.context === 'ModelIntegration' && t.kind === 'enum'
+            ? {...t, values: t.values.map(constant)} : t);
     const valueTypesByName = new Map();
-    for (const valueType of source.valueTypes ?? []) {
+    for (const valueType of wireTypes) {
         if (!valueTypesByName.has(valueType.name)) {
             valueTypesByName.set(valueType.name, valueType);
         }
@@ -58,7 +65,7 @@ function withResolvedValueTypes(source) {
         ...valueType,
         fields: (valueType.fields ?? []).map(enrichField)
     });
-    const valueTypes = (source.valueTypes ?? []).map(enrichValueType);
+    const valueTypes = wireTypes.map(enrichValueType);
     const slices = (source.slices ?? []).map((slice) => ({
         ...slice,
         commands: (slice.commands ?? []).map((command) => ({

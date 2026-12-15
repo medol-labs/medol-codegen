@@ -1,0 +1,61 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ejs = require('ejs');
+const inference = require('../model-inference-writer');
+const {buildCommandChoices} = require('../../../refine/app/command-selection');
+
+function fixture() {
+    const writes = new Map();
+    const model = {
+        rootPackage: 'example', capabilityImports: [{name: 'ModelInference', alias: 'Inference'}],
+        slices: ['CreateInferenceTask','CompleteInference','RetryInference','DispatchCancellation'].map(name => ({
+            name, title: name, context: 'ModelInference', commands: [{id: name, name, title: name, fields: []}],
+            readmodels: [], events: []
+        }))
+    };
+    return {writes, model, _kotlinPath:p => p, _destPath:p => p, _testKotlinPath:p => 'test/' + p,
+        templatePath:p => path.join(__dirname, '../templates', p),
+        fs:{delete:p => writes.delete(p), exists:p => writes.has(p),
+            copy:(s,t) => writes.set(t, fs.readFileSync(s,'utf8')),
+            copyTpl:(s,t,o) => writes.set(t, ejs.render(fs.readFileSync(s,'utf8'),o))}};
+}
+
+test('inference runtime requires explicit import and local context', () => {
+    const g = fixture();
+    inference.writeRuntime(g);
+    assert.match(g.writes.get('modelinference/runtime/InferenceQueue.kt'), /@DisallowReplay/);
+    assert.match(g.writes.get('modelinference/runtime/InferenceProvider.kt'), /package example.modelinference.runtime/);
+    assert.match(g.writes.get('modelinference/runtime/InferenceWorker.kt'), /InspectInference/);
+    assert.ok(g.writes.has('test/modelinference/runtime/InferenceFlowTest.kt'));
+    g.model.slices = [];
+    inference.writeRuntime(g);
+    assert.ok(!g.writes.has('modelinference/runtime/InferenceWorker.kt'));
+    assert.ok(g.writes.has('src/main/resources/db/migration/V2026121501__inference_queue.sql'));
+    const other = fixture();
+    other.model.capabilityImports = [];
+    inference.writeRuntime(other);
+    assert.equal(other.writes.size, 0);
+});
+
+test('HTTP resources and Refine choices share the same inference boundary', () => {
+    const {model} = fixture();
+    const names = m => buildCommandChoices(m).map(c => c.value).sort();
+    assert.deepEqual(names(model), ['CreateInferenceTask','RetryInference']);
+    assert.deepEqual(model.slices.filter(s => !inference.internal(model,s)).map(s => s.name), names(model));
+    assert.equal(names({...model, capabilityImports: []}).length, 4);
+    assert.equal(names({...model, slices:model.slices.map(s => ({...s,context:'Custom'}))}).length, 4);
+});
+
+test('inference command hooks derive actor from metadata and bind the event consistency keys', () => {
+    const {model} = fixture();
+    const [create, complete, retry] = model.slices;
+    const hooks = s => inference.hooks(model,s,s.commands[0]);
+    assert.match(hooks(create).guards, /message.metadata.*userId/);
+    assert.match(hooks(create).guards, /requests.previous/);
+    assert.match(hooks(complete).guards, /catalog.checkOutput/);
+    assert.match(hooks(retry).guards, /state.callerScope == caller/);
+    assert.match(inference.eventProperty(model,create,{name:'InferenceTaskCreated'}), /inferenceRequest/);
+    assert.deepEqual(inference.hooks({},retry,retry.commands[0]), {});
+});

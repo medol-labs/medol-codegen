@@ -10,6 +10,7 @@ const {
     identifierFields,
     rowIdExpression,
     normalizeFields,
+    normalizeReadModelFields,
     defaultValueExpression,
     hasNestedArrayField,
     isCreateCommand,
@@ -38,7 +39,7 @@ function toReadModelResource(group, readModel, allEvents, workflow) {
     const route = kebab(queryTitle);
     const name = snake(queryTitle);
     const component = pascal(queryTitle);
-    const queryFields = normalizeFields(readModel?.fields ?? []);
+    const queryFields = normalizeReadModelFields(readModel?.fields ?? []);
     const fields = queryFields.length > 0
         ? queryFields
         : normalizeFields(group.commands.flatMap((command) => command.fields ?? []));

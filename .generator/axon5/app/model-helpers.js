@@ -633,6 +633,8 @@ function eventFanOut(event, command, selection, slice = {tags: [], concepts: []}
     };
 }
 
+const {eventCalculation} = require('./event-calculation');
+
 function eventArguments(event, command, selection, stateFields = [], variableOverrides = {}, slice = {tags: [], concepts: []}) {
     const eventFields = eventFieldsWithTags(event.fields ?? [], eventTagFieldsFor(slice, event, selection ?? {fields: []}, true))
         .filter((field) => field.defaultValue === undefined);
@@ -650,6 +652,8 @@ function eventArguments(event, command, selection, stateFields = [], variableOve
         return `requireNotNull(state.${source.name}) { "${field.name} is required from state." }`;
     };
     return eventFields.map((field) => {
+        const calculated = eventCalculation(field, stateFields, slice);
+        if (calculated !== undefined) return `${field.name} = ${calculated}`;
         if (variableOverrides[field.name]) return `${field.name} = ${variableOverrides[field.name]}`;
         const sameName = commandFields.find((candidate) => candidate.name === field.name);
         if (sameName) return `${field.name} = ${renderCommandField(field, sameName)}`;
@@ -821,6 +825,8 @@ function kotlinEnumImports(fields, rootPackage) {
 }
 
 function isJpaEnumField(field) {
+    // Collection columns store serialized JSON, even when each element is an enum.
+    if (field.cardinality === 'Multiple') return false;
     return field.type?.endsWith('.State') || valueTypeForField(field)?.kind === 'enum' || Boolean(fieldOptionsFor(field));
 }
 

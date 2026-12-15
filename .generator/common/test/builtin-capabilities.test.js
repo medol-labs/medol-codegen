@@ -9,6 +9,7 @@ const featureContracts = {
     BusinessCalendar: 'businessCalendar',
     DataAccess: 'dataAccess',
     DocumentGeneration: 'documentGeneration',
+    ModelIntegration: 'modelIntegration',
     Numbering: 'numbering',
     OperationAudit: 'operationAudit',
     OrganizationManagement: 'organizationManagement',

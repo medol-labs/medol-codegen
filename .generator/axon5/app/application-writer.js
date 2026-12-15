@@ -186,6 +186,7 @@ const applicationWriterMethods = {
             appPort: runtime.appPort,
             hasInfra,
             embeddedInfra: Boolean(this.model.tenancy) && !hasInfra,
+            modelInference: require('./model-inference-writer').localInference(this),
             documentGeneration: require('./document-generation-writer').localDocuments(this),
             hasSharedKernel: this._usesSharedKernelModule()
         });
@@ -208,6 +209,8 @@ const applicationWriterMethods = {
             applicationClass
         });
         require('./numbering-writer').writeNumberingRuntime(this);
+        require('./model-inference-writer').writeRuntime(this);
+        require('./model-integration-writer').writeRuntime(this);
         require('./scheduling-writer').writeRuntime(this);
         require('./archiving-writer').writeRuntime(this);
         require('./document-generation-writer').writeRuntime(this);
@@ -239,6 +242,7 @@ const applicationWriterMethods = {
         }
         this.fs.copyTpl(this.templatePath('application.yml'), this._destPath('src/main/resources/application.yml'), {
             ...runtime,
+            modelDirectory: !!require('./model-integration-writer').local(this.model),
             moduleEnvFile: this.modulePrefix ? `${this.modulePrefix}/.env` : '.env',
             rootPackage: this.model.rootPackage,
             hasInfra: hasEventStorage,
@@ -309,6 +313,7 @@ ${beanMethods}
 
     _eventProcessorNamespaces() {
         const namespaces = new Set(hasLocalOperationAudit(this.model) ? [auditProcessingGroup(this)] : []);
+        if (require('./model-inference-writer').localInference(this)) namespaces.add('model-inference-queue');
         if (require('./scheduling-writer').localScheduling(this)) namespaces.add('scheduling-integration');
         if (require('./archiving-writer').localArchiving(this)) namespaces.add('archiving-integration');
         for (const slice of this.model.slices ?? []) {

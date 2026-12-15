@@ -233,3 +233,30 @@ if(name==='kubectl' && args.includes('apply')) {fs.readFileSync(0); if(process.e
     assert.notEqual(failed.status, 0);
     assert(!fs.readFileSync(log, 'utf8').includes('"helm"'));
 });
+test('Docker dependencies install Turtles without duplicate CAPI and respect existing ownership', t => {
+    const dir = fixture(t);
+    const mock = `#!/bin/sh
+echo "$0 $*" >> "$LOG"
+case "$*" in
+  *kube-system*) echo management ;;
+  *"get namespace cattle-capi-system"*) echo "$NS_JSON" ;;
+  list*) echo '[]' ;;
+  *"find /var/lib/rancher-data"*) echo /var/lib/rancher-data/local-catalogs/chart.tgz ;;
+  *capi-crds.yaml*) echo crds > .work/capi-crds.yaml ;;
+  *"apply --server-side"*) cat >/dev/null ;;
+esac
+`;
+    for (const cmd of ['helm', 'docker', 'kubectl', 'curl']) fs.writeFileSync(path.join(dir, cmd), mock, {mode: 0o755});
+    const log = path.join(dir, 'log');
+    const run = owner => {
+        fs.writeFileSync(log, '');
+        execFileSync(process.execPath, ['rancher.mjs', 'dependencies', '--context', 'local', '--kubeconfig', 'configuration.json'],
+            {cwd: dir, env: {...process.env, PATH: dir + ':' + process.env.PATH, LOG: log,
+                NS_JSON: owner ? JSON.stringify({metadata: {annotations: {'meta.helm.sh/release-name': owner}}}) : ''}});
+        return fs.readFileSync(log, 'utf8');
+    };
+    assert.match(run(), /helm install rancher-turtles .*cluster-api-operator\.cluster-api\.enabled=false[\s\S]*helm upgrade --install rancher-provisioning-capi/);
+    const existing = run('rancher-turtles');
+    assert.doesNotMatch(existing, /helm |curl /);
+    assert.match(existing, /apply --server-side/);
+});

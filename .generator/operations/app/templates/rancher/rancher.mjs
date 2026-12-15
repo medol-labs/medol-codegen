@@ -128,17 +128,47 @@ function dependencies() {
     const suppliedUid = run('kubectl', [...kubeArgs(), ...uidArgs], {capture: true});
     if (!dockerUid || dockerUid !== suppliedUid) throw new Error('The supplied context is not this Docker Rancher management cluster');
     const profile = config.compatibility;
-    const crds = path.join(work, 'capi-crds.yaml');
-    run('curl', ['--fail', '--location', '--proto', '=https', '--max-time', '120', profile.capiCrds, '-o', crds]);
-    apply(fs.readFileSync(crds, 'utf8'));
-    const chartPath = run('docker', ['exec', config.name, 'find', '/var/lib/rancher-data/local-catalogs', '-name', profile.capiChart, '-print', '-quit'], {capture: true});
-    if (!chartPath.startsWith('/var/lib/rancher-data/local-catalogs/')) throw new Error('Matching CAPI chart was not found in the Rancher container');
-    const chart = path.join(work, 'rancher-provisioning-capi.tgz');
-    run('docker', ['cp', config.name + ':' + chartPath, chart]);
-    run('helm', ['upgrade', '--install', 'rancher-provisioning-capi', chart, '--namespace', 'cattle-capi-system', '--create-namespace',
-        '--kubeconfig', path.resolve(options.kubeconfig), '--kube-context', options.context,
-        '--set-string', 'image.repository=' + profile.capiImageRepository, '--set-string', 'image.tag=' + profile.capiImageTag, '--wait', '--timeout', '300s']);
+    const helmArgs = ['--kubeconfig', path.resolve(options.kubeconfig), '--kube-context', options.context];
+    const namespace = run('kubectl', [...kubeArgs(), 'get', 'namespace', 'cattle-capi-system', '--ignore-not-found', '-o', 'json'], {capture: true});
+    const owner = namespace && JSON.parse(namespace).metadata.annotations?.['meta.helm.sh/release-name'];
+    if (owner && !['rancher-turtles', 'rancher-provisioning-capi'].includes(owner)) {
+        throw new Error('Unexpected cattle-capi-system owner: ' + owner);
+    }
+    if (owner === 'rancher-turtles') {
+        console.log('[rancher] Turtles owns cattle-capi-system; skipping standalone CAPI');
+    } else {
+        const releases = JSON.parse(run('helm', ['list', ...helmArgs, '-n', 'cattle-turtles-system',
+            '--filter', '^rancher-turtles$', '-o', 'json'], {capture: true}));
+        if (releases.length) {
+            const values = JSON.parse(run('helm', ['get', 'values', 'rancher-turtles', ...helmArgs,
+                '-n', 'cattle-turtles-system', '--all', '-o', 'json'], {capture: true}));
+            if (values['cluster-api-operator']?.['cluster-api']?.enabled !== false) {
+                throw new Error('Turtles may be provisioning CAPI; check cattle-capi-system ownership before retrying');
+            }
+        }
+        const crds = path.join(work, 'capi-crds.yaml');
+        run('curl', ['--fail', '--location', '--proto', '=https', '--max-time', '120', profile.capiCrds, '-o', crds]);
+        apply(fs.readFileSync(crds, 'utf8'));
+        if (!releases.length) {
+            installBundledChart('rancher-turtles', profile.turtlesChart, 'cattle-turtles-system', helmArgs, [
+                '--set', 'cluster-api-operator.cluster-api.enabled=false', '--set', 'features.no-cert-manager.enabled=true',
+                '--labels', 'catalog.cattle.io/cluster-repo-name=rancher-charts',
+                ...(config.systemDefaultRegistry ? ['--set-string', 'global.cattle.systemDefaultRegistry=' + config.systemDefaultRegistry] : [])
+            ]);
+        }
+        installBundledChart('rancher-provisioning-capi', profile.capiChart, 'cattle-capi-system', helmArgs, [
+            '--set-string', 'image.repository=' + profile.capiImageRepository, '--set-string', 'image.tag=' + profile.capiImageTag
+        ]);
+    }
     if (profile.apiExtensionSecretWatch) apply(fs.readFileSync(path.join(root, 'api-extension-watch.yaml'), 'utf8'));
+}
+function installBundledChart(release, filename, namespace, helmArgs, values) {
+    const chartPath = run('docker', ['exec', config.name, 'find', '/var/lib/rancher-data/local-catalogs', '-name', filename, '-print', '-quit'], {capture: true});
+    if (!chartPath.startsWith('/var/lib/rancher-data/local-catalogs/')) throw new Error('Missing Rancher chart: ' + filename);
+    const chart = path.join(work, release + '.tgz');
+    run('docker', ['cp', config.name + ':' + chartPath, chart]);
+    run('helm', [...(release === 'rancher-turtles' ? ['install'] : ['upgrade', '--install']), release, chart, '--namespace', namespace, '--create-namespace',
+        ...helmArgs, ...values, '--wait', '--timeout', '300s']);
 }
 async function checkHttps() {
     const caFile = options['ca-file'] ?? (config.mode === 'docker' ? path.join(work, 'ca.crt') : undefined);

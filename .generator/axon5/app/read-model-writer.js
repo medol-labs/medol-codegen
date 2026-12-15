@@ -3058,6 +3058,10 @@ ${appendOutbox(readModelKey, '            ')}
     }`;
             }
 
+            const missingKeys = idFields.filter(field => !availableIds.includes(field)).map(field => field.name);
+            console.warn(`[axon5:projection-skipped] ${slice.context ?? context}.${readmodel.name ?? name} <- ${event.name ?? event.title}: ` +
+                `default updater cannot locate rows; missing key(s): ${missingKeys.join(', ')}. ` +
+                'Check the subscription, key mapping or custom ProjectionUpdater.');
             return `    open override fun update(
         event: ${_eventTitle(event.title)},
         message: EventMessage

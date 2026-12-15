@@ -362,6 +362,22 @@ test('writes read model projector as overridable projection updater', () => {
     assert.match(guarded, /archiving.project\("OrganizationManagement", "OrganizationDirectory", event\) \{ updater.update\(event, message\) \}/);
 });
 
+test('warns only for subscriptions skipped by the default projection updater', t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const id = {name: 'recordId', type: 'UUID', idAttribute: true};
+    const events = ['Created', 'Changed'].map(name => ({
+        id: name, name, title: name, modelContext: 'Catalog', fields: name === 'Created' ? [id] : []
+    }));
+    const slice = {context: 'Catalog', events};
+    const readmodel = {name: 'Records', fields: [id],
+        dependencies: events.map(({id}) => ({id, direction: 'INBOUND', elementType: 'EVENT'}))};
+    const writer = {...readModelWriterMethods, model: {rootPackage: 'sample', slices: [slice]},
+        _kotlinPath: path => path, fs: {write() {}}};
+    writer._writeReadModelProjector('sample.catalog', 'catalog', 'records', slice, readmodel, 'Records', [id]);
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], /Catalog.Records <- Changed: .*recordId/);
+});
+
 test('explicit event sources take precedence over same-name projection fields', () => {
     const id = {name: 'recordId', type: 'UUID', idAttribute: true};
     const label = {name: 'label', type: 'String', optional: true};

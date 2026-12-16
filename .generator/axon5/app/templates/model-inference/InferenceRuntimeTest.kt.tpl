@@ -82,6 +82,98 @@ class InferenceRuntimeTest {
         }
     }
 
+    private fun queueDatabase() = DriverManagerDataSource(
+        "jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", ""
+    ).also {
+        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121501__inference_queue.sql")).execute(it)
+    }
+
+    private fun migrate(ds: DriverManagerDataSource) =
+        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121602__inference_admission.sql")).execute(ds)
+
+    @Test fun admissionMigrationPreservesWork() {
+        val ds = queueDatabase()
+        val jdbc = JdbcTemplate(ds)
+        jdbc.update("""insert into medol_inference_work(task_id,attempt_id,action,due_ms,receipt)
+            values (?,?,'observe',0,'saved')""", task, attempt)
+        migrate(ds)
+        val q = InferenceQueue(jdbc) {}
+        q.on(InferenceDispatchQueuedEvent(task, UUID.randomUUID(), inferenceNow()))
+        val limits = InferenceLimits(maxInFlight = 1)
+        assertNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
+        val old = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
+        assertEquals("saved", old.receipt)
+        assertEquals(InferenceServiceClass.BATCH, old.serviceClass)
+        q.release(old, "done")
+        val pending = requireNotNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
+        q.reroute(pending, InferenceServiceClass.INTERACTIVE)
+        assertNull(q.claim(lane = InferenceLane.BATCH))
+        assertEquals(pending.attempt, q.claim(lane = InferenceLane.INTERACTIVE)?.attempt)
+    }
+
+    @Test fun classLimitsAndOrdering() {
+        val ds = queueDatabase()
+        migrate(ds)
+        val jdbc = JdbcTemplate(ds)
+        val signals = mutableListOf<String>()
+        val q = InferenceQueue(jdbc) { signals.add((it as WorkAvailable).key) }
+        val batch = InferenceDispatchQueuedEvent(UUID.fromString("70000000-0000-0000-0000-000000000001"), attempt, inferenceNow())
+        val next = batch.copy(taskId = UUID(0, 1))
+        val interactive = batch.copy(taskId = task, serviceClass = InferenceServiceClass.INTERACTIVE)
+        q.on(batch)
+        q.on(next)
+        q.on(interactive)
+        q.on(interactive)
+        assertEquals(listOf(BATCH_SIGNAL, BATCH_SIGNAL, INTERACTIVE_SIGNAL), signals)
+        jdbc.update("update medol_inference_work set due_ms=0")
+        val limits = InferenceLimits(perSecond = 1)
+        val first = requireNotNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
+        assertEquals(batch.taskId, first.task)
+        assertTrue(q.begin(first, 30, limits))
+        q.release(first, "done")
+        assertNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
+        val urgent = requireNotNull(q.claim(lane = InferenceLane.INTERACTIVE, limits = limits))
+        assertEquals(task, urgent.task)
+        assertTrue(q.begin(urgent, 30, limits))
+        q.on(InferenceCancellationQueuedEvent(task, attempt, inferenceNow()))
+        assertFalse(q.save(urgent, "{}"))
+        val cancel = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
+        assertEquals(InferenceServiceClass.INTERACTIVE, cancel.serviceClass)
+        assertTrue(q.begin(cancel, 30))
+        jdbc.update("update medol_inference_work set admitted_ms=0 where action='done'")
+        assertEquals(next.taskId, q.claim(lane = InferenceLane.BATCH, limits = limits)?.task)
+        assertThrows(IllegalArgumentException::class.java) { InferenceLimits(perSecond = -1) }
+    }
+
+    @Test fun replicasShareAsyncCapacity() {
+        val ds = queueDatabase()
+        migrate(ds)
+        val limits = InferenceLimits(maxInFlight = 1)
+        val workers = List(2) { InferenceQueue(JdbcTemplate(ds)) {} }
+        val jobs = workers.map { q ->
+            q.on(InferenceDispatchQueuedEvent(task, UUID.randomUUID(), inferenceNow()))
+            requireNotNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
+        }
+        val gate = java.util.concurrent.CyclicBarrier(2)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            val winners = workers.mapIndexed { i, q ->
+                pool.submit<Boolean> {
+                    gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    q.begin(jobs[i], 30, limits)
+                }
+            }.map { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            val winner = winners.indices.single { winners[it] }
+            val q = workers[winner]
+            q.release(jobs[winner], "observe")
+            assertNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
+            val active = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
+            assertEquals(jobs[winner].attempt, active.attempt)
+            q.release(active, "done")
+            assertEquals(jobs[1 - winner].attempt, q.claim(lane = InferenceLane.BATCH, limits = limits)?.attempt)
+        } finally { pool.shutdownNow() }
+    }
+
     @Test fun historicalProjectionsDefaultToBatch() {
         val ds = DriverManagerDataSource("jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "")
         val jdbc = JdbcTemplate(ds)
@@ -95,12 +187,15 @@ class InferenceRuntimeTest {
     @Test fun durableLeaseAndRecovery() {
         val ds = DriverManagerDataSource("jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "")
         ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121501__inference_queue.sql")).execute(ds)
+<% if (serviceClasses) { -%>
+        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121602__inference_admission.sql")).execute(ds)
+<% } -%>
         val signals = mutableListOf<String>()
         val q = InferenceQueue(JdbcTemplate(ds)) { signals.add((it as WorkAvailable).key) }
         val e = InferenceDispatchQueuedEvent(task, attempt, inferenceNow())
         q.on(e)
         q.on(e)
-        assertEquals(listOf(SUBMIT_SIGNAL), signals)
+        assertEquals(listOf(<%= serviceClasses ? "BATCH_SIGNAL" : "SUBMIT_SIGNAL" %>), signals)
         assertNull(q.claim(lane = InferenceLane.CONTROL))
         val first = requireNotNull(q.claim(lane = InferenceLane.SUBMIT))
         assertNull(q.claim())
@@ -126,14 +221,20 @@ class InferenceRuntimeTest {
         q.on(e)
         q.on(cancel)
         assertNull(q.claim())
-        assertEquals(listOf(SUBMIT_SIGNAL, CONTROL_SIGNAL), signals)
+        assertEquals(listOf(<%= serviceClasses ? "BATCH_SIGNAL, CONTROL_SIGNAL, BATCH_SIGNAL" : "SUBMIT_SIGNAL, CONTROL_SIGNAL" %>), signals)
 
         val other = UUID.randomUUID()
         q.on(InferenceCancellationQueuedEvent(task, other, inferenceNow()))
-        q.on(InferenceDispatchQueuedEvent(task, other, inferenceNow()))
+        q.on(InferenceDispatchQueuedEvent(task, other, inferenceNow()<% if (serviceClasses) { %>, InferenceServiceClass.INTERACTIVE<% } %>))
         assertNull(q.claim(lane = InferenceLane.SUBMIT))
-        assertEquals("cancel", q.claim(lane = InferenceLane.CONTROL)?.action)
+        val cancelled = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
+        assertEquals("cancel", cancelled.action)
+<% if (serviceClasses) { -%>
+        assertEquals(InferenceServiceClass.INTERACTIVE, cancelled.serviceClass)
+        assertEquals(listOf(BATCH_SIGNAL, CONTROL_SIGNAL, BATCH_SIGNAL, CONTROL_SIGNAL), signals)
+<% } else { -%>
         assertEquals(listOf(SUBMIT_SIGNAL, CONTROL_SIGNAL, CONTROL_SIGNAL), signals)
+<% } -%>
     }
 
     @Test fun httpProtocol() {

@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger
     "spring.docker.compose.enabled=false", "spring.flyway.enabled=false",
     "spring.datasource.url=jdbc:h2:mem:inferenceflow;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;INIT=CREATE DOMAIN IF NOT EXISTS BLOB AS BINARY LARGE OBJECT",
     "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
-    "spring.sql.init.schema-locations=classpath:db/migration/V2026121501__inference_queue.sql",
+    "spring.sql.init.schema-locations=classpath:db/migration/V2026121501__inference_queue.sql<% if (serviceClasses) { %>,classpath:db/migration/V2026121602__inference_admission.sql<% } %>",
     "spring.jpa.hibernate.ddl-auto=create-drop", "axon.axonserver.enabled=false",
     "axon.axonserver.event-store.enabled=false", "medol.axon.event-storage=inmemory",
     "medol.execution.profiles.fast.dispatch=IMMEDIATE", "medol.execution.profiles.fast.concurrency=2",

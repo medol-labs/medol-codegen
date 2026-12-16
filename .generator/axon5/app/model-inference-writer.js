@@ -33,8 +33,9 @@ function writeRuntime(g) {
             g._testKotlinPath('modelinference/runtime/InferenceFlowTest.kt'), options);
     } else g.fs.delete(g._testKotlinPath('modelinference/runtime/InferenceFlowTest.kt'));
     if (serviceClasses) {
-        const migration = 'V2026121601__inference_service_class.sql';
-        g.fs.copy(g.templatePath('model-inference/' + migration), g._destPath('src/main/resources/db/migration/' + migration));
+        for (const migration of ['V2026121601__inference_service_class.sql', 'V2026121602__inference_admission.sql']) {
+            g.fs.copy(g.templatePath('model-inference/' + migration), g._destPath('src/main/resources/db/migration/' + migration));
+        }
     }
     const migration = 'V2026121501__inference_queue.sql';
     g.fs.copy(g.templatePath('model-inference/' + migration), g._destPath('src/main/resources/db/migration/' + migration));

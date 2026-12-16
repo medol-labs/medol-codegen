@@ -71,6 +71,17 @@ expired leases. A profile's optional `poll-ms` overrides the worker interval.
 Set `medol.inference.worker-enabled=false` to pause consumers while retaining
 durable queue writes. Model SYNC/ASYNC and task deadlines are unchanged.
 
+For models with InferenceServiceClass, set `medol.inference.execution.interactive`
+and `medol.inference.execution.batch` to distinct profile names for isolation.
+Each falls back to `submit`. Use a separate control profile for observations,
+cancellations and recovery. Set `per-second` and `max-in-flight` under each
+`medol.inference.limits.interactive` and `medol.inference.limits.batch` section.
+Zero disables the corresponding limit. All workers sharing a database must
+use the same limits. Stop old workers before applying V2026121602 and restarting.
+A submitted attempt retains capacity through asynchronous observation until
+its queue row is done. Throttled work stays durable until a wake-up or poll.
+Size the combined budgets against actual provider capacity.
+
 <% } -%>
 ## Auth
 

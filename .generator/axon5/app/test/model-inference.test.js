@@ -95,5 +95,12 @@ test('service class comes from the server only for models with the new creation 
     inference.writeRuntime(g);
     assert.match(g.writes.get(ports), /policy\?\.resolve\(input, b\) \?: InferenceServiceClass.BATCH/);
     assert.match(g.writes.get(migration), /default 'BATCH'/);
-    assert.doesNotMatch(g.writes.get('modelinference/runtime/InferenceQueue.kt'), /serviceClass/);
+    const queue = g.writes.get('modelinference/runtime/InferenceQueue.kt');
+    assert.match(queue, /signal\(e.serviceClass\)/);
+    assert.match(queue, /service_class=\? for update/);
+    assert.ok(g.writes.has('src/main/resources/db/migration/V2026121602__inference_admission.sql'));
+    const worker = g.writes.get('modelinference/runtime/InferenceWorker.kt');
+    assert.match(worker, /batch.ifBlank \{ submit \}/);
+    assert.match(worker, /interactive.ifBlank \{ submit \}/);
+    assert.match(worker, /InferenceLane.CONTROL, CONTROL_SIGNAL, InferenceLimits\(\)/);
 });

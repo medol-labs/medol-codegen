@@ -55,9 +55,37 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
                       @Value("\${medol.inference.poll-ms:1000}") private val pollMs: Long,
                       @Value("\${medol.inference.execution.submit:default}") private val submit: String,
                       @Value("\${medol.inference.execution.control:default}") private val control: String,
+<% if (serviceClasses) { -%>
+                      @Value("\${medol.inference.execution.batch:}") batch: String,
+                      @Value("\${medol.inference.execution.interactive:}") interactive: String,
+                      @Value("\${medol.inference.limits.batch.per-second:0}") batchRate: Int,
+                      @Value("\${medol.inference.limits.batch.max-in-flight:0}") batchCapacity: Int,
+                      @Value("\${medol.inference.limits.interactive.per-second:0}") interactiveRate: Int,
+                      @Value("\${medol.inference.limits.interactive.max-in-flight:0}") interactiveCapacity: Int,
+<% } -%>
 ) : ExecutionSource {
     private val log = LoggerFactory.getLogger(javaClass)
 
+<% if (serviceClasses) { -%>
+    private val batchProfile = batch.ifBlank { submit }
+    private val interactiveProfile = interactive.ifBlank { submit }
+    private val batchLimits = InferenceLimits(batchRate, batchCapacity)
+    private val interactiveLimits = InferenceLimits(interactiveRate, interactiveCapacity)
+
+    override fun lanes() = listOf(
+        lane(interactiveProfile, InferenceLane.INTERACTIVE, INTERACTIVE_SIGNAL, interactiveLimits),
+        lane(batchProfile, InferenceLane.BATCH, BATCH_SIGNAL, batchLimits),
+        lane(control, InferenceLane.CONTROL, CONTROL_SIGNAL, InferenceLimits())
+    )
+
+    private fun lane(profile: String, group: InferenceLane, signal: String, limits: InferenceLimits) =
+        ExecutionLane(setOf(signal), profile, pollMs, { queue.claim(lane = group, limits = limits) },
+            { process(it, limits) }, { w, ex ->
+                log.warn("Inference work deferred task={} attempt={} lane={} error={}", w.task, w.attempt, group, ex.javaClass.simpleName)
+                queue.defer(w)
+            })
+
+<% } else { -%>
     override fun lanes() = if (submit == control) {
         listOf(lane(submit, InferenceLane.ALL, SUBMIT_SIGNAL, CONTROL_SIGNAL))
     } else {
@@ -71,9 +99,10 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
             queue.defer(w)
         })
 
+<% } -%>
     private fun send(c: Any) { gateway.send(c).resultMessage.join() }
 
-    private fun process(w: InferenceWork) {
+    private fun process(w: InferenceWork<% if (serviceClasses) { %>, limits: InferenceLimits<% } %>) {
         val snapshot = gateway.send(InspectInference(w.task)).resultMessage.join().payload() as InferenceSnapshot
         val s = snapshot.state
         val phase = s.currentState?.name
@@ -85,6 +114,10 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
             w.action == "cancel" && phase == "Cancelling" -> "cancel"
             else -> "observe"
         }
+<% if (serviceClasses) { -%>
+        if (action == "submit" && w.serviceClass != s.serviceClass)
+            return queue.reroute(w, requireNotNull(s.serviceClass))
+<% } -%>
         if (phase == "Cancelling" && w.action !in setOf("cancel", "cancelling")) {
             // Wait for the cancellation queue event before changing phase.
             return queue.defer(w)
@@ -120,7 +153,7 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
                 }
             }
 <% } -%>
-            if (!queue.begin(w, timeout)) return
+            if (!queue.begin(w, timeout<% if (serviceClasses) { %>, limits<% } %>)) return
             val reply = try {
                 when (action) {
                     "submit" -> provider.submit(call)

@@ -11,6 +11,10 @@ API, manifest/ledger contracts, and focused support-only sync commands.
 
 The project ships a standalone Docker image built from the official Node slim base image. The image bakes `.generator` into `/opt/codegen/.generator` and exposes a small local `gen` runner that executes the bundled generator directly.
 
+See [Interaction](docs/interaction.md) for authenticated read model refresh and bounded result waits in Axon5 and Refine, including global, per-resource and per-call settings.
+
+See [Axon5 Execution](docs/axon5-execution.md) for post-commit dispatch, shared execution profiles, and durable ModelInference work.
+
 ## Image Layout
 
 Inside the container:

@@ -20,6 +20,7 @@ export const selectTenant = (tenant?: { id: string; label: string }) => {
   if (tenant && !user) throw new Error("An authenticated account is required.");
   if (tenant) sessionStorage.setItem(key, JSON.stringify({...tenant, owner: user}));
   else clearSelectedTenant();
+  window.dispatchEvent(new Event("medol-tenant-change"));
   // A full reload discards request caches, dictionary labels and unsaved forms.
   window.location.replace(import.meta.env.BASE_URL);
 };

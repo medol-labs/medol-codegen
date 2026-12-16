@@ -506,10 +506,9 @@ const RefineGenerator = class extends Generator {
             this.templatePath('root/src/hooks/command/useCommandForm.ts'),
             this.destinationPath('./src/hooks/command/useCommandForm.ts')
         );
-        this.fs.copy(
-            this.templatePath('root/src/providers/command-provider.ts'),
-            this.destinationPath('./src/providers/command-provider.ts')
-        );
+        for (const file of ['command-provider.ts', 'interaction.ts', 'interaction-core.ts']) {
+            this.fs.copy(this.templatePath('root/src/providers/' + file), this.destinationPath('./src/providers/' + file));
+        }
         this.fs.copy(
             this.templatePath('root/src/lib/problem-detail.ts'),
             this.destinationPath('./src/lib/problem-detail.ts')

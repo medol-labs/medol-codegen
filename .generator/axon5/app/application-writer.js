@@ -224,6 +224,7 @@ const applicationWriterMethods = {
             rootPackage: this.model.rootPackage,
             modulePrefix: this.modulePrefix,
             hasInfra,
+            modelInference: require('./model-inference-writer').localInference(this),
             iamEnabled: runtime.iamEnabled,
             appPort: runtime.appPort,
             dbPort: runtime.dbPort,
@@ -237,6 +238,12 @@ const applicationWriterMethods = {
             applicationClass,
             tenancyFixture: tenantTestFixture(this.model)
         });
+        this.fs.copyTpl(this.templatePath('execution/ExecutionRuntimeTest.kt.tpl'),
+            this._rootTestKotlinPath('shared/infrastructure/execution/ExecutionRuntimeTest.kt'),
+            {rootPackage: this.model.rootPackage});
+        this.fs.copyTpl(this.templatePath('interaction/InteractionRuntimeTest.kt.tpl'),
+            this._rootTestKotlinPath('shared/infrastructure/interaction/InteractionRuntimeTest.kt'),
+            {rootPackage: this.model.rootPackage});
         if (!this._usesSharedKernelModule()) {
             this._writeSharedKernelArtifacts({hasInfra: hasEventStorage});
         }
@@ -367,6 +374,12 @@ ${beanMethods}
 
     _writeSharedKernelArtifacts({hasInfra}) {
         require('./access-policy').writeAccessSupport(this);
+        this.fs.copyTpl(this.templatePath('execution/ExecutionRuntime.kt.tpl'),
+            this._sharedKernelKotlinPath('shared/infrastructure/execution/ExecutionRuntime.kt'),
+            {rootPackage: this.model.rootPackage});
+        this.fs.copyTpl(this.templatePath('interaction/InteractionRuntime.kt.tpl'),
+            this._sharedKernelKotlinPath('shared/infrastructure/interaction/InteractionRuntime.kt'),
+            {rootPackage: this.model.rootPackage});
         this.fs.copyTpl(this.templatePath('OpenApiConfig.kt.tpl'), this._sharedKernelKotlinPath('shared/infrastructure/configuration/OpenApiConfig.kt'), {
             rootPackage: this.model.rootPackage,
             domain: this.model.domain

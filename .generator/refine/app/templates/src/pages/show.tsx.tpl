@@ -1,3 +1,4 @@
+import { retryReadModel, useInteractionRefresh } from "@/providers/interaction";
 // Generated from config.json by the refine generator.
 <% if (resource.artifactDownload) { -%>
 import { DownloadFileButton } from "@/components/download/file-download";
@@ -44,7 +45,8 @@ const formatValue = (
 export const <%= resource.component %>Show = () => {
   const t = useTranslate();
   const { dictionaryLabel } = useDictionaryTranslation();
-  const { result: record } = useShow({
+  const { result: record, query } = useShow({
+    queryOptions: { retry: retryReadModel },
     dataProviderName: "<%= resource.dataProviderName %>",
     meta: {
       tableName: "<%= resource.tableName %>",
@@ -55,6 +57,13 @@ export const <%= resource.component %>Show = () => {
       dataProviderName: "<%= resource.dataProviderName %>",
     },
   });
+  useInteractionRefresh(
+    "<%= resource.dataProviderName %>",
+    "/<%= resource.aggregateRoute %>/<%= resource.queryRoute %>",
+    query.refetch,
+    { resource: <%- JSON.stringify(resource.interactionResource || resource.component) %> },
+    query.isFetching,
+  );
 
   return (
     <ShowView>

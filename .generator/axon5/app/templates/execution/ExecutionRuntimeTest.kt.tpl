@@ -1,0 +1,132 @@
+package <%= rootPackage %>.shared.infrastructure.execution
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Import
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.annotation.EnableTransactionManagement
+import org.springframework.transaction.support.TransactionTemplate
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class ExecutionRuntimeTest {
+    @Configuration(proxyBeanMethods = false)
+    @EnableTransactionManagement
+    @EnableConfigurationProperties(ExecutionProperties::class)
+    @Import(ExecutionRuntime::class)
+    class Fixture
+
+    private val context = ApplicationContextRunner().withUserConfiguration(Fixture::class.java)
+        .withPropertyValues("medol.execution.profiles.fast.dispatch=IMMEDIATE",
+            "medol.execution.profiles.fast.concurrency=2")
+
+    @Test fun idleAndInvalidRegistrations() {
+        context.run { assertTrue(it.getBean(ExecutionRuntime::class.java).isRunning) }
+        fun lane(name: String) = ExecutionLane<Int>(setOf("test"), name, 1000, { null }, {}, { _, _ -> })
+        assertThrows(IllegalArgumentException::class.java) {
+            ExecutionRuntime(ExecutionProperties(), listOf(ExecutionSource { listOf(lane("missing")) })).start()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ExecutionRuntime(ExecutionProperties(), listOf(ExecutionSource { listOf(lane("default"), lane("default")) })).start()
+        }
+        context.withPropertyValues("medol.execution.profiles.fast.concurrency=0").run {
+            assertNotNull(it.startupFailure)
+        }
+    }
+
+    @Test fun onlyCommittedHintsWakeAndBurstsRespectCapacity() {
+        val initialScans = CountDownLatch(3)
+        val ready = ConcurrentLinkedQueue<Int>()
+        val entered = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(40)
+        val processed = AtomicInteger()
+        val queued = AtomicInteger()
+        val source = ExecutionSource {
+            listOf(
+                ExecutionLane(setOf("fast"), "fast", 60000, {
+                    ready.poll().also { if (it == null) initialScans.countDown() }
+                }, {
+                    processed.incrementAndGet()
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    done.countDown()
+                }, { _, e -> throw e }),
+                ExecutionLane<Int>(setOf("slow"), "default", 60000, {
+                    queued.incrementAndGet()
+                    initialScans.countDown()
+                    null
+                }, {}, { _, e -> throw e })
+            )
+        }
+        context.withBean(ExecutionSource::class.java, java.util.function.Supplier { source }).run { app ->
+            assertTrue(initialScans.await(3, TimeUnit.SECONDS))
+            val tx = TransactionTemplate(DataSourceTransactionManager(DriverManagerDataSource("jdbc:h2:mem:hints", "sa", "")))
+            ready.addAll(1..40)
+            tx.executeWithoutResult {
+                app.publishEvent(WorkAvailable("fast"))
+                it.setRollbackOnly()
+            }
+            tx.executeWithoutResult {
+                repeat(10) { app.publishEvent(WorkAvailable("fast")) }
+                assertFalse(entered.await(150, TimeUnit.MILLISECONDS))
+                assertEquals(0, processed.get())
+            }
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS))
+                assertEquals(2, processed.get())
+                app.publishEvent(WorkAvailable("slow"))
+            } finally {
+                release.countDown()
+            }
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+            assertEquals(40, processed.get())
+            assertEquals(1, queued.get())
+        }
+    }
+
+    @Test fun blockedSubmissionDoesNotBlockControl() {
+        val busy = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val recovered = CountDownLatch(1)
+        val source = ExecutionSource {
+            listOf(
+                ExecutionLane(setOf("submit"), "default", 60000, { if (busy.count == 1L) 1 else null },
+                    { busy.countDown(); release.await(5, TimeUnit.SECONDS) }, { _, e -> throw e }),
+                ExecutionLane(setOf("control"), "fast", 20, { if (busy.count == 0L && recovered.count == 1L) 1 else null },
+                    { recovered.countDown() }, { _, e -> throw e }, batchSize = 1)
+            )
+        }
+        context.withBean(ExecutionSource::class.java, java.util.function.Supplier { source }).run {
+            try {
+                assertTrue(busy.await(3, TimeUnit.SECONDS))
+                assertTrue(recovered.await(3, TimeUnit.SECONDS))
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun scanRecoversWithoutHintsAndDefersFailedWork() {
+        val scans = AtomicInteger()
+        val deferred = CountDownLatch(1)
+        val source = ExecutionSource {
+            listOf(ExecutionLane(setOf("test"), "default", 20, {
+                when (scans.incrementAndGet()) {
+                    1 -> error("transient store failure")
+                    2 -> 42
+                    else -> null
+                }
+            }, { error("provider failed") }, { work, _ -> if (work == 42) deferred.countDown() }))
+        }
+        context.withBean(ExecutionSource::class.java, java.util.function.Supplier { source }).run {
+            assertTrue(deferred.await(3, TimeUnit.SECONDS))
+        }
+    }
+}

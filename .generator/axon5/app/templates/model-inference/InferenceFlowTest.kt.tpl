@@ -41,6 +41,10 @@ import java.util.concurrent.atomic.AtomicInteger
     "spring.sql.init.schema-locations=classpath:db/migration/V2026121501__inference_queue.sql",
     "spring.jpa.hibernate.ddl-auto=create-drop", "axon.axonserver.enabled=false",
     "axon.axonserver.event-store.enabled=false", "medol.axon.event-storage=inmemory",
+    "medol.execution.profiles.fast.dispatch=IMMEDIATE", "medol.execution.profiles.fast.concurrency=2",
+    // Longer than the assertion timeout: submissions must wake after commit.
+    // The separate control lane continues to observe asynchronous attempts.
+    "medol.execution.profiles.fast.poll-ms=60000", "medol.inference.execution.submit=fast",
     "axon.update-check.disabled=true", "medol.inference.poll-ms=100", "medol.inference.worker-enabled=true"
 ])
 @Import(InferenceFlowTest.Fixture::class)

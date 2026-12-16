@@ -16,7 +16,9 @@ import org.axonframework.messaging.commandhandling.gateway.CommandGateway
 import org.axonframework.modelling.annotation.InjectEntity
 import org.axonframework.modelling.annotation.TargetEntityId
 import org.slf4j.LoggerFactory
-import org.springframework.scheduling.annotation.Scheduled
+import <%= rootPackage %>.shared.infrastructure.execution.ExecutionLane
+import <%= rootPackage %>.shared.infrastructure.execution.ExecutionSource
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Component
 import java.time.Duration
 import java.util.UUID
@@ -46,32 +48,28 @@ class InferenceGate {
         InferenceSnapshot(state, state.taskId?.let { catalog.outputSchema(state) }<% if (integrated) { %>, directory<% } %>)
 }
 
-@org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
-class InferenceScheduling {
-    @org.springframework.context.annotation.Bean(defaultCandidate = false)
-    fun inferenceScheduler() = org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler().apply {
-        setThreadNamePrefix("model-inference-")
-    }
-}
-
 @Component
 @org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("\${medol.inference.worker-enabled:\${spring.flyway.enabled:true}}")
 class InferenceWorker(private val queue: InferenceQueue, private val gateway: CommandGateway,
-                      private val providers: List<InferenceProvider>) {
+                      private val providers: List<InferenceProvider>,
+                      @Value("\${medol.inference.poll-ms:1000}") private val pollMs: Long,
+                      @Value("\${medol.inference.execution.submit:default}") private val submit: String,
+                      @Value("\${medol.inference.execution.control:default}") private val control: String,
+) : ExecutionSource {
     private val log = LoggerFactory.getLogger(javaClass)
 
-    @Scheduled(scheduler = "inferenceScheduler", fixedDelayString = "\${medol.inference.poll-ms:1000}")
-    fun drain() {
-        repeat(16) {
-            val w = queue.claim() ?: return
-            try {
-                process(w)
-            } catch (ex: Exception) {
-                log.warn("Inference work deferred task={} attempt={} error={}", w.task, w.attempt, ex.javaClass.simpleName)
-                queue.defer(w)
-            }
-        }
+    override fun lanes() = if (submit == control) {
+        listOf(lane(submit, InferenceLane.ALL, SUBMIT_SIGNAL, CONTROL_SIGNAL))
+    } else {
+        listOf(lane(submit, InferenceLane.SUBMIT, SUBMIT_SIGNAL),
+               lane(control, InferenceLane.CONTROL, CONTROL_SIGNAL))
     }
+
+    private fun lane(profile: String, group: InferenceLane, vararg signals: String) =
+        ExecutionLane(signals.toSet(), profile, pollMs, { queue.claim(lane = group) }, ::process, { w, ex ->
+            log.warn("Inference work deferred task={} attempt={} error={}", w.task, w.attempt, ex.javaClass.simpleName)
+            queue.defer(w)
+        })
 
     private fun send(c: Any) { gateway.send(c).resultMessage.join() }
 
@@ -89,13 +87,17 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
         }
         if (phase == "Cancelling" && w.action !in setOf("cancel", "cancelling")) {
             // Wait for the cancellation queue event before changing phase.
-            return queue.release(w, "observe", 5000)
+            return queue.defer(w)
         }
         if (action == "observe" && w.receipt == null && phase in setOf("Submitting", "Cancelling")) {
             unknown(w, phase)
             return queue.release(w, "observe", 5000)
         }
-        val receipt = if (w.receipt != null) InferenceJson.parse(w.receipt) else {
+        // A saved completion wins over a later cancellation. A prior progress
+        // acknowledgement must not consume the cancellation request.
+        val saved = w.receipt?.let { InferenceJson.parse(it) }
+        val receipt = if (saved != null && (action != "cancel" ||
+                saved.path("status").asText() in setOf("completed", "failed"))) saved else {
             val key = requireNotNull(s.providerKey)
             val provider = <% if (integrated) { %>if (s.modelRoute != null) providers.filterIsInstance<IntegratedInferenceProvider>().singleOrNull() else <% } %>providers.singleOrNull { it.supports(key) }
             val remaining = Duration.between(inferenceNow(), requireNotNull(s.deadline)).seconds

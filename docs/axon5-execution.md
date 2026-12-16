@@ -1,0 +1,85 @@
+# Axon5 公共执行运行时
+
+生成器在 `shared.infrastructure.execution` 提供 ExecutionRuntime。单模块生成在应用中，多模块放入 shared-kernel。它负责按配置调度消费者、合并唤醒、限制本实例并发、定期补查和关闭线程池。业务适配器负责可靠存储、原子领取、租约校验、回执及领域命令。没有注册消费者的实例不会创建执行线程池。
+
+这项能力直接使用已有 CodegenModel，不增加 MEDOL 语法。重新生成 Axon5 Skeleton 可更新公共代码、推理适配器和测试。业务状态机和 Provider 接口保持不变。页面等待和结果订阅见 [Interaction](interaction.md)。按业务等级分配资源仍属于后续设计。
+
+## 配置推理执行
+
+在应用的外部 Spring 配置文件添加以下配置。配置按后端实例生效。
+
+```yaml
+medol:
+  execution:
+    profiles:
+      interactive:
+        dispatch: IMMEDIATE
+        concurrency: 2
+      control:
+        dispatch: IMMEDIATE
+        concurrency: 1
+  inference:
+    execution:
+      submit: interactive
+      control: control
+    poll-ms: 1000
+```
+
+| 参数 | 默认行为 |
+| --- | --- |
+| medol.execution.profiles | 内置 default，QUEUED、并发 1。可以覆盖 default 或定义其他名称 |
+| dispatch | QUEUED 仅周期扫描。IMMEDIATE 在工作项写事务提交后额外唤醒，保留周期扫描 |
+| concurrency | 每个配置名称共用一个固定大小的线程池，并发数必须大于零。多个副本的额度分别计算 |
+| `medol.execution.profiles.<name>.poll-ms` | 可选正整数，覆盖该配置下消费者的扫描间隔，单位毫秒 |
+| medol.inference.execution.submit | 默认 default，领取尚未提交的工作 |
+| medol.inference.execution.control | 默认 default，负责取消、观察、已记录发送意图的恢复与回执处理 |
+| medol.inference.poll-ms | 默认 1000，每个扫描线程完成一轮后再等待该毫秒数。每轮最多 16 项 |
+| medol.inference.worker-enabled | 默认跟随 spring.flyway.enabled，未配置时启用。关闭后仍持久化工作，不注册推理消费者 |
+
+两个动作使用同一配置时合并为一条领取路径。不同配置按数据库 action 筛选，避免慢提交占满取消和核对线程。只设置 submit 时，control 仍使用 default。启动时拒绝未知配置引用、重复信号名、非正并发和非正扫描间隔。配置需在服务端指定，浏览器不传线程池或调度参数。
+
+IMMEDIATE 从队列提交时起加速执行。实际延迟还包括前置自动化、远端响应、状态投影和客户端取结果。异步模型的后续观察继续尊重队列到期时间。显式 ObserveDueInferences 扫描沿用原语义，可提前唤醒未持租约的观察项。SYNC、ASYNC 继续描述远端协议。
+
+## 可靠交接
+
+1. 推理适配器消费现有 InferenceDispatchQueued、InferenceCancellationQueued 和 InferenceScanQueued。继续使用 `medol_inference_work` 和原 Flyway 迁移，按 taskId、attemptId 保持唯一工作项。禁止用事件重放重新派发。
+2. 队列写入生效后发送 WorkAvailable。Spring 事务内通过 AFTER_COMMIT 监听，回滚不会调用执行器。没有 Spring 事务时仅适用于数据库已提交的写入。提示只在本进程传递，丢失或消费者停用时，其他实例或重启后的定时扫描仍可领取已提交工作。
+3. 每条消费路径最多保留与并发数相同的待处理唤醒。领取前没有为每个工作项创建内存任务。周期和即时路径共用数据库条件更新，只有赢得租约的 Worker 才能执行。单次扫描失败不会取消后续扫描。
+4. 发送前记录意图。发送后先存回执，再发状态命令。过期租约、进程中断或超时不能直接证明模型尚未执行。恢复时优先应用已存回执，结果未知由推理适配器核对。业务重试仍需 RetryInference 和新 attemptId。
+5. 取消先到时保留取消工作，迟到的提交不能覆盖。取消使旧租约失效，已保存的完成或失败回执交给业务状态机裁决。工作项不会替代业务授权和状态检查。
+
+持久性依赖业务事件存储、事件消费位置和工作表的一致性。扫描只能找回已经落库的工作项。生产部署需使用持久化事件存储并验证中断恢复。该机制不提供跨服务恰好一次调用，也不自动使外部接口幂等。
+
+## 新增独立消费者
+
+在应用的手写 infrastructure 目录注册实现 ExecutionSource 的 Spring Bean。下例中 `store` 和 `handler` 由接入模块提供，类型按实际工作项替换。
+
+```kotlin
+@Component
+class ExportSource(private val store: ExportStore, private val handler: ExportHandler) : ExecutionSource {
+    override fun lanes() = listOf(
+        ExecutionLane(
+            signals = setOf("export.render"),
+            profile = "default",
+            pollMs = 2000,
+            claim = { store.claimDue() },
+            process = { work -> handler.runAndRecord(work) },
+            defer = { work, error -> store.deferIfOwned(work, error) }
+        )
+    )
+}
+```
+
+- 通过 ApplicationEventPublisher 在持久化工作项的事务内发布 `WorkAvailable("export.render")`。信号名在同一进程必须唯一。信号只表示可能有工作，不携带用户凭据或文件内容。
+- claim 应原子领取到期工作并返回含租约标识的快照，无工作时返回 null。process 必须完成或重新安排工作。异常进入 defer，失败时保留到期可恢复的租约。状态更新必须核对代次和租约。
+- 不要在数据库事务中等待远端调用。需要外部副作用的模块自行保存发送意图、实现远端核对并保存回执。接入前移除同一工作的旧调度器，避免重复的消费入口。
+
+## 验证
+
+在生成器的 `.generator` 目录运行 `node --test axon5/app/test/model-inference.test.js axon5/app/test/model-integration.test.js`。生成仅导入 ModelInference，或同部署导入 ModelInference 和 ModelIntegration 的测试项目后，在生成的单模块根目录运行以下命令。
+
+```sh
+./mvnw -Dtest=ExecutionRuntimeTest,InferenceRuntimeTest,InferenceFlowTest test
+```
+
+ExecutionRuntimeTest 验证提交、回滚、配置、并发和扫描恢复。InferenceRuntimeTest 使用 H2 验证领取、旧租约失效、取消与回执恢复。InferenceFlowTest 使用内存事件存储验证同步、异步和可选模型目录路径。多实例 PostgreSQL 与进程崩溃恢复需要独立部署验证。

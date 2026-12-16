@@ -5,6 +5,7 @@ import <%= rootPackage %>.modelinference.createinferencetask.*
 import <%= rootPackage %>.modelinference.domain.types.InferenceExecutionMode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
+import <%= rootPackage %>.shared.infrastructure.execution.WorkAvailable
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.*
 import org.springframework.core.io.ClassPathResource
@@ -44,14 +45,19 @@ class InferenceRuntimeTest {
     @Test fun durableLeaseAndRecovery() {
         val ds = DriverManagerDataSource("jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "")
         ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121501__inference_queue.sql")).execute(ds)
-        val q = InferenceQueue(JdbcTemplate(ds))
+        val signals = mutableListOf<String>()
+        val q = InferenceQueue(JdbcTemplate(ds)) { signals.add((it as WorkAvailable).key) }
         val e = InferenceDispatchQueuedEvent(task, attempt, inferenceNow())
         q.on(e)
         q.on(e)
-        val first = requireNotNull(q.claim())
+        assertEquals(listOf(SUBMIT_SIGNAL), signals)
+        assertNull(q.claim(lane = InferenceLane.CONTROL))
+        val first = requireNotNull(q.claim(lane = InferenceLane.SUBMIT))
         assertNull(q.claim())
         assertTrue(q.begin(first, 1))
-        val recovered = requireNotNull(q.claim(System.currentTimeMillis() + 90000))
+        val later = System.currentTimeMillis() + 90000
+        assertNull(q.claim(later, InferenceLane.SUBMIT))
+        val recovered = requireNotNull(q.claim(later, InferenceLane.CONTROL))
         assertEquals("submitting", recovered.action)
         assertFalse(q.save(first, "{}"))
         assertTrue(q.save(recovered, """{"status":"accepted"}"""))
@@ -61,13 +67,23 @@ class InferenceRuntimeTest {
         val cancel = InferenceCancellationQueuedEvent(task, attempt, inferenceNow())
         q.on(cancel)
         q.release(next, "done")
-        val work = requireNotNull(q.claim())
+        assertNull(q.claim(lane = InferenceLane.SUBMIT))
+        val work = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
         assertEquals("cancel", work.action)
-        assertNull(work.receipt)
+        assertEquals(next.receipt, work.receipt)
+        assertTrue(q.begin(work, 1))
         q.release(work, "done")
         q.on(e)
         q.on(cancel)
         assertNull(q.claim())
+        assertEquals(listOf(SUBMIT_SIGNAL, CONTROL_SIGNAL), signals)
+
+        val other = UUID.randomUUID()
+        q.on(InferenceCancellationQueuedEvent(task, other, inferenceNow()))
+        q.on(InferenceDispatchQueuedEvent(task, other, inferenceNow()))
+        assertNull(q.claim(lane = InferenceLane.SUBMIT))
+        assertEquals("cancel", q.claim(lane = InferenceLane.CONTROL)?.action)
+        assertEquals(listOf(SUBMIT_SIGNAL, CONTROL_SIGNAL, CONTROL_SIGNAL), signals)
     }
 
     @Test fun httpProtocol() {

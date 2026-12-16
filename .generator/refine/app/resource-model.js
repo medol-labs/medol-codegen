@@ -117,6 +117,7 @@ function toReadModelResource(group, readModel, allEvents, workflow) {
         } : undefined,
         rowIdExpression: rowIdExpression((idFields.length > 0 ? idFields : [idField]).filter(Boolean)),
         readModelId: readModel?.id,
+        interactionResource: readModel?.name || component,
         canList: readModel ? !!readModel.listElement : true,
         fields,
         hasLongTextFields: fields.some((field) => field.longText),

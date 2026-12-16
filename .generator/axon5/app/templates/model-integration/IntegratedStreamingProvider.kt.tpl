@@ -77,7 +77,11 @@ class IntegratedStreamingProvider(private val routes: ModelRouteResolver,
 <% } -%>
         with(defaultPolicy) {
             require(targetFramesPerSecond > 0 && maxBufferedFrames > 0 && maxFrameAgeMs > 0 && maxResultAgeMs > 0)
+<% if (supervised) { -%>
+            require(recoveryMode != StreamRecoveryMode.RESUME || c.supportsResume)
+<% } else { -%>
             require(idleTimeoutSeconds > 0 && reconnectTimeoutSeconds > 0)
+<% } -%>
         }
         val key = "mi_stream_" + modelRevisionId.toString().replace("-", "")
         val binding = DefineStreamingBindingCommand(bindingId, capabilityId, revision, key, snapshot.modelVersion,
@@ -86,7 +90,7 @@ class IntegratedStreamingProvider(private val routes: ModelRouteResolver,
         val contract = catalog.checkDefinition(binding)
         require(contract.inputFormat in c.inputFormats && contract.outputFormat in c.outputFormats)
         require(contract.processingMode != StreamProcessingMode.STATEFUL || c.supportsStatefulInference)
-        val result = DefineStreamingBindingResult.Succeeded(contract.operation, contract.schemaDigest)
+        val result = DefineStreamingBindingResult.Succeeded(contract.operation, contract.schemaDigest<% if (supervised) { %>, snapshot.routeDigest<% } %>)
 <% } else { -%>
         val input = DefineStreamingBindingInput(bindingId, capabilityId, revision, key, snapshot.modelVersion,
             executionMode, maxInFlightFrames, maxBatchSize, c.warmupRequired, defaultPolicy, snapshot)

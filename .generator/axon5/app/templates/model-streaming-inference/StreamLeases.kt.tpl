@@ -25,12 +25,40 @@ private fun now() = LocalDateTime.now(ZoneOffset.UTC)
 // Session commands read the same allocation events as the allocator, without relying on a projection.
 @EventSourced(idType = UUID::class, tagKey = "leaseSession")
 class SessionLease @EntityCreator constructor() {
+<% if (supervised) { -%>
+    private var worker: UUID? = null
+    private var epoch: Long? = null
+    final var recovery: StreamRecoveryCheckpoint? = null
+        private set
+    final var activity: Pair<Long,LocalDateTime>? = null
+        private set
+    @EventSourcingHandler fun evolve(e: StreamCheckpointRecordedEvent) = apply { recovery = e.checkpoint.recovery }
+    @EventSourcingHandler fun evolve(e: StreamingMetricsRecordedEvent) = apply {
+        e.metrics.lastFrameAt?.let { frame ->
+            val previous = activity
+            if (previous == null || previous.first != e.metrics.streamEpoch || frame > previous.second)
+                activity = e.metrics.streamEpoch to frame
+        }
+    }
+    fun verify(id: UUID?, streamEpoch: Long?, execution: StreamExecutionIdentity?) {
+        if (!active && execution == null) return
+        requireActive(id)
+        require(execution != null && execution.allocationId == id && execution.workerId == worker &&
+            execution.allocationEpoch == epoch && execution.streamEpoch == streamEpoch) { "Stale stream execution" }
+    }
+<% } -%>
     private var allocation: UUID? = null
     private var active = false
     private var deadline: LocalDateTime? = null
 
     @EventSourcingHandler fun evolve(e: StreamAllocationRequestedEvent) = apply { allocation = e.allocationId }
-    @EventSourcingHandler fun evolve(e: StreamAllocationGrantedEvent) = apply { deadline = e.leaseExpiresAt }
+    @EventSourcingHandler fun evolve(e: StreamAllocationGrantedEvent) = apply {
+        deadline = e.leaseExpiresAt
+<% if (supervised) { -%>
+        worker = e.workerId
+        epoch = e.allocationEpoch
+<% } -%>
+    }
     @EventSourcingHandler fun evolve(e: StreamAllocationActivatedEvent) = apply { active = e.allocationId == allocation }
     @EventSourcingHandler fun evolve(e: StreamLeaseRenewedEvent) = apply { deadline = e.leaseExpiresAt }
     @EventSourcingHandler fun evolve(e: StreamAllocationReleaseRequestedEvent) = apply { active = false }
@@ -83,7 +111,7 @@ object StreamLeaseRules {
         if (session.currentState in done ||
             (reason == StreamingFailureReason.ALLOCATION_REJECTED && session.currentState == Stopping)) return emptyList()
         return listOf(StreamingSessionFailedEvent(requireNotNull(session.sessionId), requireNotNull(session.callerScope),
-            Math.addExact(requireNotNull(session.controlRevision), 1L), reason))
+            Math.addExact(requireNotNull(session.controlRevision), 1L), reason<% if (supervised) { %>, now()<% } %>))
     }
 
     fun checkpoint(session: StreamingInferenceSessionState, state: StreamAllocationState, next: StreamCheckpoint) {
@@ -92,6 +120,18 @@ object StreamLeaseRules {
         require(next.streamEpoch == session.streamEpoch && next.checkpointAt <= now())
         require(next.checkpointAt >= requireNotNull(session.createdAt))
         require(next.lastDeliveredSequence in 0..next.lastProcessedSequence && next.lastProcessedSequence <= next.lastAcceptedSequence)
+<% if (supervised) { -%>
+<% if (managed) { -%>
+        state.checkpointRecordedAt?.let {
+            require(now() >= it.plusSeconds(requireNotNull(session.streamPolicy).checkpointIntervalSeconds))
+        }
+<% } -%>
+        next.recovery?.let {
+            require(session.streamPolicy?.recoveryMode == StreamRecoveryMode.RESUME)
+            require(it.modelVersion == session.modelVersion && it.streamEpoch == next.streamEpoch &&
+                it.processedSequence == next.lastProcessedSequence && it.stateRef.isNotBlank() && it.stateDigest.isNotBlank())
+        }
+<% } -%>
         state.checkpoint?.let { prev ->
             require(next.checkpointAt > prev.checkpointAt && next.streamEpoch >= prev.streamEpoch)
             if (next.streamEpoch == prev.streamEpoch) {
@@ -107,6 +147,12 @@ object StreamLeaseRules {
         require(streamEpoch == session.streamEpoch && windowStartedAt >= requireNotNull(session.createdAt))
         require(windowStartedAt < windowEndedAt && windowEndedAt <= now())
         require(listOfNotNull(lastFrameAt, lastResultAt).all { it >= requireNotNull(session.createdAt) && it <= windowEndedAt })
+<% if (managed) { -%>
+        require(maxSequenceGap >= 0)
+        state.metricsRecordedAt?.let {
+            require(now() >= it.plusSeconds(requireNotNull(session.streamPolicy).metricsIntervalSeconds))
+        }
+<% } -%>
         state.metrics?.let { prev ->
             require(windowStartedAt >= prev.windowEndedAt && reconnectCount >= prev.reconnectCount)
             if (prev.streamEpoch == streamEpoch) {

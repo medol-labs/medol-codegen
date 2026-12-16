@@ -122,9 +122,9 @@ class ModelStreamingRoutesTest {
         val catalog = StreamingCatalog()
         fun enable(format: String) {
             catalog.evolve(StreamingCapabilityDefinedEvent(id,"stream.v1","{}","{}",format,"mask",
-                StreamProcessingMode.STATELESS,StreamCorrelationMode.PER_FRAME,true,"schema"))
+                StreamProcessingMode.STATELESS,StreamCorrelationMode.PER_FRAME,true<% if (managed) { %>,StreamContinuityRequirement.INDEPENDENT<% } %><% if (supervised) { %>,true,false<% } %>,"schema"))
             catalog.evolve(StreamingCapabilityEnabledEvent(id,"stream.v1","{}","{}",format,"mask",
-                StreamProcessingMode.STATELESS,StreamCorrelationMode.PER_FRAME,true,"schema"))
+                StreamProcessingMode.STATELESS,StreamCorrelationMode.PER_FRAME,true<% if (managed) { %>,StreamContinuityRequirement.INDEPENDENT<% } %><% if (supervised) { %>,true,false<% } %>,"schema"))
         }
         val provider = IntegratedStreamingProvider(routes,object : DefineStreamingBindingDecision {})
 <% } else { -%>
@@ -137,7 +137,7 @@ class ModelStreamingRoutesTest {
         val provider = IntegratedStreamingProvider(routes,port,object : DefineStreamingBindingDecision {})
 <% } -%>
         val request = DefineIntegratedStreamingBinding(id,mid,1,StreamingExecutionMode.NATIVE_STREAM,2,1,
-            StreamPolicy(15,1,80,150,StreamBackpressurePolicy.LATEST_ONLY,30,10))
+            StreamPolicy(15,1,80,150,StreamBackpressurePolicy.LATEST_ONLY,<% if (supervised) { %>StreamRecoveryMode.RESTART,StreamTimeoutPolicy(30,30,30,30,30,30,10)<% if (managed) { %>,StreamResourceRequirement("gpu","test",2),0,10,5<% } %><% } else { %>30,10<% } %>))
         val appender = Mockito.mock(EventAppender::class.java)
         val state = StreamingBindingState()
         fun bind(cmd: DefineIntegratedStreamingBinding) =

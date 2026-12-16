@@ -12,7 +12,11 @@ import java.util.UUID
 
 // Business adapters must check the caller's scope, stream ownership and actual input format.
 fun interface StreamingSourceAuthorizer {
+<% if (supervised) { -%>
+    fun resolve(caller: UUID, streamId: UUID, capabilityId: UUID, inputFormat: String): <%= rootPackage %>.modelstreaminginference.domain.types.StreamSourceIdentity?
+<% } else { -%>
     fun allows(caller: UUID, streamId: UUID, capabilityId: UUID, inputFormat: String): Boolean
+<% } -%>
 }
 
 @Component
@@ -22,12 +26,21 @@ class StreamingSessionFactory(private val authorizers: List<StreamingSourceAutho
         val c = contract
         require(b.capabilityId == capabilityId && c.capabilityId == capabilityId &&
             b.operation == c.operation && b.schemaDigest == c.schemaDigest)
+<% if (supervised) { -%>
+        val source = requireNotNull(authorizers.singleOrNull()?.resolve(caller, streamId, capabilityId, c.inputFormat))
+        require(source.streamId == streamId && source.sourceRevision > 0 && b.routeDigest.isNotBlank())
+        CreateStreamingInferenceSessionResult.Succeeded(caller, source, c.operation, c.schemaDigest, b.routeDigest, c.inputFormat, c.outputFormat,
+<% } else { -%>
         require(authorizers.singleOrNull()?.allows(caller, streamId, capabilityId, c.inputFormat) == true) {
             "Missing or ambiguous authorization, or stream access denied"
         }
         CreateStreamingInferenceSessionResult.Succeeded(caller, c.operation, c.schemaDigest, c.inputFormat, c.outputFormat,
-            c.processingMode, c.correlationMode, c.allowsFrameSkipping, b.bindingId, b.revision, b.providerKey,
+<% } -%>
+            c.processingMode, c.correlationMode, c.allowsFrameSkipping,<% if (managed) { %> c.continuity,<% } %> b.bindingId, b.revision, b.providerKey,
             b.modelVersion, b.executionMode, b.maxInFlightFrames, b.maxBatchSize, b.warmupRequired, b.defaultPolicy,
+<% if (managed) { -%>
+            <% if (integrated) { %>b.modelRoute?.serviceRevisionId ?: <% } %>b.bindingId, b.defaultPolicy.resources,
+<% } -%>
             LocalDateTime.now(ZoneOffset.UTC))
     }
 }

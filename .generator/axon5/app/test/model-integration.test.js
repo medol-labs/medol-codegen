@@ -124,3 +124,51 @@ test('streaming catalog guards and route propagation require the corresponding l
         assert.match(hooks(command).mapEvents, /modelRoute = state.modelRoute/);
     }
 });
+
+test('stream supervision is gated by imports and the execution contract', () => {
+    const writer = require('../model-streaming-inference-writer');
+    const g = fixture(0);
+    const context = 'ModelStreamingInference';
+    const session = {context, name:'CreateStreamingInferenceSession',
+        events:[{name:'StreamingInferenceSessionCreated',fields:[{name:'sourceIdentity'}]}]};
+    g.model.slices.push({context,commands:[{name:'DefineStreamingCapability'}]},
+        {context,name:'RequestStreamAllocation'},session);
+    const runtime = 'modelstreaminginference/runtime/StreamSupervision.kt';
+    writer.writeRuntime(g);
+    assert.equal(g.files.has(runtime),false);
+    g.model.capabilityImports.push({name:context});
+    writer.writeRuntime(g);
+    assert.match(g.files.get(runtime),/requireDelivery/);
+    const command = {name:'FailStreamingSession',fields:[{name:'execution'},{name:'stateEnteredAt'}]};
+    const failure = {context,events:[{name:'StreamingSessionFailed'}]};
+    assert.match(writer.hooks(g.model,failure,command).guards,/lease.verify/);
+    session.events[0].fields = [];
+    writer.writeRuntime(g);
+    assert.equal(g.files.has(runtime),false);
+});
+
+test('managed streaming binds switch, allocation and withdrawal guards to the new lifecycle only', () => {
+    const writer = require('../model-streaming-inference-writer');
+    const g = fixture(0);
+    const context = 'ModelStreamingInference';
+    g.model.capabilityImports.push({name:context});
+    g.model.slices.push({context,commands:[{name:'DefineStreamingCapability'}]},
+        {context,name:'RequestStreamAllocation'}, {context,name:'CreateStreamingInferenceSession',
+            events:[{name:'StreamingInferenceSessionCreated',fields:[{name:'sourceIdentity'}]}]});
+    const path = 'modelstreaminginference/runtime/StreamResources.kt';
+    writer.writeRuntime(g);
+    assert.equal(g.files.has(path), false);
+    g.model.slices.push({context,name:'SwitchStreamingBinding'});
+    writer.writeRuntime(g);
+    assert.match(g.files.get(path), /StreamReservationVerifier/);
+    const sw = writer.hooks(g.model,{context},{name:'SwitchStreamingBinding'});
+    assert.match(sw.guards,/checkSwitch/);
+    assert.match(sw.mapEvents,/activateReplacement/);
+    const allocation = {context,concepts:['StreamAllocation']};
+    const grant = writer.hooks(g.model,allocation,{name:'GrantStreamAllocation'});
+    assert.match(grant.guards,/requireAllowed/);
+    assert.match(grant.guards,/resources.grant/);
+    assert.match(writer.hooks(g.model,allocation,{name:'ExpireStreamAllocation'}).mapEvents,/resources.fail/);
+    assert.match(writer.eventProperty(g.model,allocation,{name:'StreamAllocationReclaimed'}),/streamCapacity/);
+    assert.doesNotMatch(writer.eventProperty(g.model,allocation,{name:'StreamAllocationExpired'}),/streamCapacity/);
+});

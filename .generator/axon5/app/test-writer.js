@@ -502,12 +502,17 @@ ${commandArguments(command, selection)}
         const expectedEvents = asArray(specification.then)
             .map((element) => eventForSpec(this.model, element))
             .filter(Boolean);
+        // Foreign aggregate events describe the triggering workflow, not events replayed by this state.
+        const relatedState = relatedStateForCommand(this.model, slice, specCommand, events);
+        const target = relatedState?.slice ?? slice;
+        const replayable = primaryConcept(target)
+            ? new Set(stateEventsForSlice(this.model, target, events).map(event => event.id ?? event.name))
+            : null;
         const givenEvents = asArray(specification.given)
             .map((element) => eventForSpec(this.model, element))
-            .filter(Boolean);
+            .filter(event => event && (!replayable || replayable.has(event.id ?? event.name)));
         const port = infrastructurePortForCommand(specCommand, events, slice, this.model);
         const commandName = _commandTitle(specCommand.title);
-        const relatedState = relatedStateForCommand(this.model, slice, specCommand, events);
         const includeState = !commandStartsLifecycle(specCommand) || Boolean(relatedState);
         const commandStateTarget = relatedState?.stateTarget ?? stateTargetFor(this.model, slice);
         stateName = commandStateTarget.name;

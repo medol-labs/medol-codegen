@@ -16,7 +16,7 @@ class StreamLeasesTest {
         createdAt = time.minusSeconds(60)
         streamEpoch = 1
         maxInFlightFrames = 2
-        streamPolicy = StreamPolicy(15,1,80,150,StreamBackpressurePolicy.LATEST_ONLY,30,10)
+        streamPolicy = StreamPolicy(15,1,80,150,StreamBackpressurePolicy.LATEST_ONLY,<% if (supervised) { %>StreamRecoveryMode.RESTART,StreamTimeoutPolicy(30,30,30,30,30,30,10)<% if (managed) { %>,StreamResourceRequirement("gpu","test",2),0,10,5<% } %><% } else { %>30,10<% } %>)
     }
     private val lease = StreamAllocationState().apply { leaseExpiresAt = time.plusMinutes(2) }
 
@@ -29,7 +29,7 @@ class StreamLeasesTest {
     }
 
     @Test fun checkpointOrderIsScopedToInputEpoch() {
-        val cp = StreamCheckpoint(1,30,25,20,time)
+        val cp = StreamCheckpoint(1,30,25,20,time<% if (supervised) { %>,null<% } %>)
         StreamLeaseRules.checkpoint(session,lease,cp)
         lease.checkpoint = cp
         val later = cp.copy(checkpointAt = time.plusSeconds(1))
@@ -38,11 +38,11 @@ class StreamLeasesTest {
             assertThrows<IllegalArgumentException> { StreamLeaseRules.checkpoint(session,lease,bad) }
         }
         session.streamEpoch = 2
-        StreamLeaseRules.checkpoint(session,lease,StreamCheckpoint(2,3,2,1,time.plusSeconds(2)))
+        StreamLeaseRules.checkpoint(session,lease,StreamCheckpoint(2,3,2,1,time.plusSeconds(2)<% if (supervised) { %>,null<% } %>))
     }
 
     @Test fun monitoringRequiresOrderedBoundedWindows() {
-        val window = StreamMetricsWindow(1,time.minusSeconds(5),time,100,90,80,10,2,1,1,2,5,10,null,0,time,null)
+        val window = StreamMetricsWindow(1,time.minusSeconds(5),time,100,90,80,10,2,1,1,2,5,10,null,0,time,null<% if (managed) { %>,0<% } %>)
         StreamLeaseRules.metrics(session,lease,window)
         for (bad in listOf(window.copy(windowStartedAt = time),window.copy(rejectedResults = -1),
                 window.copy(inferenceP50Ms = 11),window.copy(queueDepth = 2),window.copy(inFlightFrames = 3),

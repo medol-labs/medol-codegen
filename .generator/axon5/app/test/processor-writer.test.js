@@ -129,3 +129,52 @@ test('scheduled processors filter candidates and advance beyond the first page',
     assert.doesNotMatch(writes[1], /equals = "(READY|WAITING)"/);
     assert.match(writes[1], /todo\.status == "READY" \|\| todo\.status == "WAITING"/);
 });
+
+test('local automation resolves nested fields, optional parents and leaf name collisions', () => {
+    const single = (name, type, optional = false) => ({name, type, optional, cardinality: 'Single'});
+    configureValueTypes([
+        {name: 'Delivery', kind: 'object', fields: [single('address', 'Address', true)]},
+        {name: 'Address', kind: 'object', fields: [single('city', 'String')]}
+    ]);
+    const event = {name: 'Sent', fields: [single('delivery', 'Delivery'), single('city', 'String')]};
+    const command = {title: 'Receive', fields: [
+        {...single('destination', 'String', true), source: {from: ['Sent.delivery.address.city']}},
+        {...single('city', 'String'), source: {from: ['Sent.delivery.missing.city']}}
+    ]};
+    const slice = {name: 'Receive', tags: [], concepts: [], title: 'Receive', context: 'Shipping', readmodels: [], commands: [command], events: []};
+    let output;
+    const writer = {model: {rootPackage: 'example'}, fs: {write: (_, text) => { output = text; }}, _kotlinPath: x => x};
+    processorWriterMethods._writeLocalCommandProcessor.call(writer, 'example', 'shipping', 'receive', 'Processor',
+        'example.Sent', {command, slice}, {event, slice}, {}, slice);
+    assert.match(output, /destination = event\.delivery\.address\?\.city/);
+    assert.match(output, /TODO: provide city/);
+    assert.doesNotMatch(output, /city = event\.city/);
+});
+
+test('retention uses only available due files and supplies a new reason', () => {
+    const field = (name, type) => ({name, type, cardinality: 'Single'});
+    const key = {...field('fileId', 'UUID'), idAttribute: true};
+    const reason = field('expirationReason', 'String');
+    const slice = {
+        context: 'FileUpload', name: 'ExpireFile', title: 'Expire File',
+        readmodels: [{id: 'catalog', name: 'Catalog', title: 'Catalog',
+            fields: [key, field('state', 'File.State'), field('expiresAt', 'DateTime'), reason]}],
+        commands: [{id: 'expire', name: 'ExpireFile', title: 'Expire File',
+            fields: [key, {...field('expiredAt', 'DateTime'), source: {from: ['Catalog.expiresAt']}}, reason]}],
+    };
+    const model = {rootPackage: 'tech.medo', contexts: [{name: slice.context}], slices: [slice],
+        capabilityImports: [{name: 'FileUpload'}]};
+    const dependencies = [
+        {direction: 'INBOUND', elementType: 'READMODEL', id: 'catalog'},
+        {direction: 'OUTBOUND', elementType: 'COMMAND', id: 'expire'},
+    ];
+    let code;
+    const writer = {...processorWriterMethods, model, _kotlinPath: p => p, fs: {write: (_, value) => { code = value; }}};
+    const generate = metadata => writer._writeTodoProcessor(slice, {name: 'Retention', dependencies, metadata});
+    generate({condition: 'expiresAt <= nowUtc', condition2: 'state == "Available"'});
+    assert.match(code, /lessThanOrEqual = java.time.LocalDateTime.now/);
+    assert.match(code, /todo\.state\?\.name == "Available"/);
+    assert.match(code, /expiredAt = todo\.expiresAt!!, expirationReason = "Retention window elapsed\."/);
+    assert.doesNotMatch(code, /todo\.expirationReason|expirationReason = StringFilter|TODO|if \(false\)/);
+    assert.throws(() => generate({condition: 'fileExpired == true'}), /Retention.*Catalog.fileExpired/);
+});

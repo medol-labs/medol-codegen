@@ -1,3 +1,4 @@
+const fileUpload = require('./file-upload-runtime');
 const inference = require('./model-inference-writer');
 const {recordJourneyOperation, journeyField} = require('./journey-interface');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
@@ -681,7 +682,7 @@ ${handlers}
 
     _writeCommandResource(packageName, context, slicePackage, slice, selection) {
         const resourceName = `${pascal(slice.name)}Resource`;
-        if (inference.internal(this.model, slice)) {
+        if (inference.internal(this.model, slice) || fileUpload.internal(this.model, slice)) {
             this.fs.delete(this._kotlinPath(`${context}/${slicePackage}/${resourceName}.kt`));
             return;
         }
@@ -1492,4 +1493,4 @@ class ${executorClassName}(
     },
 };
 
-module.exports = {commandWriterMethods};
+module.exports = {commandWriterMethods, eligibilityGuardsForCommand};

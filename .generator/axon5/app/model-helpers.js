@@ -510,6 +510,13 @@ function outboundEvents(command, events) {
     return inferred.length > 0 ? inferred : events.slice(0, 1);
 }
 
+// A mixed transition may retain its first state but return to it from other states.
+function isSelfTransition(transition) {
+    if (!transition?.to) return false;
+    const sources = transition.fromStates?.length ? transition.fromStates : [transition.from];
+    return sources.every(source => source === transition.to);
+}
+
 function transitionForCommand(model, command) {
     const transitions = model.transitions ?? [];
     if (command.id) {
@@ -1036,6 +1043,7 @@ module.exports = {
     derivedEventTagProperty,
     relatedEventsForSlice,
     outboundEvents,
+    isSelfTransition,
     transitionForCommand,
     commandStartsLifecycle,
     conceptStateEnumName,

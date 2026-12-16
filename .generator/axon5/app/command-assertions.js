@@ -1,4 +1,4 @@
-const {valueTypeForField} = require('./model-helpers');
+const {constant, valueTypeForField} = require('./model-helpers');
 const {resolvedBaseType} = require('../../common/util/value-types');
 
 const numeric = new Set(['int', 'integer', 'long', 'float', 'double', 'number', 'decimal', 'bigdecimal']);
@@ -41,7 +41,7 @@ function operand(token, command, model, slice) {
     const base = `${state ? 'state' : 'command'}.${field.name}`;
     const nullable = state || field.optional;
     const access = valueType?.kind === 'scalar' ? `${base}${nullable ? '?' : ''}.value` : base;
-    return {expression: access, kind: numeric.has(type) ? 'numeric' : type, nullable};
+    return {expression: access, enumValues: valueType?.kind === 'enum' ? valueType.values : undefined, kind: numeric.has(type) ? 'numeric' : type, nullable};
 }
 
 function renderCommandAssertions(model, slice, command, options = {}) {
@@ -58,6 +58,14 @@ function renderCommandAssertions(model, slice, command, options = {}) {
         if (owners.length && owners.every(owner => owner !== command.name && slice.commands?.some(item => item.name === owner))) return '';
         const left = operand(leftToken, command, model, slice);
         const right = operand(rightToken, command, model, slice);
+        for (const [field, literal, token] of [[left, right, rightToken], [right, left, leftToken]]) {
+            if (!field.enumValues || !token.startsWith('"')) continue;
+            const value = JSON.parse(token);
+            if (!field.enumValues.includes(value)) throw new Error(`Unknown enum literal: ${token}`);
+            field.expression += field.nullable ? '?.name' : '.name';
+            field.kind = 'string';
+            literal.expression = kotlinString(constant(value));
+        }
         let predicate;
         if (left.kind === 'numeric' && right.kind === 'numeric') {
             const decimal = value => value.literal ? value.expression : `java.math.BigDecimal(${value.expression}.toString())`;

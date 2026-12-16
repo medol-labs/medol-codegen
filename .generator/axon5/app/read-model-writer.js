@@ -37,6 +37,7 @@ const {
     derivedEventTagProperty,
     relatedEventsForSlice,
     outboundEvents,
+    isSelfTransition,
     transitionForCommand,
     conceptStateEnumName,
     stateEnumEntry,
@@ -3177,7 +3178,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
         const stateChange = ownerSlice?.stateChange?.eventId === event.id ? ownerSlice.stateChange : undefined;
         const stateTransition = (this.model.transitions ?? []).find((transition) => transition.event?.id === event.id);
         const concept = ownerSlice?.concepts?.[0];
-        if (!stateChange || !concept || stateTransition?.from === stateTransition?.to) {
+        if (!stateChange || !concept || !stateTransition || isSelfTransition(stateTransition)) {
             return assignments;
         }
         const field = readmodel.fields.find((candidate) => candidate.type === `${concept}.State`);
@@ -3212,6 +3213,12 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
         };
 
         for (const field of readmodel.fields ?? []) {
+            if (field.type === 'DateTime' && field.source?.from?.includes(`${event.name}.metadata.timestamp`)) {
+                assignments.push({fieldName: field.name, code: `entity.${field.name} = eventTime(message)`, usesEventTime: true});
+                assignedFieldNames.add(field.name);
+                continue;
+            }
+            if (field.source?.kind === 'direct') continue;
             if (field.cardinality !== 'Multiple' || assignedFieldNames.has(field.name)) {
                 continue;
             }
@@ -3234,7 +3241,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
             }
         }
 
-        if (stateChange?.to && stateTransition?.from !== stateTransition?.to) {
+        if (stateChange?.to && stateTransition && !isSelfTransition(stateTransition)) {
             for (const field of readmodel.fields ?? []) {
                 if (assignedFieldNames.has(field.name) || field.type !== 'Boolean' || field.cardinality === 'Multiple') {
                     continue;
@@ -3273,7 +3280,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
             }
         }
 
-        if (stateChange?.to && stateTransition?.from !== stateTransition?.to) {
+        if (stateChange?.to && stateTransition && !isSelfTransition(stateTransition)) {
             const statusField = bestSemanticFieldMatch(event, (readmodel.fields ?? []).filter((field) =>
                 !assignedFieldNames.has(field.name)
                 && isStringStatusField(field)

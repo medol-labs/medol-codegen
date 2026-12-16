@@ -50,3 +50,15 @@ test('a single modeled rejection supplies its reason, conflicting scenarios do n
     assert.ok(render([spec]).includes('message = ' + JSON.stringify(spec.then.description)));
     assert.ok(render([spec, {...spec, then: {...spec.then, description: 'Different reason'}}]).includes('message = "Command validation failed."'));
 });
+
+test('enum guards validate literals and compare nullable state by enum name', () => {
+    configureValueTypes([{name: 'Grade', kind: 'enum', values: ['PASS', 'FAIL']}]);
+    try {
+        const slice = {context: 'Review', concepts: ['Check'], events: [{fields: [{name: 'grade', type: 'Grade'}]}]};
+        const render = value => renderCommandAssertions({slices: [slice]}, {
+            ...slice, specifications: [{expressions: [`assert Check.grade == "${value}"`]}]
+        }, {name: 'Approve'});
+        assert.match(render('PASS'), /state.grade\?\.name == "PASS"/);
+        assert.throws(() => render('UNKNOWN'), /Unknown enum literal/);
+    } finally { configureValueTypes([]); }
+});

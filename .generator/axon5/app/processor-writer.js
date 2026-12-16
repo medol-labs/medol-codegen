@@ -1,3 +1,4 @@
+const fileUpload = require('./file-upload-runtime');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 /*
  * Copyright (c) 2025 Nebulit GmbH
@@ -20,7 +21,7 @@ const {
     uniqueBy
 } = require('./model-helpers');
 const {automationProcessingGroup, integrationProcessingGroup} = require('./axon-processing');
-const {contextPackage, valueTypeImport} = require('../../common/util/value-types');
+const {contextPackage, findValueType, valueTypeImport} = require('../../common/util/value-types');
 const {_commandTitle, _eventTitle, _readmodelTitle, _sliceTitle} = require('../../common/util/naming');
 const {isCriteriaField, criteriaFilterType} = require('./read-model-writer');
 const {tenantScoped} = require('./tenant-support');
@@ -94,17 +95,35 @@ function dependency(processor, direction, elementType) {
     );
 }
 
-function sourceFieldMatch(field, sourceFields) {
-    const source = field.source?.from?.find((name) => {
-        const sourceField = sourceFields.get(String(name).split('.').pop());
-        return sourceField && fieldsCompatible(field, sourceField);
-    });
-    const sourceName = source ? String(source).split('.').pop() : field.name;
-    const sourceField = sourceFields.get(sourceName);
-    if (sourceField && fieldsCompatible(field, sourceField)) {
-        return {sourceName, sourceField};
+function sourceFieldMatch(field, sourceFields, elementName, readModelSource = false) {
+    const paths = field.source?.from ?? [];
+    const specific = paths.filter(path => path.startsWith(`${elementName}.`));
+    const candidates = specific.length ? specific : paths;
+    for (const path of candidates) {
+        const parts = path.split('.');
+        if (parts.length > 1) {
+            if (parts.length > 2 && parts[0] !== elementName) continue;
+            parts.shift();
+        }
+        let sourceName = parts.shift();
+        let sourceField = sourceFields.get(sourceName);
+        let nullable = false;
+        let root = true;
+        for (const part of parts) {
+            if (!sourceField || sourceField.cardinality === 'Many') return null;
+            nullable ||= sourceFieldNullable(sourceField, root && readModelSource);
+            sourceName += (nullable ? '?.' : '.') + part;
+            sourceField = findValueType(sourceField.type)?.fields?.find(child => child.name === part);
+            root = false;
+        }
+        if (sourceField && fieldsCompatible(field, sourceField)) {
+            return {sourceName, sourceField: nullable ? {...sourceField, optional: true} : sourceField};
+        }
     }
-    return null;
+    // An explicit nested path must never bind a similarly named top-level field.
+    if (candidates.some(path => path.split('.').length > 2)) return null;
+    const sourceField = sourceFields.get(field.name);
+    return sourceField && fieldsCompatible(field, sourceField) ? {sourceName: field.name, sourceField} : null;
 }
 
 function fanOutFieldExpression(field, fanOut) {
@@ -121,14 +140,15 @@ function sourceFieldNullable(field, readModelSource = false) {
     return readModelSource && field.cardinality !== 'Many';
 }
 
-function commandExpression(command, sourceElement, sourceParameter = 'event', selection = {fields: []}, readModelSource = false, fanOut = null) {
+function commandExpression(command, sourceElement, sourceParameter = 'event', selection = {fields: []}, readModelSource = false, fanOut = null, defaults = {}) {
     const sourceFields = new Map((sourceElement.fields ?? []).map((field) => [field.name, field]));
     const args = commandFieldsWithSelection(command, selection).flatMap((field) => {
+        if (Object.hasOwn(defaults, field.name)) return [`${field.name} = ${defaults[field.name]}`];
         const fanOutExpression = fanOutFieldExpression(field, fanOut);
         if (fanOutExpression) {
             return [`${field.name} = ${fanOutExpression}`];
         }
-        const match = sourceFieldMatch(field, sourceFields);
+        const match = sourceFieldMatch(field, sourceFields, sourceElement.name, readModelSource);
         if (match) {
             const value = sourceFieldNullable(match.sourceField, readModelSource) && !field.optional
                 ? `${sourceParameter}.${match.sourceName}!!`
@@ -155,7 +175,7 @@ function fanOutSourceExpression(processor, sourceElement, sourceParameter = 'eve
 function requiredSourcePredicates(command, sourceElement, sourceParameter = 'todo', selection = {fields: []}, readModelSource = false) {
     const sourceFields = new Map((sourceElement.fields ?? []).map((field) => [field.name, field]));
     return commandFieldsWithSelection(command, selection)
-        .map((field) => ({field, match: sourceFieldMatch(field, sourceFields)}))
+        .map((field) => ({field, match: sourceFieldMatch(field, sourceFields, sourceElement.name, readModelSource)}))
         .filter(({field, match}) => match && sourceFieldNullable(match.sourceField, readModelSource) && !field.optional)
         .map(({match}) => `${sourceParameter}.${match.sourceName} != null`);
 }
@@ -163,35 +183,41 @@ function requiredSourcePredicates(command, sourceElement, sourceParameter = 'tod
 function payloadExpression(command, event, eventParameter = 'event') {
     const eventFields = new Map((event.fields ?? []).map((field) => [field.name, field]));
     const args = commandFieldsWithSelection(command, {fields: []}).flatMap((field) => {
-        const source = field.source?.from?.find((name) => {
-            const sourceField = eventFields.get(String(name).split('.').pop());
-            return sourceField && fieldsCompatible(field, sourceField);
-        });
-        const sourceName = source ? String(source).split('.').pop() : field.name;
-        const sourceField = eventFields.get(sourceName);
-        const value = sourceField && fieldsCompatible(field, sourceField)
-            ? `${eventParameter}.${sourceName}`
+        const match = sourceFieldMatch(field, eventFields, event.name);
+        if (!match && field.generated) return [];
+        const value = match
+            ? `${eventParameter}.${match.sourceName}${match.sourceField.optional && !field.optional ? '!!' : ''}`
             : `${fallbackValue(field)} /* TODO: provide ${field.name} */`;
-        if (!sourceField && field.generated) return [];
         return [`${field.name} = ${value}`];
     });
     return `${commandRequestClass(command)}(${args.join(', ')})`;
 }
 
 function conditionExpression(processor, sourceElement, sourceParameter = 'todo') {
-    const expression = processor.metadata?.condition;
-    if (!expression) return 'true';
-    const fieldNames = new Set((sourceElement.fields ?? []).map((field) => field.name));
-    let unresolved = false;
-    const rendered = String(expression).replace(/\b[A-Za-z_][A-Za-z0-9_]*\b/g, (token) => {
-        if (token === 'true' || token === 'false' || token === 'null') return token;
-        if (fieldNames.has(token)) return `${sourceParameter}.${token}`;
-        if (/^[A-Z][A-Z0-9_]*$/.test(token)) return `"${token}"`;
-        unresolved = true;
-        return token;
-    });
-    if (unresolved) return 'false';
-    return rendered;
+    const conditions = Object.entries(processor.metadata ?? {})
+        .filter(([key, value]) => /^condition\d*$/.test(key) && value)
+        .map(([, value]) => String(value));
+    if (!conditions.length) return 'true';
+    const fields = new Map((sourceElement.fields ?? []).map(field => [field.name, field]));
+    const render = expression => {
+        const deadline = expression.match(/^([A-Za-z_]\w*)\s*<=\s*nowUtc$/);
+        if (deadline && sourceParameter === 'todo' && fields.get(deadline[1])?.type === 'DateTime') {
+            return `todo.${deadline[1]}?.let { !it.isAfter(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)) } == true`;
+        }
+        return expression.replace(/"(?:\\.|[^"\\])*"|\b[A-Za-z_]\w*\b/g, (token, offset) => {
+            if (token.startsWith('"')) return token.replaceAll('$', '\\$');
+            if (['true', 'false', 'null'].includes(token)) return token;
+            const field = fields.get(token);
+            if (field) {
+                const enumField = findValueType(field.type)?.kind === 'enum';
+                const suffix = field.type?.endsWith('.State') || enumField ? '?.name' : '';
+                return `${sourceParameter}.${token}${suffix}`;
+            }
+            if (/^[A-Z][A-Z0-9_]*$/.test(token) && /(?:==|!=)\s*$/.test(expression.slice(0, offset))) return `"${token}"`;
+            throw new Error(`Automation ${processor.name}: unknown condition field ${sourceElement.name}.${token}`);
+        });
+    };
+    return conditions.length === 1 ? render(conditions[0]) : conditions.map(c => `(${render(c)})`).join(' && ');
 }
 
 function todoCondition(processor, readmodel) {
@@ -216,14 +242,16 @@ function todoCriteria(readmodel, expression, requiredPredicates) {
     terms.push(...requiredPredicates.map((predicate) => predicate.replace(/^todo\./, '')));
     const criteria = new Map();
     for (const term of terms) {
-        const match = term.trim().match(/^([A-Za-z_]\w*)\s*(==|!=|<=|>=|<|>)\s*(null|true|false|[A-Z][A-Z0-9_]*|-?\d+)$/);
+        const match = term.trim().match(/^([A-Za-z_]\w*)\s*(==|!=|<=|>=|<|>)\s*(null|true|false|nowUtc|[A-Z][A-Z0-9_]*|-?\d+)$/);
         if (!match) continue;
         const [, name, operator, literal] = match;
         const field = fields.get(name);
         if (!field) continue;
         const type = criteriaFilterType(field);
         let assignment;
-        if (literal === 'null' && (operator === '==' || operator === '!=')) {
+        if (literal === 'nowUtc' && operator === '<=' && field.type === 'DateTime') {
+            assignment = 'lessThanOrEqual = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)';
+        } else if (literal === 'null' && (operator === '==' || operator === '!=')) {
             assignment = `specified = ${operator === '!='}`;
         } else if (operator === '==' && type === 'BooleanFilter' && /^(true|false)$/.test(literal)) {
             assignment = `equals = ${literal}`;
@@ -476,7 +504,10 @@ class ${className}(
         const commandImport = `${this.model.rootPackage}.${contextPackage(commandRef.slice.context)}.${_sliceTitle(commandRef.slice.title)}.${commandClass}`;
         const commandFields = commandFieldsWithSelection(command, selection);
         const fieldImports = kotlinFieldImports(commandFields, this.model.rootPackage);
-        const requiredPredicates = requiredSourcePredicates(command, readmodelRef.readmodel, 'todo', selection, true);
+        const defaults = fileUpload.scheduledArguments(this.model, commandRef.slice, command);
+        const requiredPredicates = requiredSourcePredicates({
+            ...command, fields: command.fields.filter(field => !Object.hasOwn(defaults, field.name))
+        }, readmodelRef.readmodel, 'todo', selection, true);
         const condition = [`(${todoCondition(processor, readmodelRef.readmodel)})`, ...requiredPredicates].join(' && ');
         const criteria = todoCriteria(readmodelRef.readmodel, processor.metadata?.condition, requiredPredicates);
         const ids = readmodelRef.readmodel.fields.filter((field) => field.idAttribute);
@@ -515,7 +546,7 @@ ${criteria.join('\n')}
             val page = repository.findAllByCriteria(criteria, pageable)
             page.content.asSequence()
                 .filter { todo -> ${condition} }
-                .mapTo(commands) { todo -> ${commandExpression(command, readmodelRef.readmodel, 'todo', selection, true)} }
+                .mapTo(commands) { todo -> ${commandExpression(command, readmodelRef.readmodel, 'todo', selection, true, null, defaults)} }
             pageable = pageable.next()
         } while (page.hasNext())
         commands.forEach { commandGateway.send(it) }

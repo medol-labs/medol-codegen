@@ -36,6 +36,7 @@ const {
     derivedEventTagProperty,
     relatedEventsForSlice,
     outboundEvents,
+    isSelfTransition,
     transitionForCommand,
     commandStartsLifecycle,
     conceptStateEnumName,
@@ -243,7 +244,7 @@ ${properties}${require('./model-integration-writer').eventProperty(this.model,ev
             const stateTransition = transitionByEventId.get(event.id);
             const assignments = [
                 ...(require('./model-integration-writer').snapshot(this.model,slice,event) ? ['        modelRoute = event.modelRoute'] : []),
-                ...(hasConceptState && stateTransition && (stateTransition.from !== stateTransition.to || this.model.scheduling?.context === slice.context) && !transition && conceptHasState(this.model, slice.context, concept, stateTransition.to) ? [`        currentState = ${stateEnumName}.${stateEnumEntry(stateTransition.to)}`] : []),
+                ...(hasConceptState && stateTransition && (!isSelfTransition(stateTransition) || this.model.scheduling?.context === slice.context) && !transition && conceptHasState(this.model, slice.context, concept, stateTransition.to) ? [`        currentState = ${stateEnumName}.${stateEnumEntry(stateTransition.to)}`] : []),
                 ...event.fields
                     .filter((field) => !(transition?.keyField && field.name === transition.keyField))
                     .map((field) => require('./scheduling-writer').stateAssignment(this, slice, event, field) ?? `        ${field.name} = event.${field.name}`),

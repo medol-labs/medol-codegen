@@ -97,3 +97,22 @@ test('assertion rejection does not seed a unique reservation with the invalid co
         configureValueTypes([]);
     }
 });
+
+test('unseeded mandatory UUID selectors exercise the missing selection guard only in fallback tests', () => {
+    const field = {name: 'entryId', type: 'UUID', source: {kind: 'direct', from: ['EntryCatalog.entryId']}};
+    const command = {id: 'create', name: 'CreateItem', title: 'Create Item', startsLifecycle: true, fields: [field]};
+    const event = {id: 'created', name: 'ItemCreated', title: 'Item Created', fields: [field]};
+    const slice = {name: 'CreateItem', title: 'Create Item', context: 'Items', commands: [command], events: [event]};
+    const catalog = {name: 'EntryCatalog', title: 'Entry Catalog', context: 'Items', commands: [], events: [],
+        readmodels: [{name: 'EntryCatalog', title: 'Entry Catalog',
+            fields: [{name: 'entryId', type: 'UUID', idAttribute: true}, {name: 'state', type: 'Entry.State'}],
+            eligibility: [{operator: 'AND', conditions: [{left: 'Entry.state', operator: '==', right: 'Active'}]}]}]};
+    const writer = Object.assign({model: {rootPackage: 'sample.app', slices: [slice, catalog]}}, testWriterMethods);
+    const render = () => writer._sliceIntegrationTests(slice, {fields: [], tags: []}, [event])[0].body;
+    assert.match(render(), /SELECTION_NOT_ELIGIBLE/);
+    field.optional = true;
+    assert.doesNotMatch(render(), /assertThrows/);
+    field.optional = false;
+    slice.specifications = [{title: 'Existing entry', when: [{id: 'create'}], then: [{id: 'created'}]}];
+    assert.doesNotMatch(render(), /assertThrows/);
+});

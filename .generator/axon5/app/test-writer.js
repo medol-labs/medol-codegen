@@ -25,6 +25,7 @@ const {
     stateEnumEntry,
     transitionForCommand
 } = require('./model-helpers');
+const {eligibilityGuardsForCommand} = require('./command-writer');
 const {infrastructurePortForCommand, resultFieldsForEvent} = require('./infrastructure-port-writer');
 const {_commandTitle, _eventTitle} = require('../../common/util/naming');
 const {tenantScoped, tenantTestFixture} = require('./tenant-support');
@@ -123,6 +124,10 @@ function literalFromExample(field, example) {
 function testValue(field) {
     if (field.cardinality === 'Multiple') return 'emptyList()';
     if (field.example !== undefined && field.example !== '') {
+        const type = valueTypeForField(field);
+        if (type?.kind === 'enum' && type.values.includes(field.example)) {
+            return `${type.name}.${constant(field.example)}`;
+        }
         const literal = literalFromExample(field, field.example);
         if (literal) return literal;
     }
@@ -442,14 +447,26 @@ ${tests.map((test) => tenantScoped(this.model, slice.context)
             }))
             .filter((item) => item.outputs.length > 0)
             .slice(0, 1)
-            .map(({command, outputs}) => this._renderSliceIntegrationTest(
-                `${command.name} integration`,
-                command,
-                selection
-            ));
+            .map(({command}) => {
+                // An unseeded projection cannot contain a newly generated lookup UUID.
+                // Keep explicit success scenarios on their normal dispatch path.
+                const missingSelection = eligibilityGuardsForCommand(this.model, command, slice, this)
+                    .some(({lookupField}) => !lookupField.optional && lookupField.type === 'UUID'
+                        && !lookupField.example && testValue(lookupField) === 'java.util.UUID.randomUUID()');
+                return this._renderSliceIntegrationTest(
+                    command.name + (missingSelection ? ' rejects missing selection' : ' integration'),
+                    command, selection, missingSelection
+                );
+            });
     },
 
-    _renderSliceIntegrationTest(title, command, selection) {
+    _renderSliceIntegrationTest(title, command, selection, missingSelection = false) {
+        const dispatch = 'commandGateway.send(command).getResultMessage().join()';
+        const assertion = missingSelection ? `val failure = org.junit.jupiter.api.assertThrows<java.util.concurrent.CompletionException> {
+            ${dispatch}
+        }
+        val rejection = failure.cause as ${this.model.rootPackage}.shared.domain.CommandRejectedException
+        org.junit.jupiter.api.Assertions.assertEquals("SELECTION_NOT_ELIGIBLE", rejection.code)` : dispatch;
         const commandName = _commandTitle(command.title);
         return {
             command,
@@ -460,7 +477,7 @@ ${tests.map((test) => tenantScoped(this.model, slice.context)
 ${commandArguments(command, selection)}
         )
 
-        commandGateway.send(command).getResultMessage().join()
+        ${assertion}
     }`
         };
     },

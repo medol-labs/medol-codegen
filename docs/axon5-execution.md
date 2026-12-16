@@ -123,3 +123,11 @@ REPEATED_UNARY 选择 Invoke，NATIVE_STREAM 选择 Stream。目录解析版本�
 导入完整的流式能力目录后，目录入口从事件溯源的 StreamingCatalog 读取启用中的能力，核对输入输出格式、状态依赖与处理策略，并采用该能力的 operation 和 schemaDigest。手工绑定仍需提供匹配的 DefineStreamingBindingService，返回结果须与目录一致。旧版仅定义绑定的导出契约保留原有端口路径。激活时再次检查已发布的路由及独占状态，禁用时允许服务已退役。定义、激活和禁用事件均保留冻结路由。后续会话负责实际预热、连接、容量分配及每次执行的版本核对。
 
 生成样例后运行 `./mvnw -Dtest=ModelStreamingRoutesTest,ModelDirectoryTest,DefineStreamingBindingDecisionTest test`。ModelDirectoryTest 在本机回环地址启动 HTTP 服务。
+
+## 流式会话控制
+
+生成的 StreamingSessionFactory 使用可信元数据中的 userId 和事件溯源目录。应用提供唯一的 StreamingSourceAuthorizer 校验 caller、streamId、capabilityId 与 inputFormat。仅允许已授权且格式匹配的来源。多用户项目需导入 data-access 以启用两个会话视图的调用者过滤。
+
+用户可创建会话、启动、暂停、恢复和停止。创建按 callerScope 与 requestId 去重，所有控制操作校验所有者及控制版本。RequestInitialStreamAllocationProcessor 禁止重放，重复申请不会重新分配标识。工作端根据当前申请事件携带的 controlRevision 填写 expectedRevision，授权通过后使用内部命令网关确认。工作端需独立验证资源租约与外部操作完成证据。
+
+在仅导入 ModelIntegration 和 ModelStreamingInference 的样例中运行 `./mvnw '-Dtest=StreamingBindingFlowTest' test` 可验证授权、幂等、资源申请、控制回执和清理。测试使用 H2、内存事件存储和模拟回执，不启动真实模型服务。

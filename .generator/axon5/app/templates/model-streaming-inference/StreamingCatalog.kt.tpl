@@ -44,7 +44,7 @@ class StreamingCatalog @EntityCreator constructor() {
 
     fun newCapability(id: UUID) = require(id !in definitions) { "Capability ID already used" }
 
-    private fun capability(id: UUID): StreamingCapabilityDefinedEvent {
+    fun capability(id: UUID): StreamingCapabilityDefinedEvent {
         require(id in enabled) { "Streaming capability is disabled or unknown" }
         return requireNotNull(definitions[id])
     }

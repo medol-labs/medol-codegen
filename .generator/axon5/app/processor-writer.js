@@ -598,7 +598,7 @@ import org.axonframework.messaging.core.annotation.Namespace
 import org.springframework.stereotype.Component
 
 @Namespace("${automationProcessingGroup(slice)}")
-${require('./model-inference-writer').enabled(this.model, slice) ? '@org.axonframework.messaging.eventhandling.replay.annotation.DisallowReplay\n' : ''}@Component
+${(require('./model-inference-writer').enabled(this.model, slice) || (slice.context === 'ModelStreamingInference' && require('./model-streaming-inference-writer').enabled(this.model))) ? '@org.axonframework.messaging.eventhandling.replay.annotation.DisallowReplay\n' : ''}@Component
 class ${processorClass}(private val commandGateway: CommandGateway) {
     @EventHandler
     fun on(event: ${eventClassName(eventImport)}${this.model.tenancy ? ', message: org.axonframework.messaging.eventhandling.EventMessage' : ''}): java.util.concurrent.CompletableFuture<*> =

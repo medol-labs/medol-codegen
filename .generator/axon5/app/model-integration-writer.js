@@ -40,7 +40,7 @@ function aiPort(model, slice, command) {
 
 function needsDirectory(model, slice, command) {
     const contract = local(model);
-    return contract && ((contract.streaming && slice.context === 'ModelStreamingInference' && command.name === 'ActivateStreamingBinding') ||
+    return contract && ((contract.streaming && slice.context === 'ModelStreamingInference' && ['ActivateStreamingBinding','CreateStreamingInferenceSession'].includes(command.name)) ||
         slice.context === 'ModelIntegration' || aiPort(model,slice,command) ||
         (contract.inference && slice.context === 'ModelInference' && ['ActivateBinding','CreateInferenceTask'].includes(command.name)));
 }
@@ -87,6 +87,9 @@ function decorate(model,slice,command,base) {
         const event = name === 'ActivateStreamingBinding' ? 'StreamingBindingActivated' : 'StreamingBindingDisabled';
         base.mapEvents = `.map { if (it is ${model.rootPackage}.modelstreaminginference.events.${event}Event) it.copy(modelRoute = state.modelRoute) else it }`;
     }
+    if (slice.context === 'ModelStreamingInference' && local(model)?.streaming && name === 'CreateStreamingInferenceSession') {
+        base.mapEvents = `.map { if (it is ${model.rootPackage}.modelstreaminginference.events.StreamingInferenceSessionCreatedEvent) it.copy(modelRoute = selectedBinding.modelRoute) else it }`;
+    }
     if (!needsDirectory(model,slice,command)) return base;
     const runtime = model.rootPackage + '.modelintegration.runtime';
     const type = runtime + '.ModelDirectory';
@@ -103,8 +106,10 @@ function decorate(model,slice,command,base) {
     }[name] : slice.context === 'ModelInference' ? {
         ActivateBinding:'state.modelRoute?.let { routes.active(directory, it) }',
         CreateInferenceTask:'val selectedRoute = catalog.route(command.operation)?.also { routes.active(directory, it) }'
-    }[name] : slice.context === 'ModelStreamingInference' && name === 'ActivateStreamingBinding'
-        ? 'state.modelRoute?.let { routes.active(directory, it) }' : null;
+    }[name] : slice.context === 'ModelStreamingInference' ? {
+        ActivateStreamingBinding:'state.modelRoute?.let { routes.active(directory, it) }',
+        CreateStreamingInferenceSession:'selectedBinding.modelRoute?.let { routes.active(directory, it) }'
+    }[name] : null;
     if (guard) {
         if (guard.includes('routes.')) base.constructorParam = ',\n    private val routes: ' + runtime + '.ModelRouteResolver';
         base.guards = (base.guards ?? '') + '        ' + guard + '\n';

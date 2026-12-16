@@ -121,3 +121,28 @@ test('observation deadlines and trusted hints are opt-in with the service class 
     assert.match(g.writes.get(worker), /class InferenceObservationHints/);
     assert.doesNotMatch(g.writes.get(worker), /@RestController|@PostMapping/);
 });
+
+test('streaming confirmations stay inside the backend while owner controls check trusted identity', () => {
+    const internal = ['RequestSessionAllocation','ConfirmSessionReady','ConfirmStreamingSessionStarted',
+        'ConfirmStreamingSessionPaused','ConfirmStreamingSessionResumed','BeginStreamReconnection',
+        'ConfirmStreamReconnected','ConfirmStreamingSessionStopped','FailStreamingSession','ConfirmSessionReleased'];
+    const controls = ['StartStreamingSession','PauseStreamingSession','ResumeStreamingSession','StopStreamingSession'];
+    const create = 'CreateStreamingInferenceSession';
+    const context = 'ModelStreamingInference';
+    const model = {rootPackage:'demo',capabilityImports:[{name:context}],slices:
+        ['DefineStreamingCapability',create,...controls,...internal].map(name => ({
+            context,name,title:name,commands:[{id:name,name,title:name,fields:[]}],readmodels:[],events:[]
+        }))};
+    const choices = buildCommandChoices(model).map(choice => choice.value);
+    assert.deepEqual(choices.sort(), ['DefineStreamingCapability',create,...controls].sort());
+    for (const slice of model.slices) {
+        assert.equal(inference.internal(model,slice), internal.includes(slice.name));
+        const hook = inference.hooks(model,slice,slice.commands[0]);
+        if (controls.includes(slice.name)) assert.match(hook.guards,/metadata.*userId[\s\S]*callerScope == caller/);
+        if (slice.name === create) {
+            assert.match(hook.guards,/requests.previous[\s\S]*catalog.resolve/);
+            assert.equal(hook.echo,true);
+        }
+    }
+    assert.equal(buildCommandChoices({...model,capabilityImports:[]}).length, model.slices.length);
+});

@@ -22,6 +22,30 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import java.util.concurrent.CompletionException
 
+<% if (sessions) { -%>
+import java.util.UUID
+import org.axonframework.messaging.core.Metadata
+import org.springframework.boot.test.context.TestConfiguration
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Import
+import <%= rootPackage %>.modelstreaminginference.streamingsessiondetail.StreamingSessionDetailReadModelRepository
+import <%= rootPackage %>.modelstreaminginference.beginstreamreconnection.BeginStreamReconnectionCommand
+import <%= rootPackage %>.modelstreaminginference.confirmsessionready.ConfirmSessionReadyCommand
+import <%= rootPackage %>.modelstreaminginference.confirmsessionreleased.ConfirmSessionReleasedCommand
+import <%= rootPackage %>.modelstreaminginference.confirmstreamreconnected.ConfirmStreamReconnectedCommand
+import <%= rootPackage %>.modelstreaminginference.confirmstreamingsessionpaused.ConfirmStreamingSessionPausedCommand
+import <%= rootPackage %>.modelstreaminginference.confirmstreamingsessionresumed.ConfirmStreamingSessionResumedCommand
+import <%= rootPackage %>.modelstreaminginference.confirmstreamingsessionstarted.ConfirmStreamingSessionStartedCommand
+import <%= rootPackage %>.modelstreaminginference.confirmstreamingsessionstopped.ConfirmStreamingSessionStoppedCommand
+import <%= rootPackage %>.modelstreaminginference.createstreaminginferencesession.CreateStreamingInferenceSessionCommand
+import <%= rootPackage %>.modelstreaminginference.failstreamingsession.FailStreamingSessionCommand
+import <%= rootPackage %>.modelstreaminginference.pausestreamingsession.PauseStreamingSessionCommand
+import <%= rootPackage %>.modelstreaminginference.resumestreamingsession.ResumeStreamingSessionCommand
+import <%= rootPackage %>.modelstreaminginference.startstreamingsession.StartStreamingSessionCommand
+import <%= rootPackage %>.modelstreaminginference.stopstreamingsession.StopStreamingSessionCommand
+
+@Import(StreamingBindingFlowTest.Sources::class)
+<% } -%>
 @SpringBootTest(properties = [
     "medol.model-integration.targets.anonymous.urls=https://fixture.example",
     "spring.docker.compose.enabled=false", "spring.flyway.enabled=false",
@@ -31,10 +55,21 @@ import java.util.concurrent.CompletionException
     "axon.axonserver.event-store.enabled=false", "medol.axon.event-storage=inmemory"
 ])
 class StreamingBindingFlowTest @Autowired constructor(
+<% if (sessions) { -%>
+    private val sessions: StreamingSessionDetailReadModelRepository,
+<% } -%>
     private val gateway: CommandGateway,
     private val bindings: StreamingBindingCatalogReadModelRepository,
     private val capabilities: StreamingCapabilityCatalogReadModelRepository
 ) {
+<% if (sessions) { -%>
+    @TestConfiguration
+    class Sources {
+        @Bean fun authorizer() = StreamingSourceAuthorizer { _, stream, _, format ->
+            stream != UUID(0,0) && format == "application/json"
+        }
+    }
+<% } -%>
     private fun awaitProjection(check: () -> Boolean) {
         repeat(150) {
             if (check()) return
@@ -80,8 +115,60 @@ class StreamingBindingFlowTest @Autowired constructor(
         awaitState(two,"Draft")
         send(ActivateStreamingBindingCommand(one.bindingId))
         awaitState(one,"Active")
+<% if (sessions) { -%>
+        val caller = UUID.randomUUID()
+        val metadata = Metadata.from(mapOf("userId" to caller.toString()))
+        val source = UUID.randomUUID()
+        fun owner(cmd: Any) = gateway.send(cmd,metadata).resultMessage.join()
+        val request = CreateStreamingInferenceSessionCommand(requestId = UUID.randomUUID(),streamId = source,capabilityId = d.capabilityId)
+        val id = request.sessionId
+        assertThrows<CompletionException> { owner(request.copy(streamId = UUID(0,0))) }
+        owner(request)
+        fun awaitSession(expected: String, revision: Long, epoch: Long) = awaitProjection {
+            val item = sessions.findById(id)
+            item?.state?.name == expected && item.controlRevision == revision && item.streamEpoch == epoch &&
+                item.bindingId == one.bindingId && item.callerScope == caller && item.streamPolicy == one.defaultPolicy
+        }
+        awaitSession("Allocating",2,1)
+        assertThrows<CompletionException> { owner(request.copy(streamId = UUID.randomUUID())) }
+        val grant = requireNotNull(sessions.findById(id)?.allocationId)
+        assertThrows<CompletionException> { send(ConfirmSessionReadyCommand(id,2,UUID.randomUUID())) }
+        send(ConfirmSessionReadyCommand(id,2,grant))
+        val other = Metadata.from(mapOf("userId" to UUID.randomUUID().toString()))
+        assertThrows<CompletionException> { gateway.send(StartStreamingSessionCommand(id,3),other).resultMessage.join() }
+        owner(StartStreamingSessionCommand(id,3))
+        send(ConfirmStreamingSessionStartedCommand(id,4))
+        owner(PauseStreamingSessionCommand(id,5))
+        send(ConfirmStreamingSessionPausedCommand(id,6))
+        owner(ResumeStreamingSessionCommand(id,7))
+        send(ConfirmStreamingSessionResumedCommand(id,8))
+        awaitSession("Running",9,2)
+        send(BeginStreamReconnectionCommand(id,9))
+        send(ConfirmStreamReconnectedCommand(id,10))
+        send(BeginStreamReconnectionCommand(id,11))
+        assertThrows<CompletionException> { send(ConfirmStreamReconnectedCommand(id,10)) }
+        owner(StopStreamingSessionCommand(id,12))
+        assertThrows<CompletionException> { send(ConfirmStreamReconnectedCommand(id,12)) }
+        send(ConfirmStreamingSessionStoppedCommand(id,13))
+        send(ConfirmSessionReleasedCommand(id,14))
+        awaitSession("Released",15,4)
+        assertThrows<CompletionException> { owner(StartStreamingSessionCommand(id,15)) }
+        val failed = request.copy(sessionId = UUID.randomUUID(),requestId = UUID.randomUUID())
+        owner(failed)
+        awaitProjection { sessions.findById(failed.sessionId)?.state?.name == "Allocating" }
+        send(FailStreamingSessionCommand(failed.sessionId,2,StreamingFailureReason.ALLOCATION_REJECTED))
+        send(ConfirmSessionReleasedCommand(failed.sessionId,3))
+        awaitProjection {
+            val item = sessions.findById(failed.sessionId)
+            item?.state?.name == "Released" && item.failureReason == StreamingFailureReason.ALLOCATION_REJECTED
+        }
+<% } -%>
         assertThrows<CompletionException> { send(ActivateStreamingBindingCommand(two.bindingId)) }
         send(DisableStreamingCapabilityCommand(d.capabilityId))
+<% if (sessions) { -%>
+        val duplicate = owner(request.copy(sessionId = UUID.randomUUID())).payload() as CreateStreamingInferenceSessionCommand
+        check(duplicate.sessionId == id)
+<% } -%>
         assertThrows<CompletionException> { send(revision(3)) }
         send(DisableStreamingBindingCommand(one.bindingId))
         awaitState(one,"Disabled")

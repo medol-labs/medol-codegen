@@ -86,6 +86,7 @@ object AccessScopeValues {
 }
 
 interface ReadModelAccessPolicyFilter {
+    fun interactionScope(contextName: String, readModelName: String, policy: ReadModelAccessPolicy): UUID? = null
     fun <T> specification(contextName: String, readModelName: String, policy: ReadModelAccessPolicy): Specification<T>
     /** Historical outbox payloads cannot safely use the current-row filter (including deletes). */
     fun requireUnrestricted(contextName: String, readModelName: String, policy: ReadModelAccessPolicy) {
@@ -97,6 +98,15 @@ class ScopedReadModelAccessPolicyFilter(
     private val users: CurrentUserProvider,
     private val resolver: AuthorizationScopeResolver
 ) : ReadModelAccessPolicyFilter {
+    override fun interactionScope(contextName: String, readModelName: String, policy: ReadModelAccessPolicy): UUID? {
+        val rule = policy.rules.singleOrNull() ?: return null
+        if (policy.fields.isNotEmpty() || rule.source !in setOf("identity.userId", "identity.organizationId")) return null
+        val actor = users.currentUser()
+        if (actor.id == UUID(0, 0)) return null
+        val resolved = resolver.resolve(actor, contextName, readModelName, policy.name ?: return null, rule)
+        return (resolved as? AuthorizationScope.Values)?.values?.singleOrNull() as? UUID
+    }
+
     override fun requireUnrestricted(contextName: String, readModelName: String, policy: ReadModelAccessPolicy) {
         if (policy.fields.isNotEmpty()) throw AccessDeniedException("Legacy access policy requires migration.")
         if (policy.rules.isEmpty()) return

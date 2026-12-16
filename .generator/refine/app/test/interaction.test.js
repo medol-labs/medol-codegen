@@ -347,3 +347,26 @@ test('an explicit wait consumes only hints from the stream and owns its poll sch
         delete global.window;
     }
 });
+
+test('resource subscriptions wait for a visible pending snapshot and close on session abort', async () => {
+    const {createInteraction} = await core;
+    const session = new AbortController();
+    const events = [];
+    const client = createInteraction({}, true, url => (refresh, controls) => {
+        events.push(url);
+        controls.onStatus('SUBSCRIBED');
+        refresh();
+        return () => events.push('closed');
+    }, () => session.signal);
+    let count = 0;
+    await assert.rejects(client.executeAndAwait({
+        ...options, waitPollMs: 1, resourceUrl: id => '/records/' + id, submit: async () => 'abc',
+        async read() {
+            events.push('read');
+            if (++count === 1) return null;
+            if (count === 3) session.abort();
+            return {status:'pending'};
+        }
+    }), {name:'AbortError'});
+    assert.deepEqual(events, ['read', 'read', '/records/abc', 'read', 'closed']);
+});

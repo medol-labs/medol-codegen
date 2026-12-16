@@ -13,22 +13,48 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RestController
 
 class InteractionRuntimeTest {
-    @Test fun onlyCommittedWritesAdvanceRevision() {
-        val tx = TransactionTemplate(DataSourceTransactionManager(DriverManagerDataSource("jdbc:h2:mem:hints", "sa", "")))
-        val topic = InteractionTopic()
-        tx.executeWithoutResult { topic.changed(); it.setRollbackOnly() }
-        assertEquals(0L, topic.revision())
-        tx.executeWithoutResult { topic.changed(); assertEquals(0L, topic.revision()) }
-        assertEquals(1L, topic.revision())
-        topic.changed()
-        assertEquals(2L, topic.revision())
-    }
-
     @RestController
     @Profile("interaction-test-fixture")
     class Streams(private val runtime: InteractionRuntime) {
         @GetMapping("/updates", produces = ["text/event-stream"])
         fun updates() = runtime.subscribe("A")
+        @GetMapping("/scoped", produces = ["text/event-stream"])
+        fun scoped() = runtime.subscribe(key)
+        val key = InteractionKey("A", "tenant", java.util.UUID.randomUUID(), "id")
+    }
+
+    @Test fun onlyCommittedMatchingChangesWakeResource() {
+        val tx = TransactionTemplate(DataSourceTransactionManager(DriverManagerDataSource("jdbc:h2:mem:hints", "sa", "")))
+        val runtime = InteractionRuntime(true, 1)
+        try {
+            val fixture = Streams(runtime)
+            val key = fixture.key
+            val result = MockMvcBuilders.standaloneSetup(fixture).build().perform(get("/scoped")).andReturn()
+            fun events() = result.response.contentAsString
+            val ready = "event:ready\ndata:1\n\n"
+            val refresh = "event:refresh\ndata:1\n\n"
+            runtime.changed(null, key.copy(tenant = "other"))
+            runtime.changed(null, key.copy(scope = java.util.UUID.randomUUID()))
+            runtime.changed(null, key.copy(resource = "other"))
+            tx.executeWithoutResult { runtime.changed(null, key); it.setRollbackOnly() }
+            tx.executeWithoutResult {
+                runtime.changed(null, key)
+                Thread.sleep(300)
+                assertEquals(ready, events())
+            }
+            fun awaitRefresh(count: Int) {
+                val until = System.nanoTime() + 3000000000L
+                while (events() != ready + refresh.repeat(count) && System.nanoTime() < until) Thread.sleep(10)
+                assertEquals(ready + refresh.repeat(count), events())
+            }
+            awaitRefresh(1)
+            runtime.changed(key, key.copy(scope = java.util.UUID.randomUUID()))
+            awaitRefresh(2)
+            runtime.changed(key, null)
+            awaitRefresh(3)
+            result.request.asyncContext.complete()
+            assertEquals(200, runtime.subscribe("next").statusCode.value())
+        } finally { runtime.shutdown() }
     }
 
     @Test fun mvcDeliversOnlyMatchingInvalidations() {

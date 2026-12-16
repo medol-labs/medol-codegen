@@ -869,8 +869,9 @@ test('protected exports propagate owner and restore current permissions; sync de
     readModelWriterMethods._writeSyncReadModelSourceResource.call(writer, 'tech.medo.business.views', 'business', 'views', slice, readmodel, 'RecordsReadModel');
     const resource = writes.get('kotlin/business/views/RecordsReadModelResource.kt');
     assert.match(resource, /protectedAccess = true/);
-    assert.match(resource, /fun interactionUpdates.*ResponseEntity.noContent/);
-    assert.doesNotMatch(resource, /interaction.subscribe/);
+    assert.match(resource, /interactionFilter\.interactionScope/);
+    assert.match(resource, /scope = scope, resource = id/);
+    assert.match(resource, /repository\.findByIdWithAccessPolicy\(id\) \?: return ResponseEntity.notFound/);
     assert.match(resource, /backgroundAccess.run\(task.requestedBy/);
     assert.match(resource, /requestedBy = requireNotNull\(task.requestedBy\)/);
     const service = writes.get('shared/shared/application/export/DataExportService.kt');
@@ -897,8 +898,8 @@ test('without data-access generated queries, export and sync have no data permis
     const output = [...writes.values()].join('\n');
     assert.doesNotMatch(output, /shared\.application\.access|accessPolicyFilter|backgroundAccess|requireUnrestricted/);
     assert.match(output, /isAuthenticated\(\) and .*:list.*:read.*\n.*_interaction\/updates/);
-    assert.match(output, /interaction\.subscribe\("business.RecordsReadModel"\)/);
-    assert.match(output, /jpaRepository.save.*\n.*interaction\?\.changed\("business.RecordsReadModel"\)/);
+    assert.match(output, /InteractionKey\("business.RecordsReadModel"\)/);
+    assert.match(output, /InteractionKey\("business.RecordsReadModel", resource = id\)/);
     assert.match(output, /ownedDownload/); // Artifact safety is independent of row scope capabilities.
 });
 
@@ -909,17 +910,42 @@ test('JSON collections of enums never receive the scalar JPA @Enumerated mapping
     assert.equal(isJpaEnumField({...field,cardinality:'Multiple'}),false);
 });
 
-test('tenant deployments use authorized query polling even without a data access policy', () => {
+test('tenant streams require the server tenant and exclude control contexts', () => {
     const writes = new Map();
     const writer = syncWriter(writes);
     delete writer.model.dataAccess;
-    writer.model.tenancy = {scopedContexts: ['Business']};
+    writer.model.tenancy = {
+        enabled: true, managementContexts: ['Control'],
+        directory: {context: 'Control', readModel: 'Directory', mappings: {id:'id', state:'state'}},
+        memberships: {context: 'Control', readModel: 'Members', mappings: {id:'id', tenant:'tenant', user:'user', state:'state'}}
+    };
     const fields = [{name: 'id', type: 'UUID', idAttribute: true}];
     const readmodel = {name: 'Records', title: 'Records', fields};
     const slice = {name: 'Views', context: 'Business', concepts: [{name: 'Record'}]};
     readModelWriterMethods._writeReadModelResource.call(writer, 'tech.medo.business.views',
         'business', 'views', slice, readmodel, 'RecordsReadModel', fields);
     const source = writes.get('kotlin/business/views/RecordsReadModelResource.kt');
+    assert.match(source, /tenant = .*TenantScope.requireTenant\(\), resource = id/);
+    readModelWriterMethods._writeReadModelResource.call(writer, 'tech.medo.control.views',
+        'control', 'views', {...slice, context: 'Control'}, readmodel, 'RecordsReadModel', fields);
+    const control = writes.get('kotlin/control/views/RecordsReadModelResource.kt');
+    assert.match(control, /fun interactionUpdates.*ResponseEntity.noContent/);
+    assert.doesNotMatch(control, /interaction.subscribe/);
+});
+
+test('multiple dimensions never fall back to a shared stream', () => {
+    const writes = new Map();
+    const writer = syncWriter(writes);
+    writer.model.defaultAccessPolicy = 'Owner';
+    writer.model.accessPolicies = [{name: 'Owner', rules: [
+        {kind:'scope', field:'ownerId', source:'identity.userId'},
+        {kind:'scope', field:'orgId', source:'identity.organizationId'}
+    ]}];
+    const fields = [{name:'id', type:'UUID', idAttribute:true}, {name:'ownerId', type:'UUID'}, {name:'orgId', type:'UUID'}];
+    readModelWriterMethods._writeReadModelResource.call(writer, 'tech.medo.business.views', 'business', 'views',
+        {name:'Views', context:'Business', concepts:[{name:'Record'}]},
+        {name:'Records', title:'Records', fields}, 'RecordsReadModel', [fields[0]]);
+    const source = writes.get('kotlin/business/views/RecordsReadModelResource.kt');
     assert.match(source, /fun interactionUpdates.*ResponseEntity.noContent/);
-    assert.doesNotMatch(source, /interaction.subscribe/);
+    assert.doesNotMatch(source, /interaction.subscribe|resourceUpdates/);
 });

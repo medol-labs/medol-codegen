@@ -390,6 +390,19 @@ Generated command-side slices use Axon 5 event-sourced entities, explicit event 
 Authenticated readers can request `GET <list-route>/_interaction/updates` with
 `Accept: text/event-stream`. Requery the original resource on ready or refresh.
 Hints contain no record data and are local to this process. Reconcile periodically.
-Tenant deployments and scoped projections return 204 for query polling.
+For a single UUID, String, Int or Long identifier, request
+`GET <list-route>/{id}/_interaction/updates` after an authorized read.
+The detail route checks read permission and row visibility. The client may pass
+`resourceUrl: id => listUrl + "/" + encodeURIComponent(id)` in SUBSCRIBE mode
+to start observation after a visible pending snapshot. Keep a bounded poll interval.
+
+Tenant scopes come from the server. A single UUID identity rule for the user or
+organization requires exactly one authorized value. Unsupported policies, tenant
+control contexts and ambiguous scopes fall back to polling (204 on the list route).
+Scoped streams expire after 15 seconds and reconnect with fresh authorization.
+Revocation can leave hints in flight until expiry. Recheck access on every query.
+Managed JPA writes invalidate old and new scopes after commit. Bulk SQL bypasses
+entity callbacks. Collection hints coalesce over 250 ms, detail hints run asynchronously
+without waiting for that window.
 Set `medol.interaction.enabled=false` to disable streaming or
 `medol.interaction.max-streams` to change the default limit of 128 per instance.

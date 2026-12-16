@@ -84,6 +84,7 @@ type Observation<K, T> = Controls & {
   read: (id: K, signal: AbortSignal) => Promise<T | null>;
   classify: (value: T) => Outcome | "pending";
   subscribe?: RefreshSource;
+  resourceSource?: (id: K) => RefreshSource;
   timeoutMs: number;
   waitPollMs?: number;
   session?: AbortSignal;
@@ -220,10 +221,23 @@ export async function awaitResult<K, T>(id: K, options: Observation<K, T>): Prom
             if (value !== null) {
               const outcome = classify(value);
               if (outcome !== "pending") { resolve({ id, status: outcome, value }); return; }
+              // Open only after the first authorized, non-terminal snapshot. A ready
+              // hint during this read sets dirty and closes the read/subscribe race.
+              if (!unsubscribe && options.resourceSource) {
+                try {
+                  unsubscribe = options.resourceSource(id)(refresh, {
+                    signal: controller.signal, hintsOnly: true, onStatus: status, onError: options.onError,
+                  });
+                } catch (error) {
+                  unsubscribe = () => {};
+                  status("POLLING");
+                  deliver(() => options.onError?.(error));
+                }
+              }
             }
           } while (dirty);
           const base = options.waitPollMs ?? defaults.waitPollMs;
-          const delay = state === "SUBSCRIBED" ? Math.max(base, Math.min(3000, Math.floor(timeoutMs / 2))) : base;
+          const delay = state === "SUBSCRIBED" && !options.resourceSource ? Math.max(base, Math.min(3000, Math.floor(timeoutMs / 2))) : base;
           poll = setTimeout(refresh, delay);
         } catch (error) { reject(error); }
         finally { running = false; }
@@ -389,8 +403,8 @@ export function updates(listUrl: string, headers: () => Promise<Record<string, s
   };
 }
 
-type WaitOptions<K, T> = Omit<Observation<K, T>, "timeoutMs" | "session" | "scope" | "hintsOnly"> &
-  InteractionOptions & { listUrl?: string };
+type WaitOptions<K, T> = Omit<Observation<K, T>, "timeoutMs" | "session" | "scope" | "hintsOnly" | "resourceSource"> &
+  InteractionOptions & { listUrl?: string; resourceUrl?: (id: K) => string };
 
 export function createInteraction(config: Config, enabled: boolean,
   source: (url: string, settings: InteractionPolicy) => RefreshSource,
@@ -398,11 +412,15 @@ export function createInteraction(config: Config, enabled: boolean,
 ) {
   function waitOptions<K, T>(options: WaitOptions<K, T>): Observation<K, T> {
     const settings = resolveInteraction(config, options, enabled || !!options.subscribe);
-    const subscribe = settings.mode === "SUBSCRIBE" && settings.timeoutMs > 0
+    const url = options.resourceUrl;
+    const streaming = settings.mode === "SUBSCRIBE" && settings.timeoutMs > 0;
+    const resourceSource = streaming && url && !options.subscribe
+      ? (id: K) => source(url(id), settings) : undefined;
+    const subscribe = streaming && !resourceSource
       ? options.subscribe ?? (options.listUrl ? source(options.listUrl, settings) : undefined)
       : undefined;
     const scope = JSON.stringify([options.provider, options.resource, options.listUrl]);
-    return { ...options, ...settings, subscribe, session: session(), scope };
+    return { ...options, ...settings, subscribe, resourceSource, session: session(), scope };
   }
   return {
     resolve: (options: InteractionOptions = {}) => resolveInteraction(config, options, enabled),

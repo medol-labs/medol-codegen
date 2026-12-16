@@ -114,9 +114,46 @@ function readModelProcessingGroupFor(generator, context, readmodel) {
         : group;
 }
 
-function supportsInteractionStream(model, readmodel) {
+function interactionPlan(model, slice, readmodel, idFields) {
     const policy = readModelAccessPolicyFor(model, readmodel);
-    return !model.tenancy && !policy.rules.length && !policy.fields.length;
+    if (policy.fields.length || policy.rules.length > 1 ||
+        (model.tenancy && (!model.tenancy.enabled || !tenantScoped(model, slice.context)))) return null;
+    const rule = policy.rules[0];
+    if (rule && (!['identity.userId', 'identity.organizationId'].includes(rule.source) ||
+        !readmodel.fields.some(f => f.name === rule.field && f.type === 'UUID'))) return null;
+    const id = idFields.length === 1 && ['UUID', 'String', 'Int', 'Long'].includes(idFields[0].type)
+        ? idFields[0].name : null;
+    return {rule, id, tenant: !!model.tenancy, pkg: model.rootPackage + '.shared.infrastructure.interaction'};
+}
+
+function interactionEndpoints(model, slice, readmodel, idFields, idType, topic, permission) {
+    const plan = interactionPlan(model, slice, readmodel, idFields);
+    if (!plan) return '    fun interactionUpdates(): ResponseEntity<Void> = ResponseEntity.noContent().build()';
+    const {rule, id, tenant, pkg} = plan;
+    const scope = rule ? `        val scope = interactionFilter.interactionScope(
+            "${escapeKotlin(slice.context ?? slice.chapter)}", "${escapeKotlin(readmodel.name ?? readmodel.title)}",
+            ${policyLiteral(readModelAccessPolicyFor(model, readmodel))}
+        ) ?: return ResponseEntity.noContent().build()
+` : '';
+    const args = `"${topic}"` + (tenant ? `, tenant = ${model.rootPackage}.shared.application.tenancy.TenantScope.requireTenant()` : '') +
+        (rule ? ', scope = scope' : '');
+    const response = 'ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.SseEmitter>';
+    return `    fun interactionUpdates(): ${response} {
+${scope}        return interaction.subscribe(${pkg}.InteractionKey(${args}))
+    }
+${id ? `
+    @PreAuthorize("isAuthenticated() and (hasAuthority('*:*') or hasAuthority('${permission}:read'))")
+    @GetMapping("/{id}/_interaction/updates", produces = ["text/event-stream"])
+    fun resourceUpdates(@PathVariable id: ${idType}): ${response} {
+${scope}        repository.findByIdWithAccessPolicy(id) ?: return ResponseEntity.notFound().build()
+        return interaction.subscribe(${pkg}.InteractionKey(${args}, resource = id))
+    }
+` : ''}
+    @field:org.springframework.beans.factory.annotation.Autowired
+    private lateinit var interaction: ${pkg}.InteractionRuntime${rule ? `
+
+    @field:org.springframework.beans.factory.annotation.Autowired
+    private lateinit var interactionFilter: ${model.rootPackage}.shared.application.access.ReadModelAccessPolicyFilter` : ''}`;
 }
 
 function readModelAccessPolicyFor(model, readmodel) { return accessPolicyFor(model, readmodel); }
@@ -454,6 +491,7 @@ const readModelWriterMethods = {
     override fun assignMetadata(metadata: ${this.model.rootPackage}.shared.application.metadata.MetadataSnapshot, updateTimestamp: Boolean) {
 ${metadataFields.map((field) => `        ${field.sourceName === 'projectionUpdatedAt' ? 'if (updateTimestamp) ' : ''}this.${field.name} = metadata.${field.sourceName}`).join('\n')}
     }`;
+        const hints = id && interactionPlan(this.model, slice, readmodel, idFields);
         const storageKeyName = scoped ? `${name}TenantKey` : keyName;
         const storageKeyDeclaration = scoped ? `data class ${storageKeyName}(\n${[...idFields.map((field) => `    var ${field.name}: ${readModelStorageType(field, true)} = null`), `    var ${tenantField.name}: String? = null`].join(',\n')}\n) : java.io.Serializable\n\n` : '';
         const idClassAnnotation = compositeId || scoped ? `@IdClass(${storageKeyName}::class)\n` : '';
@@ -536,10 +574,18 @@ import jakarta.persistence.Table
 ${tenantIndexes.length ? 'import jakarta.persistence.Index\n' : ''}
 ${metadataFields.length > 0 ? `import ${this.model.rootPackage}.shared.application.metadata.MetadataProjection\n` : ''}${compositeId ? `import ${packageName}.${keyName}\n` : ''}${allEntityImports}
 
-${storageKeyDeclaration}${idClassAnnotation}@Entity
+${storageKeyDeclaration}${idClassAnnotation}${hints ? `@jakarta.persistence.EntityListeners(${hints.pkg}.InteractionListener::class)\n` : ''}@Entity
 @Table(name = "${tableName}"${this.model.tenancy && !scoped ? ', schema = "__medol_control__"' : ''}${indexAnnotation})
-class ${name}Entity${metadataFields.length > 0 ? ' : MetadataProjection' : ''} {
+class ${name}Entity${metadataFields.length > 0 ? ' : MetadataProjection' : ''}${hints ? `${metadataFields.length ? ', ' : ' : '}${hints.pkg}.InteractionProjection` : ''} {
 ${entityFields}
+${hints ? `
+    @field:jakarta.persistence.Transient
+    override var previousInteractionKey: ${hints.pkg}.InteractionKey? = null
+
+    override fun interactionKey(): ${hints.pkg}.InteractionKey? {
+        return ${hints.pkg}.InteractionKey("${context}.${name}"${hints.tenant ? `, tenant = this.${tenantField.name} ?: return null` : ''}${hints.rule ? `, scope = this.${hints.rule.field} ?: return null` : ''}${hints.id ? `, resource = this.${hints.id}` : ''})
+    }
+` : ''}
 ${assignMetadata}
 }
 `);
@@ -2277,7 +2323,7 @@ ${assignments}
     },
 
     _writeReadModelJpaRepository(readModelPackageName, context, slicePackage, slice, readmodel, name, idFields, hasJsonJpaFields = false) {
-        const stream = supportsInteractionStream(this.model, readmodel);
+
         const hasDataAccess = dataAccessEnabled(this.model);
         const schedulingProjection = this.model.scheduling?.context === slice.context && readmodel.name === 'ScheduleCatalog';
         const numberingRuleProjection = this.model.numbering?.context === slice.context && readmodel.name === 'NumberingRuleCatalog';
@@ -2399,10 +2445,7 @@ class ${adapterName}(
     private val jpaRepository: ${springDataRepositoryName},
 ${hasDataAccess ? '    private val accessPolicyFilter: ReadModelAccessPolicyFilter,\n' : ''}    private val queryService: ${name}QueryService${scoped ? `,\n    private val tenantBoundary: ${this.model.rootPackage}.shared.application.tenancy.TenantPersistenceBoundary` : ''}${hasJsonJpaFields ? ',\n    private val objectMapper: ObjectMapper' : ''}
 ) : ${repositoryName} {
-${stream ? `    @field:org.springframework.beans.factory.annotation.Autowired
-    private var interaction: ${this.model.rootPackage}.shared.infrastructure.interaction.InteractionRuntime? = null
-
-` : ''}${findAllImplementation}
+${findAllImplementation}
 
 ${criteriaImplementation}
 
@@ -2423,8 +2466,7 @@ ${scoped ? `        val tenant = ${this.model.rootPackage}.shared.application.te
         tenantBoundary.assertTenantTransaction()
         if (projection.${tenantField} != null && projection.${tenantField} != tenant) throw org.springframework.security.access.AccessDeniedException("Cross-tenant projection write is forbidden.")
         projection.${tenantField} = tenant\n` : ''}\
-        jpaRepository.save(projection.toEntity())${stream ? `
-        interaction?.changed("${context}.${name}")` : ''}
+        jpaRepository.save(projection.toEntity())
     }${filterSpecification}
 
 ${idSpecification}
@@ -2637,6 +2679,8 @@ import ${this.model.rootPackage}.shared.application.export.DataExportResourceExe
 import ${this.model.rootPackage}.shared.application.export.DataExportService
 import java.time.LocalDateTime
 import java.time.ZoneOffset` : '',
+            effectiveAccess.rules.length ? `import ${this.model.rootPackage}.shared.application.access.ReadModelAccessPolicy
+import ${this.model.rootPackage}.shared.application.access.ReadModelAccessRule` : '',
             imports
         );
         const findAllParameters = [
@@ -2669,12 +2713,7 @@ ${exportColumns(readmodel).map((field) => `        ${dataExportColumnLiteral(fie
 
 ` : ''}    @PreAuthorize("isAuthenticated() and (hasAuthority('*:*') or hasAuthority('${readModelPermission}:list') or hasAuthority('${readModelPermission}:read'))")
     @GetMapping("/_interaction/updates", produces = ["text/event-stream"])
-${supportsInteractionStream(this.model, readmodel) ? `    fun interactionUpdates(): ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.SseEmitter> =
-        interaction.subscribe("${context}.${name}")
-
-    @field:org.springframework.beans.factory.annotation.Autowired
-    private lateinit var interaction: ${this.model.rootPackage}.shared.infrastructure.interaction.InteractionRuntime` :
-        '    fun interactionUpdates(): ResponseEntity<Void> = ResponseEntity.noContent().build()'}
+${interactionEndpoints(this.model, slice, readmodel, idFields, idType, `${context}.${name}`, readModelPermission)}
 
     @PreAuthorize("hasAuthority('*:*') or hasAuthority('${readModelPermission}:list') or hasAuthority('${readModelPermission}:read')")
     @GetMapping

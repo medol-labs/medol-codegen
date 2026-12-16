@@ -121,6 +121,20 @@ function literalFromExample(field, example) {
     }
 }
 
+// Include constructors and enum constants emitted recursively by testValue.
+function testFields(tests) {
+    const fields = tests.flatMap(test => test.fields ?? []);
+    const expanded = new Set();
+    for (const field of fields) {
+        if (field.optional || field.cardinality === 'Multiple') continue;
+        const type = valueTypeForField(field);
+        if (type?.kind !== 'object' || expanded.has(type.name)) continue;
+        expanded.add(type.name);
+        fields.push(...(type.fields ?? []));
+    }
+    return fields;
+}
+
 function testValue(field) {
     if (field.cardinality === 'Multiple') return 'emptyList()';
     if (field.example !== undefined && field.example !== '') {
@@ -320,7 +334,7 @@ const testWriterMethods = {
                 `import ${this.model.rootPackage}.${context}.events.${reservation.eventName}`
             ]), (value) => value);
         const fieldImports = importLines([
-            kotlinFieldImports(tests.flatMap((test) => test.fields ?? []), this.model.rootPackage)
+            kotlinFieldImports(testFields(tests), this.model.rootPackage)
         ]);
         const stateImport = uniqueBy(tests
             .map((test) => test.stateTarget)
@@ -375,7 +389,7 @@ ${tests.map((test) => tenantScoped(this.model, slice.context)
         const commandImports = uniqueBy(tests.map((test) => test.command)
             .map((command) => `import ${packageName}.${_commandTitle(command.title)}`), (value) => value);
         const fieldImports = importLines([
-            kotlinFieldImports(tests.flatMap((test) => test.fields ?? []), this.model.rootPackage)
+            kotlinFieldImports(testFields(tests), this.model.rootPackage)
         ]);
 
         this.fs.write(this._testKotlinPath(`${context}/${slicePackage}/${testName}.kt`), `package ${packageName}

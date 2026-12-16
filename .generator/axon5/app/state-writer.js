@@ -235,9 +235,9 @@ ${properties}${require('./model-integration-writer').eventProperty(this.model,ev
             : undefined;
         const hasConceptState = Boolean(stateConcept?.states?.length);
         const stateEnumName = hasConceptState ? conceptStateEnumName(concept) : undefined;
-        const hasRoute = events.some(event => require('./model-integration-writer').snapshot(this.model,slice,event));
+        const routeType = events.map(event => require('./model-integration-writer').snapshot(this.model,slice,event)).find(Boolean);
         const stateFields = [
-            ...(hasRoute ? ['    var modelRoute: ' + this.model.rootPackage + '.modelintegration.domain.types.ModelRouteSnapshot? = null'] : []),
+            ...(routeType ? ['    var modelRoute: ' + this.model.rootPackage + '.modelintegration.domain.types.' + routeType + '? = null'] : []),
             ...(hasConceptState ? [`    var currentState: ${stateEnumName}? = null`] : []),
             ...fields.map((field) => `    var ${field.name}: ${stateFieldType(field)} = ${stateFieldDefault(field)}`),
             ...(hasChildMemberState ? ['    private val members: MutableMap<String, String> = mutableMapOf()'] : [])

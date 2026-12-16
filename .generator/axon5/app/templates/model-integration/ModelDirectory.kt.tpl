@@ -50,6 +50,9 @@ data class ModelRoute(
     val endpoints: Map<ModelAction, ModelEndpoint>, val adapter: ModelServiceAdapter
 ) {
     fun freeze(action: ModelAction): ModelRouteSnapshot = with(model) {
+<% if (streamTypes) { -%>
+        require(action != ModelAction.STREAM && action != ModelAction.WARMUP)
+<% } -%>
         require(action in supportedActions)
         ModelRouteSnapshot(serviceRevisionId, modelRevisionId, routeDigest, modelVersion, adapterKey,
             supportedActions, supportsLookupByCallId, idempotentSubmit, reportsActualVersion, action)
@@ -65,25 +68,30 @@ class ModelRouteResolver(private val adapters: List<ModelServiceAdapter>, privat
 
     private fun config(s: ModelServiceRevisionDefinedEvent) = with(s) {
         digest(serviceRevisionId, serviceKey, serviceRevision, serviceName, adapterKey, baseUrl,
-            credentialRef, endpoints.sortedBy { it.action.name })
+            credentialRef, endpoints.sortedBy { it.action.name }<% if (streamTypes) { %>,
+            *listOfNotNull(streamingTransport).toTypedArray()<% } %>)
     }
 
     private fun routeDigest(m: RemoteModelRevisionDefinedEvent) = with(m) {
         digest(configDigest, serviceRevisionId, serviceKey, serviceRevision, adapterKey, modelRevisionId,
             modelKey, revision, remoteModelName, modelVersion, supportedActions.sortedBy { it.name },
-            supportsLookupByCallId, idempotentSubmit, reportsActualVersion, endpointOverrides.sortedBy { it.action.name })
+            supportsLookupByCallId, idempotentSubmit, reportsActualVersion, endpointOverrides.sortedBy { it.action.name }<% if (streamTypes) { %>,
+            *listOfNotNull(streamingCapabilities?.canonical()).toTypedArray()<% } %>)
     }
 
     fun validate(s: ModelServiceRevisionDefinedEvent): ModelServiceAdapter {
         require(config(s) == s.configDigest && s.serviceKey.isNotBlank() && s.serviceName.isNotBlank())
         val adapter = adapters.single { it.key == s.adapterKey }
         transport.validate(s, s.endpoints, adapter)
+<% if (streamTypes) { -%>
+        transport.validateStreaming(s, adapter)
+<% } -%>
         return adapter
     }
 
     override fun execute(input: DefineModelServiceRevisionInput): DefineModelServiceRevisionResult = with(input) {
         val s = ModelServiceRevisionDefinedEvent(serviceRevisionId, serviceKey, serviceRevision, serviceName,
-            adapterKey, baseUrl, credentialRef, endpoints, "")
+            adapterKey, baseUrl, credentialRef, endpoints,<% if (streamTypes) { %> streamingTransport,<% } %> "")
         val hash = config(s)
         validate(s.copy(configDigest = hash))
         DefineModelServiceRevisionResult.Succeeded(hash)
@@ -93,13 +101,13 @@ class ModelRouteResolver(private val adapters: List<ModelServiceAdapter>, privat
         val s = directory.service(serviceRevisionId)
         val m = RemoteModelRevisionDefinedEvent(modelRevisionId, modelKey, revision, serviceRevisionId,
             remoteModelName, modelVersion, supportedActions, supportsLookupByCallId, idempotentSubmit,
-            reportsActualVersion, endpointOverrides, s.serviceKey, s.serviceRevision, s.adapterKey, s.configDigest, "")
+            reportsActualVersion, endpointOverrides,<% if (streamTypes) { %> streamingCapabilities,<% } %> s.serviceKey, s.serviceRevision, s.adapterKey, s.configDigest, "")
         val hash = routeDigest(m)
         checked(s, m.copy(routeDigest = hash))
         DefineRemoteModelRevisionResult.Succeeded(s.serviceKey, s.serviceRevision, s.adapterKey, s.configDigest, hash)
     }
 
-    private fun checked(s: ModelServiceRevisionDefinedEvent, m: RemoteModelRevisionDefinedEvent): ModelRoute {
+    internal fun checked(s: ModelServiceRevisionDefinedEvent, m: RemoteModelRevisionDefinedEvent): ModelRoute {
         val adapter = validate(s)
         require(s.configDigest == m.configDigest && s.adapterKey == m.adapterKey && s.serviceRevision == m.serviceRevision &&
             s.serviceKey == m.serviceKey && routeDigest(m) == m.routeDigest)
@@ -107,8 +115,12 @@ class ModelRouteResolver(private val adapters: List<ModelServiceAdapter>, privat
         transport.validate(s, m.endpointOverrides, adapter)
         val endpoints = (s.endpoints + m.endpointOverrides).associateBy { it.action }
         val actions = m.supportedActions.toSet()
+<% if (streamTypes) { -%>
+        validateStreamingModel(s, m, endpoints, adapter)
+<% } else { -%>
         require(actions.size == m.supportedActions.size && endpoints.keys.containsAll(actions))
         require(ModelAction.INVOKE in actions || ModelAction.SUBMIT in actions)
+<% } -%>
         require(!m.idempotentSubmit || ModelAction.SUBMIT in actions)
         require(!m.supportsLookupByCallId || (ModelAction.OBSERVE in actions &&
             !endpoints.getValue(ModelAction.OBSERVE).path.contains("{executionId}")))

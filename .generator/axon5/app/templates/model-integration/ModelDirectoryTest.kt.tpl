@@ -35,11 +35,11 @@ class ModelDirectoryTest {
     private val directory = ModelDirectory()
     private val sid = UUID.randomUUID()
     private val mid = UUID.randomUUID()
-    private val endpoints = ModelAction.entries.map { ModelEndpoint(it, ModelHttpMethod.POST, "/" + it.name, 2) }
-    private val service = DefineModelServiceRevisionInput(sid, "fixture", 1, "Fixture", "medol-http-v1", base, "test", endpoints, directory)
+    private val endpoints = ModelAction.entries<% if (streamTypes) { %>.filterNot { it == STREAM || it == WARMUP }<% } %>.map { ModelEndpoint(it, ModelHttpMethod.POST, "/" + it.name, 2) }
+    private val service = DefineModelServiceRevisionInput(sid, "fixture", 1, "Fixture", "medol-http-v1", base, "test", endpoints,<% if (streamTypes) { %> null,<% } %> directory)
     private val model = DefineRemoteModelRevisionInput(mid, "score", 1, sid, "remote", "v1",
         listOf(INVOKE, SUBMIT, OBSERVE, CANCEL), true, true, true,
-        listOf(ModelEndpoint(INVOKE, ModelHttpMethod.POST, "/override", 2)), directory)
+        listOf(ModelEndpoint(INVOKE, ModelHttpMethod.POST, "/override", 2)),<% if (streamTypes) { %> null,<% } %> directory)
     private val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
     private lateinit var hash: String
 
@@ -67,16 +67,16 @@ class ModelDirectoryTest {
         server.start()
         hash = (resolver.execute(service) as DefineModelServiceRevisionResult.Succeeded).configDigest
         with(service) {
-            directory.evolve(ModelServiceRevisionDefinedEvent(sid, serviceKey, 1, serviceName, adapterKey, base, "test", endpoints, hash))
-            directory.evolve(ModelServiceRevisionPublishedEvent(sid, serviceKey, 1, serviceName, adapterKey, base, "test", endpoints, hash))
+            directory.evolve(ModelServiceRevisionDefinedEvent(sid, serviceKey, 1, serviceName, adapterKey, base, "test", endpoints,<% if (streamTypes) { %> null,<% } %> hash))
+            directory.evolve(ModelServiceRevisionPublishedEvent(sid, serviceKey, 1, serviceName, adapterKey, base, "test", endpoints,<% if (streamTypes) { %> null,<% } %> hash))
         }
         val result = resolver.execute(model) as DefineRemoteModelRevisionResult.Succeeded
         with(model) {
             directory.evolve(RemoteModelRevisionDefinedEvent(mid, modelKey, 1, sid, remoteModelName, modelVersion,
-                supportedActions, true, true, true, endpointOverrides, result.serviceKey, 1, result.adapterKey, hash, result.routeDigest))
+                supportedActions, true, true, true, endpointOverrides,<% if (streamTypes) { %> null,<% } %> result.serviceKey, 1, result.adapterKey, hash, result.routeDigest))
             assertThrows(IllegalArgumentException::class.java) { resolver.resolve(directory, mid) }
             directory.evolve(RemoteModelRevisionPublishedEvent(mid, modelKey, 1, sid, remoteModelName, modelVersion,
-                supportedActions, true, true, true, endpointOverrides, result.serviceKey, 1, result.adapterKey, hash, result.routeDigest))
+                supportedActions, true, true, true, endpointOverrides,<% if (streamTypes) { %> null,<% } %> result.serviceKey, 1, result.adapterKey, hash, result.routeDigest))
         }
     }
 
@@ -84,7 +84,7 @@ class ModelDirectoryTest {
 
     private fun retire() {
         with(service) {
-            directory.evolve(ModelServiceRevisionRetiredEvent(sid, serviceKey, 1, serviceName, adapterKey, base, "test", endpoints, hash))
+            directory.evolve(ModelServiceRevisionRetiredEvent(sid, serviceKey, 1, serviceName, adapterKey, base, "test", endpoints,<% if (streamTypes) { %> null,<% } %> hash))
         }
     }
 

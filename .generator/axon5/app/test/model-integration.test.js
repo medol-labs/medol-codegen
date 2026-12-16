@@ -60,3 +60,39 @@ test('task idempotency precedes publication check and route is copied only to sp
     assert.equal(directory.eventProperty(model,slice,{name:'InferenceFailed'}),'');
     assert.equal(directory.eventProperty(model,{context:'Other'},{name:'InferenceCompleted'}),'');
 });
+
+test('streaming routes follow the directory revision shape and the explicit local provider', () => {
+    const g = fixture(5);
+    const runtime = name => g.files.get('modelintegration/runtime/' + name + '.kt');
+    directory.writeRuntime(g);
+    assert.doesNotMatch(runtime('ModelDirectory'), /streamingTransport|streamingCapabilities/);
+    assert.doesNotMatch(runtime('ModelTransport'), /STREAM|WARMUP/);
+    assert.equal(runtime('ModelStreamingRoutes'), undefined);
+    g.model.slices[0].events = [{name:'ModelServiceRevisionDefined',fields:[{name:'streamingTransport'}]}];
+    directory.writeRuntime(g);
+    assert.match(runtime('ModelStreamingRoutes'), /freezeStreaming/);
+    assert.equal(runtime('IntegratedStreamingProvider'), undefined);
+    const entry = g.model.modelIntegration.deployments[0];
+    entry.streaming = {
+        command:'DefineStreamingBinding', inputs:['modelRevisionId'], snapshotEvents:['StreamingBindingDefined'],
+        snapshotType:'ModelStreamingRouteSnapshot', boundedByCapabilities:['maxBatchSize','maxInFlightFrames'],
+        modes:{REPEATED_UNARY:{submissionActions:['Invoke']}, NATIVE_STREAM:{submissionActions:['Stream']}}
+    };
+    assert.throws(() => directory.writeRuntime(g), /requires a local streaming binding/);
+    const slice = {context:'ModelStreamingInference',commands:[{name:entry.streaming.command}]};
+    g.model.slices.push(slice);
+    g.model.capabilityImports.push({name:slice.context});
+    directory.writeRuntime(g);
+    const provider = runtime('IntegratedStreamingProvider');
+    assert.match(provider, /NATIVE_STREAM -> ModelAction.STREAM/);
+    assert.match(provider, /REPEATED_UNARY -> ModelAction.INVOKE/);
+    assert.match(provider, /maxInFlightFrames in 1\.\.c.maxInFlightFrames/);
+    assert.match(provider, /decision.decide\(binding, reserved, result\)/);
+    assert.match(directory.eventProperty(g.model,slice,{name:'StreamingBindingDefined'}), /ModelStreamingRouteSnapshot\?/);
+    assert.equal(directory.eventProperty(g.model,slice,{name:'Other'}), '');
+    assert.match(inference.hooks(g.model,slice,slice.commands[0]).guards, /mi_stream_/);
+    delete entry.streaming;
+    directory.writeRuntime(g);
+    assert.equal(runtime('IntegratedStreamingProvider'), undefined);
+    assert.equal(directory.eventProperty(g.model,slice,{name:'StreamingBindingDefined'}), '');
+});

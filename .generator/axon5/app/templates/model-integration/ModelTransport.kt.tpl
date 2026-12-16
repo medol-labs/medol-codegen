@@ -22,6 +22,9 @@ data class ModelCall(
 interface ModelServiceAdapter {
     val key: String
     val actions: Set<ModelAction>
+<% if (streamTypes) { -%>
+    val streaming: StreamingAdapterSupport? get() = null
+<% } -%>
     val inferenceJson: Boolean get() = false
     val aiKinds: Set<String> get() = emptySet()
     fun execute(route: ModelRoute, call: ModelCall): JsonNode
@@ -54,6 +57,9 @@ class ModelTransport(private val env: Environment, private val mapper: ObjectMap
         token(s)
         require(endpoints.distinctBy { it.action }.size == endpoints.size)
         for (e in endpoints) {
+<% if (streamTypes) { -%>
+            require(e.action != STREAM && e.action != WARMUP)
+<% } -%>
             require(e.action in adapter.actions && e.requestTimeoutSeconds in 1..3600)
             require(e.method == ModelHttpMethod.POST || e.action in setOf(OBSERVE, HEALTH))
             require(safe(placeholder.replace(e.path, "value")))
@@ -64,6 +70,18 @@ class ModelTransport(private val env: Environment, private val mapper: ObjectMap
         }
     }
 
+<% if (streamTypes) { -%>
+    fun validateStreaming(s: ModelServiceRevisionDefinedEvent, adapter: ModelServiceAdapter) {
+        val t = s.streamingTransport ?: return
+        val support = requireNotNull(adapter.streaming) { "Adapter does not support streaming" }
+        require(t.transportProtocol in support.protocols)
+        require(t.maxConcurrentStreams > 0 && t.connectionTimeoutSeconds in 1..3600)
+        require(t.nativeStreamPath != null || s.endpoints.any { it.action == INVOKE })
+        t.nativeStreamPath?.let { require(STREAM in adapter.actions && safe(it)) }
+        t.warmupPath?.let { require(WARMUP in adapter.actions && safe(it)) }
+    }
+
+<% } -%>
     fun send(s: ModelServiceRevisionDefinedEvent, e: ModelEndpoint, c: ModelCall, model: String?): JsonNode {
         val bearer = token(s)
         val relative = placeholder.replace(e.path) {
@@ -108,6 +126,10 @@ abstract class HttpModelAdapter(private val transport: ModelTransport, protected
 class MedolHttpAdapter(transport: ModelTransport, mapper: ObjectMapper) : HttpModelAdapter(transport, mapper) {
     override val key = "medol-http-v1"
     override val actions = setOf(INVOKE, SUBMIT, OBSERVE, CANCEL, HEALTH)
+<% if (streamTypes) { -%>
+    override val streaming = StreamingAdapterSupport(setOf(ModelTransportProtocol.HTTP),
+        setOf("application/json"), setOf("application/json"), repeatedUnary = true)
+<% } -%>
     override val inferenceJson = true
     override val aiKinds = setOf("model", "externalAgent")
 }

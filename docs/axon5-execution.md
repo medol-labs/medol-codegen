@@ -83,3 +83,43 @@ class ExportSource(private val store: ExportStore, private val handler: ExportHa
 ```
 
 ExecutionRuntimeTest 验证提交、回滚、配置、并发和扫描恢复。InferenceRuntimeTest 使用 H2 验证领取、旧租约失效、取消与回执恢复。InferenceFlowTest 使用内存事件存储验证同步、异步和可选模型目录路径。多实例 PostgreSQL 与进程崩溃恢复需要独立部署验证。
+
+## 流式模型目录与绑定
+
+导入 ModelIntegration 后，新版本的服务目录支持在服务修订中声明 streamingTransport，在远端模型修订中声明 streamingCapabilities。未设置这两个字段的修订沿用原有的摘要输入。旧版 CodegenModel 仍生成普通目录。仅在当前部署导出 `modelIntegration.deployments[].streaming` 时生成流式绑定入口。
+
+### 接入与校验
+
+- `medol-http-v1` 可声明 HTTP、Invoke 和重复单次调用，输入输出格式为 `application/json`。声明能力不会启动连续调用。
+- 自定义 ModelServiceAdapter 通过 `streaming` 返回 StreamingAdapterSupport，显式列出协议、格式、重复调用、取消、恢复与有状态支持。原生流还须声明 STREAM 动作及 nativeStreamPath，预热须声明 WARMUP 动作及 warmupPath。路径相对已授权的 HTTP(S) 基础地址，协议适配器负责实际通信。不要把这两个动作加入普通 HTTP endpoints 或 endpointOverrides。
+- 服务摘要覆盖流式传输配置。路由摘要覆盖服务摘要与模型能力，格式集合在计算摘要及冻结快照前排序。新绑定只能选择已发布修订。恢复历史快照时允许查找退役修订，仍核对摘要、模型版本、适配器、目标地址和凭证授权。
+
+### 定义绑定
+
+使用与普通 DefineStreamingBinding 相同的执行权限，调用 `POST /streamingbinding/defineintegratedstreamingbinding`。请求只接收导出契约 inputs 列出的字段。
+
+```json
+{
+  "capabilityId": "11111111-1111-4111-8111-111111111111",
+  "modelRevisionId": "22222222-2222-4222-8222-222222222222",
+  "revision": 1,
+  "executionMode": "REPEATED_UNARY",
+  "maxInFlightFrames": 1,
+  "maxBatchSize": 1,
+  "defaultPolicy": {
+    "targetFramesPerSecond": 15,
+    "maxBufferedFrames": 1,
+    "maxFrameAgeMs": 80,
+    "maxResultAgeMs": 150,
+    "backpressurePolicy": "LATEST_ONLY",
+    "idleTimeoutSeconds": 30,
+    "reconnectTimeoutSeconds": 10
+  }
+}
+```
+
+REPEATED_UNARY 选择 Invoke，NATIVE_STREAM 选择 Stream。目录解析版本、预热要求及以 `mi_stream_` 开头的保留 Provider 标识。手工入口不能指定该前缀。模型必须承诺返回实际版本，在途帧与批大小均不得超过模型上限。
+
+当前需提供一个匹配的 DefineStreamingBindingService 实现。该端口从 input.modelRoute 读取已核验的快照，检查 capabilityId 对应的能力是否启用、格式与处理策略是否兼容，返回可信的 operation 和 schemaDigest。没有匹配的实现时拒绝绑定。目录入口复用原有修订唯一性约束和决策，将快照保存到 StreamingBindingDefined 事件和绑定状态。后续会话负责实际预热、连接、容量分配及每次执行的版本核对。
+
+生成样例后运行 `./mvnw -Dtest=ModelStreamingRoutesTest,ModelDirectoryTest,DefineStreamingBindingDecisionTest test`。ModelDirectoryTest 在本机回环地址启动 HTTP 服务。

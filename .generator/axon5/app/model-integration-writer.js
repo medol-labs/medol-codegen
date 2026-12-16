@@ -8,10 +8,19 @@ function local(model) {
 
 function writeRuntime(g) {
     const contract = local(g.model);
-    const options = {rootPackage:g.model.rootPackage, ai:contract?.ai, inference:contract?.inference};
+    const streamTypes = !!contract && g.model.slices.some(s => s.context === 'ModelIntegration' &&
+        s.events?.some(e => e.name === 'ModelServiceRevisionDefined' && e.fields?.some(f => f.name === 'streamingTransport')));
+    const streaming = contract?.streaming;
+    if (streaming && (!streamTypes || !hasBuiltinCapability(g.model, 'ModelStreamingInference') ||
+        !g.model.slices.some(s => s.context === 'ModelStreamingInference' && s.commands?.some(c => c.name === streaming.command)))) {
+        throw new Error('ModelIntegration: streaming requires a local streaming binding and transport contract.');
+    }
+    const options = {rootPackage:g.model.rootPackage, ai:contract?.ai, inference:contract?.inference, streamTypes, streaming};
     for (const [file, enabled] of Object.entries({
         ModelDirectory:contract, ModelTransport:contract, IntegratedAiExecutor:options.ai,
-        IntegratedInferenceProvider:options.inference, ModelDirectoryTest:contract
+        IntegratedInferenceProvider:options.inference, ModelDirectoryTest:contract,
+        ModelStreamingRoutes:streamTypes, ModelStreamingRoutesTest:streamTypes,
+        IntegratedStreamingProvider:streaming
     })) {
         const path = 'modelintegration/runtime/' + file + '.kt';
         const dest = file.endsWith('Test') ? g._testKotlinPath(path) : g._kotlinPath(path);
@@ -37,11 +46,16 @@ function commandProperty(model,slice,command) {
 }
 
 function snapshot(model,slice,event) {
-    return slice.context === 'ModelInference' && local(model)?.inference?.snapshotEvents.includes(event.name);
+    const contract = local(model);
+    if (slice.context === 'ModelStreamingInference' && contract?.streaming?.snapshotEvents.includes(event.name)) {
+        return contract.streaming.snapshotType;
+    }
+    if (slice.context === 'ModelInference' && contract?.inference?.snapshotEvents.includes(event.name)) return 'ModelRouteSnapshot';
 }
 
 function eventProperty(model,slice,event) {
-    if (snapshot(model,slice,event)) return ',\n    val modelRoute: ' + model.rootPackage + '.modelintegration.domain.types.ModelRouteSnapshot? = null';
+    const type = snapshot(model,slice,event);
+    if (type) return ',\n    val modelRoute: ' + model.rootPackage + '.modelintegration.domain.types.' + type + '? = null';
     return slice.context === 'ModelIntegration' && local(model) && /Revision(Defined|Published|Retired)$/.test(event.name)
         ? ',\n    @EventTag(key = "modelDirectory")\n    val modelDirectory: String = "directory"' : '';
 }
@@ -58,6 +72,10 @@ function decorate(model,slice,command,base) {
     if (slice.context === 'ModelInference' && local(model)?.inference && routeSources[name]) {
         const [event,route] = routeSources[name];
         base.mapEvents = `.map { if (it is ${model.rootPackage}.modelinference.events.${event}Event) it.copy(modelRoute = ${route}) else it }`;
+    }
+    if (slice.context === 'ModelStreamingInference' && local(model)?.streaming?.command === name) {
+        base.properties = ',\n    val modelRoute: ' + model.rootPackage + '.modelintegration.domain.types.ModelStreamingRouteSnapshot? = null';
+        base.guards = (base.guards ?? '') + '        require(!command.providerKey.startsWith("mi_stream_")) { "Use the directory binding entry" }\n';
     }
     if (!needsDirectory(model,slice,command)) return base;
     const runtime = model.rootPackage + '.modelintegration.runtime';

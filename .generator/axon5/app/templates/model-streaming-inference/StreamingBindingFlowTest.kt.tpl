@@ -44,6 +44,22 @@ import <%= rootPackage %>.modelstreaminginference.resumestreamingsession.ResumeS
 import <%= rootPackage %>.modelstreaminginference.startstreamingsession.StartStreamingSessionCommand
 import <%= rootPackage %>.modelstreaminginference.stopstreamingsession.StopStreamingSessionCommand
 
+<% if (allocations) { -%>
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import <%= rootPackage %>.modelstreaminginference.streamallocationstatus.StreamAllocationStatusReadModelRepository
+import <%= rootPackage %>.modelstreaminginference.streaminginferencemetrics.StreamingInferenceMetricsReadModelRepository
+import <%= rootPackage %>.modelstreaminginference.activatestreamallocation.ActivateStreamAllocationCommand
+import <%= rootPackage %>.modelstreaminginference.grantstreamallocation.GrantStreamAllocationCommand
+import <%= rootPackage %>.modelstreaminginference.rejectstreamallocation.RejectStreamAllocationCommand
+import <%= rootPackage %>.modelstreaminginference.renewstreamlease.RenewStreamLeaseCommand
+import <%= rootPackage %>.modelstreaminginference.recordstreamcheckpoint.RecordStreamCheckpointCommand
+import <%= rootPackage %>.modelstreaminginference.recordstreamingmetrics.RecordStreamingMetricsCommand
+import <%= rootPackage %>.modelstreaminginference.releasestreamallocation.ReleaseStreamAllocationCommand
+import <%= rootPackage %>.modelstreaminginference.confirmstreamallocationreleased.ConfirmStreamAllocationReleasedCommand
+import <%= rootPackage %>.modelstreaminginference.expirestreamallocation.ExpireStreamAllocationCommand
+import <%= rootPackage %>.modelstreaminginference.reclaimstreamallocation.ReclaimStreamAllocationCommand
+<% } -%>
 @Import(StreamingBindingFlowTest.Sources::class)
 <% } -%>
 @SpringBootTest(properties = [
@@ -57,6 +73,11 @@ import <%= rootPackage %>.modelstreaminginference.stopstreamingsession.StopStrea
 class StreamingBindingFlowTest @Autowired constructor(
 <% if (sessions) { -%>
     private val sessions: StreamingSessionDetailReadModelRepository,
+<% } -%>
+<% if (allocations) { -%>
+    private val grants: StreamAllocationStatusReadModelRepository,
+    private val metrics: StreamingInferenceMetricsReadModelRepository,
+    private val timeouts: StreamLeaseTimeouts,
 <% } -%>
     private val gateway: CommandGateway,
     private val bindings: StreamingBindingCatalogReadModelRepository,
@@ -133,16 +154,43 @@ class StreamingBindingFlowTest @Autowired constructor(
         assertThrows<CompletionException> { owner(request.copy(streamId = UUID.randomUUID())) }
         val grant = requireNotNull(sessions.findById(id)?.allocationId)
         assertThrows<CompletionException> { send(ConfirmSessionReadyCommand(id,2,UUID.randomUUID())) }
+<% if (allocations) { -%>
+        fun now() = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        val worker = UUID.randomUUID()
+        val until = now().plusMinutes(5)
+        awaitProjection { grants.findById(grant)?.state?.name == "Requested" }
+        assertThrows<CompletionException> { send(ConfirmSessionReadyCommand(id,2,grant)) }
+        send(GrantStreamAllocationCommand(grant,id,worker,1,"test",until))
+        assertThrows<CompletionException> { send(ActivateStreamAllocationCommand(grant,id,worker,2)) }
+        send(ActivateStreamAllocationCommand(grant,id,worker,1))
+        send(RenewStreamLeaseCommand(grant,id,worker,1,1,until.plusMinutes(1)))
+        assertThrows<CompletionException> { send(RenewStreamLeaseCommand(grant,id,worker,1,1,until.plusMinutes(2))) }
+        assertThrows<CompletionException> { send(ExpireStreamAllocationCommand(grant,id,worker,1,2)) }
+<% } -%>
         send(ConfirmSessionReadyCommand(id,2,grant))
         val other = Metadata.from(mapOf("userId" to UUID.randomUUID().toString()))
         assertThrows<CompletionException> { gateway.send(StartStreamingSessionCommand(id,3),other).resultMessage.join() }
         owner(StartStreamingSessionCommand(id,3))
         send(ConfirmStreamingSessionStartedCommand(id,4))
+<% if (allocations) { -%>
+        val end = LocalDateTime.now(ZoneOffset.UTC)
+        val cp = StreamCheckpoint(1,12,10,9,end)
+        send(RecordStreamCheckpointCommand(grant,id,worker,1,cp))
+        val window = StreamMetricsWindow(1,requireNotNull(sessions.findById(id)?.createdAt),end,
+            12,10,9,2,1,0,0,1,20,40,null,0,end,end)
+        send(RecordStreamingMetricsCommand(grant,id,worker,1,window))
+        assertThrows<CompletionException> { send(RecordStreamingMetricsCommand(grant,id,worker,1,window)) }
+        awaitProjection { grants.findById(grant)?.checkpoint?.lastDeliveredSequence == 9L &&
+            grants.findById(grant)?.leaseRevision == 2L && metrics.findById(grant)?.metrics?.inputFrames == 12L }
+<% } -%>
         owner(PauseStreamingSessionCommand(id,5))
         send(ConfirmStreamingSessionPausedCommand(id,6))
         owner(ResumeStreamingSessionCommand(id,7))
         send(ConfirmStreamingSessionResumedCommand(id,8))
         awaitSession("Running",9,2)
+<% if (allocations) { -%>
+        assertThrows<CompletionException> { send(RecordStreamCheckpointCommand(grant,id,worker,1,cp.copy(checkpointAt = LocalDateTime.now(ZoneOffset.UTC)))) }
+<% } -%>
         send(BeginStreamReconnectionCommand(id,9))
         send(ConfirmStreamReconnectedCommand(id,10))
         send(BeginStreamReconnectionCommand(id,11))
@@ -150,13 +198,40 @@ class StreamingBindingFlowTest @Autowired constructor(
         owner(StopStreamingSessionCommand(id,12))
         assertThrows<CompletionException> { send(ConfirmStreamReconnectedCommand(id,12)) }
         send(ConfirmStreamingSessionStoppedCommand(id,13))
+<% if (allocations) { -%>
+        assertThrows<CompletionException> { send(ConfirmSessionReleasedCommand(id,14)) }
+        send(ReleaseStreamAllocationCommand(grant,id,worker,1))
+        assertThrows<CompletionException> { send(ConfirmSessionReleasedCommand(id,14)) }
+        send(ConfirmStreamAllocationReleasedCommand(grant,id,worker,1))
+<% } -%>
         send(ConfirmSessionReleasedCommand(id,14))
         awaitSession("Released",15,4)
         assertThrows<CompletionException> { owner(StartStreamingSessionCommand(id,15)) }
         val failed = request.copy(sessionId = UUID.randomUUID(),requestId = UUID.randomUUID())
         owner(failed)
         awaitProjection { sessions.findById(failed.sessionId)?.state?.name == "Allocating" }
+<% if (allocations) { -%>
+        val rejected = requireNotNull(sessions.findById(failed.sessionId)?.allocationId)
+        awaitProjection { grants.findById(rejected)?.state?.name == "Requested" }
+        send(RejectStreamAllocationCommand(rejected,failed.sessionId,AllocationRejectionReason.NO_CAPACITY))
+        val lost = request.copy(sessionId = UUID.randomUUID(),requestId = UUID.randomUUID())
+        owner(lost)
+        awaitProjection { sessions.findById(lost.sessionId)?.allocationId != null }
+        val orphan = requireNotNull(sessions.findById(lost.sessionId)?.allocationId)
+        awaitProjection { grants.findById(orphan)?.state?.name == "Requested" }
+        val deadline = LocalDateTime.now(ZoneOffset.UTC).plusNanos(500_000_000)
+        send(GrantStreamAllocationCommand(orphan,lost.sessionId,worker,2,"test",deadline))
+        awaitProjection { LocalDateTime.now(ZoneOffset.UTC) > deadline && grants.findById(orphan)?.leaseRevision == 1L }
+        timeouts.scan()
+        awaitProjection { sessions.findById(lost.sessionId)?.failureReason == StreamingFailureReason.LEASE_EXPIRED &&
+            grants.findById(orphan)?.state?.name == "Expired" }
+        assertThrows<CompletionException> { send(ConfirmSessionReleasedCommand(lost.sessionId,3)) }
+        send(ReclaimStreamAllocationCommand(orphan,lost.sessionId,worker,2))
+        assertThrows<CompletionException> { send(ReclaimStreamAllocationCommand(orphan,lost.sessionId,worker,2)) }
+        send(ConfirmSessionReleasedCommand(lost.sessionId,3))
+<% } else { -%>
         send(FailStreamingSessionCommand(failed.sessionId,2,StreamingFailureReason.ALLOCATION_REJECTED))
+<% } -%>
         send(ConfirmSessionReleasedCommand(failed.sessionId,3))
         awaitProjection {
             val item = sessions.findById(failed.sessionId)

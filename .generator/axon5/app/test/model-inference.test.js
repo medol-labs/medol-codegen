@@ -146,3 +146,34 @@ test('streaming confirmations stay inside the backend while owner controls check
     }
     assert.equal(buildCommandChoices({...model,capabilityImports:[]}).length, model.slices.length);
 });
+
+test('allocation lifecycle is internal and generated only for models with stream allocation support', () => {
+    const streaming = require('../model-streaming-inference-writer');
+    const g = fixture();
+    const context = 'ModelStreamingInference';
+    const workers = ['RequestStreamAllocation','GrantStreamAllocation','RejectStreamAllocation','ActivateStreamAllocation',
+        'RenewStreamLease','RecordStreamCheckpoint','RecordStreamingMetrics','ReleaseStreamAllocation',
+        'ConfirmStreamAllocationReleased','ExpireStreamAllocation','ReclaimStreamAllocation'];
+    g.model.capabilityImports = [{name:context}];
+    const slice = name => ({context,name,title:name,concepts:workers.includes(name) ? ['StreamAllocation'] : [],
+        commands:[{id:name,name,title:name,fields:[]}],readmodels:[],events:[]});
+    g.model.slices = ['DefineStreamingCapability','CreateStreamingInferenceSession','ConfirmSessionReady'].map(slice);
+    const path = 'modelstreaminginference/runtime/StreamLeases.kt';
+    streaming.writeRuntime(g);
+    assert(!g.writes.has(path));
+    g.model.slices.push(...workers.map(slice));
+    streaming.writeRuntime(g);
+    assert(g.writes.has(path));
+    assert.deepEqual(buildCommandChoices(g.model).map(c => c.value).sort(), ['CreateStreamingInferenceSession','DefineStreamingCapability']);
+    for (const name of workers) {
+        assert(inference.internal(g.model,slice(name)));
+        assert.match(inference.hooks(g.model,slice(name),{name}).guards,/session\./);
+    }
+    for (const name of ['ConfirmSessionReady','StartStreamingSession','ConfirmStreamReconnected']) {
+        assert.match(inference.hooks(g.model,slice(name),{name}).guards,/requireActive/);
+    }
+    assert.match(inference.hooks(g.model,slice('ConfirmSessionReleased'),{name:'ConfirmSessionReleased'}).guards,/requireCleared/);
+    g.model.capabilityImports = [];
+    streaming.writeRuntime(g);
+    assert(!g.writes.has(path));
+});

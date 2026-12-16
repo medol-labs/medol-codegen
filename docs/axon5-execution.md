@@ -131,3 +131,12 @@ REPEATED_UNARY 选择 Invoke，NATIVE_STREAM 选择 Stream。目录解析版本�
 用户可创建会话、启动、暂停、恢复和停止。创建按 callerScope 与 requestId 去重，所有控制操作校验所有者及控制版本。RequestInitialStreamAllocationProcessor 禁止重放，重复申请不会重新分配标识。工作端根据当前申请事件携带的 controlRevision 填写 expectedRevision，授权通过后使用内部命令网关确认。工作端需独立验证资源租约与外部操作完成证据。
 
 在仅导入 ModelIntegration 和 ModelStreamingInference 的样例中运行 `./mvnw '-Dtest=StreamingBindingFlowTest' test` 可验证授权、幂等、资源申请、控制回执和清理。测试使用 H2、内存事件存储和模拟回执，不启动真实模型服务。
+
+## 流式资源租约与监控
+
+包含 RequestStreamAllocation 的模型生成 StreamLeases。SessionAllocationRequested 自动打开申请，重复投递不产生第二份申请。分配器负责原子预留容量、签发 workerId 和 allocationEpoch，并通过内部命令授予、激活或拒绝申请。生成器不执行物理分配。服务端必须限制内部命令网关的访问，Worker 标识不能代替身份认证。
+
+- StreamLeaseTimeouts 以 `medol.streaming.lease-scan-ms` 配置扫描间隔，默认 5000 毫秒。每轮按截止时间读取最多 100 条 Granted、Active、Releasing 记录。内部扫描跨调用者查询，只提交到期候选，不暴露外部接口。命令处理时从事件状态核对 UTC 时间、Worker、分配代次和租约版本。多节点部署应同步时钟。
+- 到期事件阻止继续使用租约。分配器在验证实际资源已回收后发送 ReclaimStreamAllocation，再由控制端发送 ConfirmSessionReleased。正常停止则依次使用 ReleaseStreamAllocation 和 ConfirmStreamAllocationReleased。未获得资源的申请可提交 RejectStreamAllocation。
+- RecordStreamCheckpoint 只用于恢复边界。RecordStreamingMetrics 接收低频汇总窗口，时延单位为毫秒。两个命令都校验当前输入代次。实时运行时仍需在接收帧和结果时检查资源持有者及截止时间。
+- 在同部署的 ModelIntegration 和 ModelStreamingInference 样例中运行 `./mvnw '-Dtest=StreamingBindingFlowTest,StreamLeasesTest' test`，覆盖过期扫描、旧版本续租、检查点、统计窗口和释放顺序。

@@ -11,6 +11,9 @@ function inferenceSlice(model, slice) {
 }
 
 const streamingWorkers = new Set([
+    'RequestStreamAllocation', 'GrantStreamAllocation', 'RejectStreamAllocation', 'ActivateStreamAllocation',
+    'RenewStreamLease', 'ExpireStreamAllocation', 'ReleaseStreamAllocation', 'ConfirmStreamAllocationReleased',
+    'ReclaimStreamAllocation', 'RecordStreamCheckpoint', 'RecordStreamingMetrics',
     'RequestSessionAllocation', 'ConfirmSessionReady', 'ConfirmStreamingSessionStarted',
     'ConfirmStreamingSessionPaused', 'ConfirmStreamingSessionResumed', 'BeginStreamReconnection',
     'ConfirmStreamReconnected', 'ConfirmStreamingSessionStopped', 'FailStreamingSession', 'ConfirmSessionReleased'

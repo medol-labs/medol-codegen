@@ -185,12 +185,12 @@ class InferenceFlowTest @Autowired constructor(
         fun send(c: Any) = gateway.send(c).resultMessage.join()
         val s = DefineModelServiceRevisionCommand(serviceKey = "sample", serviceRevision = 1,
             serviceName = "Sample", adapterKey = "fixture-v1", baseUrl = "https://fixture.example",
-            credentialRef = null, endpoints = listOf(ModelEndpoint(ModelAction.INVOKE, ModelHttpMethod.POST, "/score", 5)))
+            credentialRef = null, endpoints = listOf(ModelEndpoint(ModelAction.INVOKE, ModelHttpMethod.POST, "/score", 5))<% if (streamTypes) { %>, streamingTransport = null<% } %>)
         send(s)
         send(PublishModelServiceRevisionCommand(s.serviceRevisionId))
         val m = DefineRemoteModelRevisionCommand(modelKey = "score", revision = 1, serviceRevisionId = s.serviceRevisionId,
             remoteModelName = "score", modelVersion = "v1", supportedActions = listOf(ModelAction.INVOKE),
-            supportsLookupByCallId = false, idempotentSubmit = false, reportsActualVersion = true, endpointOverrides = emptyList())
+            supportsLookupByCallId = false, idempotentSubmit = false, reportsActualVersion = true, endpointOverrides = emptyList()<% if (streamTypes) { %>, streamingCapabilities = null<% } %>)
         send(m)
         send(PublishRemoteModelRevisionCommand(m.modelRevisionId))
         val d = DefineCapabilityCommand(operation = "Directory@v1", inputSchema = "{}", outputSchema = "{}")

@@ -186,7 +186,7 @@ const applicationWriterMethods = {
             appPort: runtime.appPort,
             hasInfra,
             embeddedInfra: Boolean(this.model.tenancy) && !hasInfra,
-            modelInference: require('./model-inference-writer').localInference(this),
+            modelInference: require('./model-inference-writer').localInference(this) || require('./model-streaming-inference-writer').enabled(this.model),
             documentGeneration: require('./document-generation-writer').localDocuments(this),
             hasSharedKernel: this._usesSharedKernelModule()
         });
@@ -211,6 +211,7 @@ const applicationWriterMethods = {
         require('./numbering-writer').writeNumberingRuntime(this);
         require('./model-inference-writer').writeRuntime(this);
         require('./model-integration-writer').writeRuntime(this);
+        require('./model-streaming-inference-writer').writeRuntime(this);
         require('./scheduling-writer').writeRuntime(this);
         require('./archiving-writer').writeRuntime(this);
         require('./document-generation-writer').writeRuntime(this);

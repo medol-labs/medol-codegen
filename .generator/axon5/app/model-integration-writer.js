@@ -6,16 +6,20 @@ function local(model) {
     return model.modelIntegration?.deployments.find(d => d.name === name);
 }
 
+function supportsStreaming(model) {
+    return !!local(model) && model.slices.some(s => s.context === 'ModelIntegration' &&
+        s.events?.some(e => e.name === 'ModelServiceRevisionDefined' && e.fields?.some(f => f.name === 'streamingTransport')));
+}
+
 function writeRuntime(g) {
     const contract = local(g.model);
-    const streamTypes = !!contract && g.model.slices.some(s => s.context === 'ModelIntegration' &&
-        s.events?.some(e => e.name === 'ModelServiceRevisionDefined' && e.fields?.some(f => f.name === 'streamingTransport')));
+    const streamTypes = supportsStreaming(g.model);
     const streaming = contract?.streaming;
     if (streaming && (!streamTypes || !hasBuiltinCapability(g.model, 'ModelStreamingInference') ||
         !g.model.slices.some(s => s.context === 'ModelStreamingInference' && s.commands?.some(c => c.name === streaming.command)))) {
         throw new Error('ModelIntegration: streaming requires a local streaming binding and transport contract.');
     }
-    const options = {rootPackage:g.model.rootPackage, ai:contract?.ai, inference:contract?.inference, streamTypes, streaming};
+    const options = {rootPackage:g.model.rootPackage, ai:contract?.ai, inference:contract?.inference, streamTypes, streaming, streamingCatalog:require('./model-streaming-inference-writer').enabled(g.model)};
     for (const [file, enabled] of Object.entries({
         ModelDirectory:contract, ModelTransport:contract, IntegratedAiExecutor:options.ai,
         IntegratedInferenceProvider:options.inference, ModelDirectoryTest:contract,
@@ -36,7 +40,8 @@ function aiPort(model, slice, command) {
 
 function needsDirectory(model, slice, command) {
     const contract = local(model);
-    return contract && (slice.context === 'ModelIntegration' || aiPort(model,slice,command) ||
+    return contract && ((contract.streaming && slice.context === 'ModelStreamingInference' && command.name === 'ActivateStreamingBinding') ||
+        slice.context === 'ModelIntegration' || aiPort(model,slice,command) ||
         (contract.inference && slice.context === 'ModelInference' && ['ActivateBinding','CreateInferenceTask'].includes(command.name)));
 }
 
@@ -77,6 +82,11 @@ function decorate(model,slice,command,base) {
         base.properties = ',\n    val modelRoute: ' + model.rootPackage + '.modelintegration.domain.types.ModelStreamingRouteSnapshot? = null';
         base.guards = (base.guards ?? '') + '        require(!command.providerKey.startsWith("mi_stream_")) { "Use the directory binding entry" }\n';
     }
+    if (slice.context === 'ModelStreamingInference' && local(model)?.streaming &&
+        ['ActivateStreamingBinding', 'DisableStreamingBinding'].includes(name)) {
+        const event = name === 'ActivateStreamingBinding' ? 'StreamingBindingActivated' : 'StreamingBindingDisabled';
+        base.mapEvents = `.map { if (it is ${model.rootPackage}.modelstreaminginference.events.${event}Event) it.copy(modelRoute = state.modelRoute) else it }`;
+    }
     if (!needsDirectory(model,slice,command)) return base;
     const runtime = model.rootPackage + '.modelintegration.runtime';
     const type = runtime + '.ModelDirectory';
@@ -93,11 +103,12 @@ function decorate(model,slice,command,base) {
     }[name] : slice.context === 'ModelInference' ? {
         ActivateBinding:'state.modelRoute?.let { routes.active(directory, it) }',
         CreateInferenceTask:'val selectedRoute = catalog.route(command.operation)?.also { routes.active(directory, it) }'
-    }[name] : null;
+    }[name] : slice.context === 'ModelStreamingInference' && name === 'ActivateStreamingBinding'
+        ? 'state.modelRoute?.let { routes.active(directory, it) }' : null;
     if (guard) {
         if (guard.includes('routes.')) base.constructorParam = ',\n    private val routes: ' + runtime + '.ModelRouteResolver';
         base.guards = (base.guards ?? '') + '        ' + guard + '\n';
     }
     return base;
 }
-module.exports = {local,writeRuntime,aiPort,commandProperty,eventProperty,snapshot,decorate};
+module.exports = {local,supportsStreaming,writeRuntime,aiPort,commandProperty,eventProperty,snapshot,decorate};

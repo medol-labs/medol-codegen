@@ -509,7 +509,7 @@ ${ownerSlice?.aiPort ? `    @get:com.fasterxml.jackson.annotation.JsonIgnore
     val medolAiInvocationId: String
         get() = ${aiInvocationKey(ownerSlice, command, 'this')}
 ` : ''}\
-${require('./model-integration-writer').commandProperty(this.model,ownerSlice,command)}${inference.commandProperty(this.model, ownerSlice, command)}${relatedProperty}
+${require('./model-integration-writer').commandProperty(this.model,ownerSlice,command)}${inference.commandProperty(this.model, ownerSlice, command)}${require('./model-streaming-inference-writer').commandProperty(this.model, ownerSlice)}${relatedProperty}
 ${selectionEntityIds ? `\n${selectionEntityIds}` : ''}
 ${reservationSelections ? `\n${reservationSelections}` : ''}
 }

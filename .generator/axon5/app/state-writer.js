@@ -209,7 +209,7 @@ ${imports}
 ${note}
 @Event
 data class ${eventName}(
-${properties}${require('./model-integration-writer').eventProperty(this.model,eventSlice,event)}${require('./model-inference-writer').eventProperty(this.model, eventSlice, event)}${scoped ? `,\n    @EventTag(key = "__medol_tenant")\n    val medolTenantScope: String = ${this.model.rootPackage}.shared.application.tenancy.TenantScope.requireTenant()` : ''}
+${properties}${require('./model-streaming-inference-writer').eventProperty(this.model,eventSlice,event)}${require('./model-integration-writer').eventProperty(this.model,eventSlice,event)}${require('./model-inference-writer').eventProperty(this.model, eventSlice, event)}${scoped ? `,\n    @EventTag(key = "__medol_tenant")\n    val medolTenantScope: String = ${this.model.rootPackage}.shared.application.tenancy.TenantScope.requireTenant()` : ''}
 )
 `);
     },

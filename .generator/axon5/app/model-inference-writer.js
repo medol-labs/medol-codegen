@@ -12,6 +12,11 @@ const internal = (model, slice) => slice.commands.length > 0 && slice.commands.e
 function writeRuntime(g) {
     const files = ['InferenceCatalog', 'InferencePorts', 'InferenceProvider', 'InferenceQueue', 'InferenceWorker'];
     const path = file => g._kotlinPath(`modelinference/runtime/${file}.kt`);
+    // Both capability catalogs validate the same self-contained schema dialect.
+    const json = path('InferenceJson');
+    if (localInference(g) || require('./model-streaming-inference-writer').enabled(g.model)) {
+        g.fs.copyTpl(g.templatePath('model-inference/InferenceJson.kt.tpl'), json, {rootPackage:g.model.rootPackage});
+    } else if (g.fs.exists?.(json)) g.fs.delete(json);
     if (!localInference(g)) {
         if (g.fs.exists?.(path(files[0]))) {
             for (const file of files) g.fs.delete(path(file));
@@ -24,7 +29,7 @@ function writeRuntime(g) {
     if (tenantScoped(g.model, context)) throw new Error('ModelInference currently requires a shared deployment with user UUID scope.');
     const serviceClasses = g.model.slices.some(s => enabled(g.model, s) &&
         s.events?.some(e => e.name === 'InferenceTaskCreated' && e.fields?.some(f => f.name === 'serviceClass' && f.type === 'InferenceServiceClass')));
-    const options = {rootPackage: g.model.rootPackage, serviceClasses, integrated: !!require('./model-integration-writer').local(g.model)?.inference};
+    const options = {rootPackage: g.model.rootPackage, serviceClasses, streamTypes: require('./model-integration-writer').supportsStreaming(g.model), integrated: !!require('./model-integration-writer').local(g.model)?.inference};
     for (const file of files) {
         g.fs.copyTpl(g.templatePath(`model-inference/${file}.kt.tpl`), path(file), options);
     }
@@ -61,7 +66,7 @@ function hooks(model, slice, command) {
 }
 
 function inferenceHooks(model, slice, command) {
-    if (!enabled(model, slice)) return {};
+    if (!enabled(model, slice)) return require('./model-streaming-inference-writer').hooks(model, slice, command);
     const name = command.name;
     const runtime = model.rootPackage + '.modelinference.runtime';
     const params = [];

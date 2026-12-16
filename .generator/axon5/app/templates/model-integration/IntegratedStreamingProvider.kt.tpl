@@ -19,6 +19,9 @@ import org.springframework.security.access.prepost.PreAuthorize
 import org.springframework.stereotype.Component
 import org.springframework.web.bind.annotation.*
 import java.util.UUID
+<% if (streamingCatalog) { -%>
+import <%= rootPackage %>.modelstreaminginference.runtime.StreamingCatalog
+<% } -%>
 
 @Command
 data class DefineIntegratedStreamingBinding(
@@ -27,6 +30,9 @@ data class DefineIntegratedStreamingBinding(
     val maxBatchSize: Int, val defaultPolicy: StreamPolicy
 ) {
     @get:TargetEntityId val bindingId = UUID.randomUUID()
+<% if (streamingCatalog) { -%>
+    val streamingCatalogKey get() = "catalog"
+<% } -%>
     val directoryKey get() = "directory"
     val reservation get() = StreamingBindingCapabilityIdRevisionSelection(capabilityId.toString(), revision.toString())
 }
@@ -44,13 +50,18 @@ class IntegratedStreamingBindingResource(private val gateway: CommandGateway, pr
 
 @Component
 class IntegratedStreamingProvider(private val routes: ModelRouteResolver,
+<% if (!streamingCatalog) { -%>
                                   private val capability: DefineStreamingBindingService,
+<% } -%>
                                   private val decision: DefineStreamingBindingDecision) {
     @CommandHandler
     fun define(command: DefineIntegratedStreamingBinding,
                @InjectEntity(idProperty="bindingId") existing: StreamingBindingState,
                @InjectEntity(idProperty="reservation") reserved: StreamingBindingCapabilityIdRevisionReservationState,
                @InjectEntity(idProperty="directoryKey") directory: ModelDirectory,
+<% if (streamingCatalog) { -%>
+               @InjectEntity(idProperty="streamingCatalogKey") catalog: StreamingCatalog,
+<% } -%>
                appender: EventAppender): DefineStreamingBindingCommand = with(command) {
         require(existing.currentState == null && !reserved.reserved && revision > 0)
         val route = routes.resolve(directory, modelRevisionId)
@@ -71,10 +82,17 @@ class IntegratedStreamingProvider(private val routes: ModelRouteResolver,
         val key = "mi_stream_" + modelRevisionId.toString().replace("-", "")
         val binding = DefineStreamingBindingCommand(bindingId, capabilityId, revision, key, snapshot.modelVersion,
             executionMode, maxInFlightFrames, maxBatchSize, c.warmupRequired, defaultPolicy)
+<% if (streamingCatalog) { -%>
+        val contract = catalog.checkDefinition(binding)
+        require(contract.inputFormat in c.inputFormats && contract.outputFormat in c.outputFormats)
+        require(contract.processingMode != StreamProcessingMode.STATEFUL || c.supportsStatefulInference)
+        val result = DefineStreamingBindingResult.Succeeded(contract.operation, contract.schemaDigest)
+<% } else { -%>
         val input = DefineStreamingBindingInput(bindingId, capabilityId, revision, key, snapshot.modelVersion,
             executionMode, maxInFlightFrames, maxBatchSize, c.warmupRequired, defaultPolicy, snapshot)
         val result = capability.execute(input) as DefineStreamingBindingResult.Succeeded
         require(result.operation.isNotBlank() && result.schemaDigest.isNotBlank())
+<% } -%>
         appender.append(decision.decide(binding, reserved, result).map {
             if (it is StreamingBindingDefinedEvent) it.copy(modelRoute = snapshot) else it
         })

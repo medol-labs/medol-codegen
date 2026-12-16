@@ -96,3 +96,31 @@ test('streaming routes follow the directory revision shape and the explicit loca
     assert.equal(runtime('IntegratedStreamingProvider'), undefined);
     assert.equal(directory.eventProperty(g.model,slice,{name:'StreamingBindingDefined'}), '');
 });
+
+test('streaming catalog guards and route propagation require the corresponding local lifecycle', () => {
+    const streaming = require('../model-streaming-inference-writer');
+    const g = fixture(1);
+    const context = 'ModelStreamingInference';
+    const slice = {context,commands:[{name:'DefineStreamingCapability'}]};
+    g.model.slices.push(slice);
+    assert.equal(streaming.enabled(g.model), false);
+    g.model.capabilityImports.push({name:context});
+    assert.equal(streaming.enabled(g.model), true);
+    streaming.writeRuntime(g);
+    assert.ok(g.files.has('modelstreaminginference/runtime/StreamingCatalog.kt'));
+    assert.match(streaming.eventProperty(g.model,slice,{name:'StreamingBindingActivated'}), /streamingCatalog/);
+    const hooks = name => inference.hooks(g.model,slice,{name});
+    assert.match(hooks('DefineStreamingBinding').mapEvents, /checkManual/);
+    assert.match(hooks('ActivateStreamingBinding').guards, /checkActivation/);
+    assert.equal(hooks('ActivateStreamingBinding').mapEvents, undefined);
+    g.model.modelIntegration.deployments[0].streaming = {
+        command:'DefineStreamingBinding',snapshotType:'ModelStreamingRouteSnapshot',
+        snapshotEvents:['StreamingBindingDefined','StreamingBindingActivated','StreamingBindingDisabled']
+    };
+    assert.match(hooks('ActivateStreamingBinding').guards, /routes.active/);
+    assert.match(hooks('DisableStreamingBinding').guards, /checkDeactivation/);
+    assert.doesNotMatch(hooks('DisableStreamingBinding').guards, /routes.active/);
+    for (const command of ['ActivateStreamingBinding','DisableStreamingBinding']) {
+        assert.match(hooks(command).mapEvents, /modelRoute = state.modelRoute/);
+    }
+});

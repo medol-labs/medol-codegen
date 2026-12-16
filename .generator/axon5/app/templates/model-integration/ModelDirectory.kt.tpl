@@ -132,6 +132,12 @@ class ModelRouteResolver(private val adapters: List<ModelServiceAdapter>, privat
         return checked(directory.service(m.serviceRevisionId), m)
     }
 
+<% if (streamTypes) { -%>
+    fun active(directory: ModelDirectory, snapshot: ModelStreamingRouteSnapshot) {
+        require(resolve(directory, snapshot.modelRevisionId).freezeStreaming(snapshot.submissionAction) == snapshot)
+    }
+
+<% } -%>
     fun active(directory: ModelDirectory, snapshot: ModelRouteSnapshot) {
         require(resolve(directory, snapshot.modelRevisionId).freeze(snapshot.submissionAction) == snapshot)
     }

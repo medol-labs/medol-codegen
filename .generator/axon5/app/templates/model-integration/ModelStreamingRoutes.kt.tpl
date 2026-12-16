@@ -58,10 +58,6 @@ fun ModelRoute.freezeStreaming(action: ModelAction): ModelStreamingRouteSnapshot
         adapterKey, t.transportProtocol, t.maxConcurrentStreams, c.canonical(), reportsActualVersion, action)
 }
 
-fun ModelRouteResolver.active(directory: ModelDirectory, snapshot: ModelStreamingRouteSnapshot) {
-    require(resolve(directory, snapshot.modelRevisionId).freezeStreaming(snapshot.submissionAction) == snapshot)
-}
-
 // Recovery only. Revalidate current deployment authorization even for retired revisions.
 fun ModelRouteResolver.frozen(directory: ModelDirectory, snapshot: ModelStreamingRouteSnapshot): ModelRoute {
     val model = directory.model(snapshot.modelRevisionId, false)

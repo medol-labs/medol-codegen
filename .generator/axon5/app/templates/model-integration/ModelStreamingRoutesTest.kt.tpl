@@ -12,6 +12,11 @@ import <%= rootPackage %>.modelstreaminginference.events.StreamingBindingDefined
 import <%= rootPackage %>.modelstreaminginference.streamingbinding.*
 import org.axonframework.messaging.eventhandling.gateway.EventAppender
 import org.mockito.Mockito
+<% if (streamingCatalog) { -%>
+import <%= rootPackage %>.modelstreaminginference.runtime.StreamingCatalog
+import <%= rootPackage %>.modelstreaminginference.events.StreamingCapabilityDefinedEvent
+import <%= rootPackage %>.modelstreaminginference.events.StreamingCapabilityEnabledEvent
+<% } -%>
 <% } -%>
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.junit.jupiter.api.Assertions.*
@@ -112,6 +117,17 @@ class ModelStreamingRoutesTest {
 <% if (streaming) { -%>
     @Test fun bindingUsesValidatedRouteAndOriginalDecision() {
         val snapshot = publish().freezeStreaming(STREAM)
+        val id = UUID.randomUUID()
+<% if (streamingCatalog) { -%>
+        val catalog = StreamingCatalog()
+        fun enable(format: String) {
+            catalog.evolve(StreamingCapabilityDefinedEvent(id,"stream.v1","{}","{}",format,"mask",
+                StreamProcessingMode.STATELESS,StreamCorrelationMode.PER_FRAME,true,"schema"))
+            catalog.evolve(StreamingCapabilityEnabledEvent(id,"stream.v1","{}","{}",format,"mask",
+                StreamProcessingMode.STATELESS,StreamCorrelationMode.PER_FRAME,true,"schema"))
+        }
+        val provider = IntegratedStreamingProvider(routes,object : DefineStreamingBindingDecision {})
+<% } else { -%>
         val port = object : DefineStreamingBindingService {
             override fun execute(input: DefineStreamingBindingInput): DefineStreamingBindingResult {
                 assertEquals(snapshot, input.modelRoute)
@@ -119,12 +135,19 @@ class ModelStreamingRoutesTest {
             }
         }
         val provider = IntegratedStreamingProvider(routes,port,object : DefineStreamingBindingDecision {})
-        val request = DefineIntegratedStreamingBinding(UUID.randomUUID(),mid,1,StreamingExecutionMode.NATIVE_STREAM,2,1,
+<% } -%>
+        val request = DefineIntegratedStreamingBinding(id,mid,1,StreamingExecutionMode.NATIVE_STREAM,2,1,
             StreamPolicy(15,1,80,150,StreamBackpressurePolicy.LATEST_ONLY,30,10))
         val appender = Mockito.mock(EventAppender::class.java)
         val state = StreamingBindingState()
         fun bind(cmd: DefineIntegratedStreamingBinding) =
-            provider.define(cmd,state,StreamingBindingCapabilityIdRevisionReservationState(),directory,appender)
+            provider.define(cmd,state,StreamingBindingCapabilityIdRevisionReservationState(),directory,<% if (streamingCatalog) { %>catalog,<% } %>appender)
+<% if (streamingCatalog) { -%>
+        assertThrows<IllegalArgumentException> { bind(request) }
+        enable("unknown")
+        assertThrows<IllegalArgumentException> { bind(request) }
+        enable("a")
+<% } -%>
         assertThrows<IllegalArgumentException> { bind(request.copy(maxInFlightFrames = 3)) }
         assertThrows<IllegalArgumentException> { bind(request.copy(maxBatchSize = 2)) }
         assertThrows<IllegalArgumentException> { bind(request.copy(executionMode = StreamingExecutionMode.REPEATED_UNARY)) }

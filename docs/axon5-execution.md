@@ -120,6 +120,6 @@ ExecutionRuntimeTest 验证提交、回滚、配置、并发和扫描恢复。In
 
 REPEATED_UNARY 选择 Invoke，NATIVE_STREAM 选择 Stream。目录解析版本、预热要求及以 `mi_stream_` 开头的保留 Provider 标识。手工入口不能指定该前缀。模型必须承诺返回实际版本，在途帧与批大小均不得超过模型上限。
 
-当前需提供一个匹配的 DefineStreamingBindingService 实现。该端口从 input.modelRoute 读取已核验的快照，检查 capabilityId 对应的能力是否启用、格式与处理策略是否兼容，返回可信的 operation 和 schemaDigest。没有匹配的实现时拒绝绑定。目录入口复用原有修订唯一性约束和决策，将快照保存到 StreamingBindingDefined 事件和绑定状态。后续会话负责实际预热、连接、容量分配及每次执行的版本核对。
+导入完整的流式能力目录后，目录入口从事件溯源的 StreamingCatalog 读取启用中的能力，核对输入输出格式、状态依赖与处理策略，并采用该能力的 operation 和 schemaDigest。手工绑定仍需提供匹配的 DefineStreamingBindingService，返回结果须与目录一致。旧版仅定义绑定的导出契约保留原有端口路径。激活时再次检查已发布的路由及独占状态，禁用时允许服务已退役。定义、激活和禁用事件均保留冻结路由。后续会话负责实际预热、连接、容量分配及每次执行的版本核对。
 
 生成样例后运行 `./mvnw -Dtest=ModelStreamingRoutesTest,ModelDirectoryTest,DefineStreamingBindingDecisionTest test`。ModelDirectoryTest 在本机回环地址启动 HTTP 服务。

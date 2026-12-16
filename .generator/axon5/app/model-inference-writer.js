@@ -22,7 +22,9 @@ function writeRuntime(g) {
         return;
     }
     if (tenantScoped(g.model, context)) throw new Error('ModelInference currently requires a shared deployment with user UUID scope.');
-    const options = {rootPackage: g.model.rootPackage, integrated: !!require('./model-integration-writer').local(g.model)?.inference};
+    const serviceClasses = g.model.slices.some(s => enabled(g.model, s) &&
+        s.events?.some(e => e.name === 'InferenceTaskCreated' && e.fields?.some(f => f.name === 'serviceClass' && f.type === 'InferenceServiceClass')));
+    const options = {rootPackage: g.model.rootPackage, serviceClasses, integrated: !!require('./model-integration-writer').local(g.model)?.inference};
     for (const file of files) {
         g.fs.copyTpl(g.templatePath(`model-inference/${file}.kt.tpl`), path(file), options);
     }
@@ -30,6 +32,10 @@ function writeRuntime(g) {
         g.fs.copyTpl(g.templatePath('model-inference/InferenceFlowTest.kt.tpl'),
             g._testKotlinPath('modelinference/runtime/InferenceFlowTest.kt'), options);
     } else g.fs.delete(g._testKotlinPath('modelinference/runtime/InferenceFlowTest.kt'));
+    if (serviceClasses) {
+        const migration = 'V2026121601__inference_service_class.sql';
+        g.fs.copy(g.templatePath('model-inference/' + migration), g._destPath('src/main/resources/db/migration/' + migration));
+    }
     const migration = 'V2026121501__inference_queue.sql';
     g.fs.copy(g.templatePath('model-inference/' + migration), g._destPath('src/main/resources/db/migration/' + migration));
     g.fs.copyTpl(g.templatePath('model-inference/InferenceRuntimeTest.kt.tpl'),

@@ -7,6 +7,10 @@ import <%= rootPackage %>.modelinference.dispatchinference.*
 import <%= rootPackage %>.modelinference.observedueinferences.*
 import <%= rootPackage %>.modelinference.retryinference.*
 import <%= rootPackage %>.modelinference.startinferenceattempt.*
+<% if (serviceClasses) { -%>
+import <%= rootPackage %>.modelinference.domain.types.InferenceServiceClass
+import <%= rootPackage %>.modelinference.events.BindingActivatedEvent
+<% } -%>
 import com.fasterxml.jackson.databind.*
 import com.github.fge.jsonschema.main.JsonSchemaFactory
 import org.springframework.stereotype.Component
@@ -60,8 +64,16 @@ object InferenceJson {
     }
 }
 
+<% if (serviceClasses) { -%>
+// Called only for a new, validated request. Implementations must verify business
+// eligibility on the server, never trust a class supplied in the input document.
+fun interface InferenceServiceClassPolicy {
+    fun resolve(input: CreateInferenceTaskInput, binding: BindingActivatedEvent): InferenceServiceClass
+}
+
+<% } -%>
 @Component
-class InferencePorts : DefineCapabilityService, CreateInferenceTaskService,
+class InferencePorts<% if (serviceClasses) { %>(private val policy: InferenceServiceClassPolicy?)<% } %> : DefineCapabilityService, CreateInferenceTaskService,
     StartInferenceAttemptService, RetryInferenceService, DispatchInferenceService,
     DispatchCancellationService, ObserveDueInferencesService {
 
@@ -74,7 +86,8 @@ class InferencePorts : DefineCapabilityService, CreateInferenceTaskService,
         val b = input.catalog.resolve(input)
         return CreateInferenceTaskResult.Succeeded(input.caller, InferenceJson.digest(input.inputJson),
             b.bindingId, b.capabilityId, b.schemaDigest, b.revision, b.providerKey, b.modelVersion,
-            b.executionMode, b.timeoutSeconds, b.maxAttempts, b.supportsCancellation, inferenceNow())
+            b.executionMode, b.timeoutSeconds, b.maxAttempts, b.supportsCancellation, inferenceNow()<% if (serviceClasses) { %>,
+            serviceClass = policy?.resolve(input, b) ?: InferenceServiceClass.BATCH<% } %>)
     }
 
     override fun execute(input: StartInferenceAttemptInput): StartInferenceAttemptResult =

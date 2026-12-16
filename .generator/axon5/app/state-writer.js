@@ -190,7 +190,10 @@ const stateWriterMethods = {
                 annotated.add(tagName);
                 return `    @EventTag(key = "${escapeKotlin(tagName)}")`;
             }).join('\n');
-            const defaultValue = field.defaultValue ? ` = ${field.defaultValue}` : '';
+            // Historical inference events predate the server-assigned service class.
+            const legacyBatch = field.name === 'serviceClass' && field.type === 'InferenceServiceClass' &&
+                require('./model-inference-writer').enabled(this.model, eventSlice);
+            const defaultValue = legacyBatch ? ' = InferenceServiceClass.BATCH' : field.defaultValue ? ` = ${field.defaultValue}` : '';
             return `${annotations ? `${annotations}\n` : ''}    val ${field.name}: ${mappedType(field, field.optional)}${defaultValue}`;
         }).join(',\n');
         const expectedTags = uniqueTags(selection.tags ?? []);

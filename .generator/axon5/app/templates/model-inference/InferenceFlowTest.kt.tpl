@@ -112,6 +112,9 @@ class InferenceFlowTest @Autowired constructor(
         val duplicate = gateway.send(c.copy(taskId = UUID.randomUUID()), metadata).resultMessage.join().payload()
         assertEquals(c.taskId, (duplicate as CreateInferenceTaskCommand).taskId)
         awaitProjection { results.findById(c.taskId)?.outputJson == """{"score":7}""" }
+<% if (serviceClasses) { -%>
+        assertEquals("BATCH", results.findById(c.taskId)?.serviceClass?.name)
+<% } -%>
         assertEquals(previous + 1, provider.calls.get())
     }
 <% if (integrated) { -%>

@@ -81,3 +81,19 @@ test('execution is a shared runtime, independent of model imports and optional p
     assert.match(queue, /WorkAvailable\(CONTROL_SIGNAL\)/);
     assert.doesNotMatch(queue, /provider\.submit|provider\.cancel/);
 });
+
+test('service class comes from the server only for models with the new creation contract', () => {
+    const g = fixture();
+    const ports = 'modelinference/runtime/InferencePorts.kt';
+    const migration = 'src/main/resources/db/migration/V2026121601__inference_service_class.sql';
+    inference.writeRuntime(g);
+    assert.doesNotMatch(g.writes.get(ports), /InferenceServiceClass/);
+    assert.ok(!g.writes.has(migration));
+    g.model.slices[0].events = [{name:'InferenceTaskCreated', fields:[
+        {name:'serviceClass', type:'InferenceServiceClass', portOutput:true}
+    ]}];
+    inference.writeRuntime(g);
+    assert.match(g.writes.get(ports), /policy\?\.resolve\(input, b\) \?: InferenceServiceClass.BATCH/);
+    assert.match(g.writes.get(migration), /default 'BATCH'/);
+    assert.doesNotMatch(g.writes.get('modelinference/runtime/InferenceQueue.kt'), /serviceClass/);
+});

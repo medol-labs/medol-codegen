@@ -3,6 +3,14 @@ package <%= rootPackage %>.modelinference.runtime
 import <%= rootPackage %>.modelinference.events.*
 import <%= rootPackage %>.modelinference.createinferencetask.*
 import <%= rootPackage %>.modelinference.domain.types.InferenceExecutionMode
+<% if (serviceClasses) { -%>
+import <%= rootPackage %>.modelinference.domain.types.InferenceServiceClass
+import <%= rootPackage %>.modelinference.domain.states.InferenceTaskStateEnum
+import <%= rootPackage %>.modelinference.inferencetask.InferenceTaskState
+import <%= rootPackage %>.modelinference.startinferenceattempt.*
+import <%= rootPackage %>.modelinference.retryinference.*
+import <%= rootPackage %>.modelinference.dispatchinference.*
+<% } -%>
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import <%= rootPackage %>.shared.infrastructure.execution.WorkAvailable
@@ -42,6 +50,48 @@ class InferenceRuntimeTest {
         assertThrows(IllegalArgumentException::class.java) { requests.previous(owner, c.copy(inputJson = "[]")) }
     }
 
+<% if (serviceClasses) { -%>
+    @Test fun frozenServiceClass() {
+        val now = inferenceNow()
+        val created = InferenceTaskCreatedEvent(task, UUID.randomUUID(), "Score", "{}",
+            UUID.randomUUID(), InferenceJson.digest("{}"), UUID.randomUUID(), UUID.randomUUID(), "hash",
+            1, "key", "v1", InferenceExecutionMode.ASYNC, 60, 2, false, now,
+            serviceClass = InferenceServiceClass.INTERACTIVE)
+        val mapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().findAndRegisterModules()
+        val legacy = mapper.valueToTree<com.fasterxml.jackson.databind.node.ObjectNode>(created)
+        legacy.remove("serviceClass")
+        assertEquals(InferenceServiceClass.BATCH, mapper.treeToValue(legacy, InferenceTaskCreatedEvent::class.java).serviceClass)
+        for (tier in InferenceServiceClass.entries) {
+            val state = InferenceTaskState().evolve(created.copy(serviceClass = tier))
+            val first = (object : StartInferenceAttemptDecision {}).decide(
+                StartInferenceAttemptCommand(task, attempt), state,
+                StartInferenceAttemptResult.Succeeded(now, now.plusSeconds(60))).single() as InferenceAttemptStartedEvent
+            assertEquals(tier, first.serviceClass)
+            state.evolve(first)
+            state.currentState = InferenceTaskStateEnum.Failed
+            state.retryable = true
+            val retry = (object : RetryInferenceDecision {}).decide(
+                RetryInferenceCommand(task, attempt), state,
+                RetryInferenceResult.Succeeded(now, now.plusSeconds(60))).single() as InferenceRetryStartedEvent
+            assertEquals(tier, retry.serviceClass)
+            state.evolve(retry)
+            val dispatch = (object : DispatchInferenceDecision {}).decide(
+                DispatchInferenceCommand(task, retry.attemptId), state,
+                DispatchInferenceResult.Succeeded(now)).single() as InferenceDispatchQueuedEvent
+            assertEquals(tier, dispatch.serviceClass)
+        }
+    }
+
+    @Test fun historicalProjectionsDefaultToBatch() {
+        val ds = DriverManagerDataSource("jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "")
+        val jdbc = JdbcTemplate(ds)
+        jdbc.execute("create table inference_task_list(task_id uuid primary key)")
+        jdbc.update("insert into inference_task_list values (?)", task)
+        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121601__inference_service_class.sql")).execute(ds)
+        assertEquals("BATCH", jdbc.queryForObject("select service_class from inference_task_list", String::class.java))
+    }
+
+<% } -%>
     @Test fun durableLeaseAndRecovery() {
         val ds = DriverManagerDataSource("jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "")
         ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121501__inference_queue.sql")).execute(ds)

@@ -59,3 +59,25 @@ test('inference command hooks derive actor from metadata and bind the event cons
     assert.match(inference.eventProperty(model,create,{name:'InferenceTaskCreated'}), /inferenceRequest/);
     assert.deepEqual(inference.hooks({},retry,retry.commands[0]), {});
 });
+
+test('execution is a shared runtime, independent of model imports and optional provider routes', () => {
+    const render = name => ejs.render(fs.readFileSync(path.join(__dirname, '../templates/execution', name + '.kt.tpl'), 'utf8'),
+        {rootPackage: 'sample.app'});
+    const runtime = render('ExecutionRuntime');
+    assert.match(runtime, /package sample\.app\.shared\.infrastructure\.execution/);
+    assert.doesNotMatch(runtime, /inference|modelintegration|Triton/i);
+    assert.match(runtime, /TransactionPhase.AFTER_COMMIT/);
+    assert.match(render('ExecutionRuntimeTest'), /onlyCommittedHintsWake/);
+    const g = fixture();
+    inference.writeRuntime(g);
+    const worker = g.writes.get('modelinference/runtime/InferenceWorker.kt');
+    const queue = g.writes.get('modelinference/runtime/InferenceQueue.kt');
+    assert.match(worker, /example\.shared\.infrastructure\.execution\.ExecutionSource/);
+    assert.doesNotMatch(worker, /@Scheduled|inferenceScheduler/);
+    assert.match(worker, /medol\.inference\.execution\.submit:default/);
+    assert.match(worker, /medol\.inference\.execution\.control:default/);
+    assert.match(worker, /medol\.inference\.worker-enabled/);
+    assert.match(queue, /WorkAvailable\(SUBMIT_SIGNAL\)/);
+    assert.match(queue, /WorkAvailable\(CONTROL_SIGNAL\)/);
+    assert.doesNotMatch(queue, /provider\.submit|provider\.cancel/);
+});

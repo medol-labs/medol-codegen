@@ -353,7 +353,7 @@ export const commandDataProvider = (
     }
 
     if (!res.ok) {
-      throw new Error(`Axon query failed: GET ${path}`);
+      throw Object.assign(new Error(`Axon query failed: GET ${path}`), { statusCode: res.status });
     }
 
     return res.json();

@@ -16,6 +16,22 @@ export type CurrentUser = {
 const TOKEN_KEY = "medol-auth-token";
 const USER_KEY = "medol-current-user";
 export const AUTH_STATE_CHANGE_EVENT = "medol-auth-state-change";
+// A session change invalidates observations, including waits with no SSE connection.
+let observationSession = new AbortController();
+export const currentObservationSession = () => observationSession.signal;
+
+function endObservations(reason?: unknown) {
+  const previous = observationSession;
+  observationSession = new AbortController();
+  previous.abort(reason);
+}
+
+window.addEventListener("storage", event => {
+  if (event.key === null || event.key === TOKEN_KEY) endObservations();
+});
+<% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { -%>
+window.addEventListener("medol-tenant-change", () => endObservations());
+<% } -%>
 let currentUserRequest: Promise<CurrentUser> | null = null;
 let validatedAccessToken: string | null = null;
 
@@ -64,6 +80,7 @@ export const storeLocalAuth = (token: string, user?: CurrentUser) => {
 <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { -%>
   clearSelectedTenant();
 <% } -%>
+  endObservations();
   validatedAccessToken = null;
   localStorage.setItem(TOKEN_KEY, token);
   if (user) {
@@ -118,6 +135,7 @@ export const clearLocalAuth = () => {
 <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { -%>
   clearSelectedTenant();
 <% } -%>
+  endObservations();
   validatedAccessToken = null;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
@@ -175,6 +193,7 @@ export const authFetch = async (
   });
 
   if (response.status === 401) {
+    endObservations(Object.assign(new Error("Unauthorized"), { statusCode: 401 }));
     clearLocalAuth();
   }
 
@@ -203,6 +222,8 @@ export const fetchCurrentUser = async (): Promise<CurrentUser> => {
       }
 
       const user = (await response.json()) as CurrentUser;
+      const previousUser = cachedCurrentUser();
+      if (previousUser && previousUser.id !== user.id) endObservations();
       validatedAccessToken = accessToken ?? null;
       localStorage.setItem(USER_KEY, JSON.stringify(user));
       window.dispatchEvent(new Event(AUTH_STATE_CHANGE_EVENT));
@@ -225,3 +246,12 @@ export const validateCurrentSession = async (): Promise<CurrentUser> => {
 
   return fetchCurrentUser();
 };
+
+if (authProviderMode() === "supabase") {
+  let account: string | undefined;
+  supabaseClient.auth.onAuthStateChange((event, session) => {
+    const next = session?.user.id;
+    if (event === "SIGNED_OUT" || (account !== undefined && account !== next)) endObservations();
+    account = next;
+  });
+}

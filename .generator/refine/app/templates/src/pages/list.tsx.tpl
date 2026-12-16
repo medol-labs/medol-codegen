@@ -1,3 +1,4 @@
+import { retryReadModel, useInteractionRefresh } from "@/providers/interaction";
 // Generated from config.json by the refine generator.
 <% if (resource.artifactDownload) { -%>
 import { DownloadFileButton } from "@/components/download/file-download";
@@ -245,6 +246,7 @@ export const <%= resource.component %>List = () => {
     },
     getRowId: (row) => <%- resource.rowIdExpression %>,
     refineCoreProps: {
+      queryOptions: { retry: retryReadModel },
       dataProviderName: "<%= resource.dataProviderName %>",
       syncWithLocation: false,
       meta: {
@@ -259,6 +261,13 @@ export const <%= resource.component %>List = () => {
       },
     },
   });
+  useInteractionRefresh(
+    "<%= resource.dataProviderName %>",
+    "/<%= resource.aggregateRoute %>/<%= resource.queryRoute %>",
+    table.refineCore.tableQuery.refetch,
+    { resource: <%- JSON.stringify(resource.interactionResource || resource.component) %> },
+    table.refineCore.tableQuery.isFetching,
+  );
 
 <% if (resource.exportable) { -%>
   const handleExport = React.useCallback(async () => {

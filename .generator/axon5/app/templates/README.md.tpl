@@ -49,6 +49,29 @@ Default ports:
 - Axon Server UI: `http://localhost:8024`; override with `AXON_SERVER_HTTP_PORT`
 - Axon Server gRPC: `localhost:8124`; override with `AXON_SERVER_SERVERS`
 
+<% if (typeof modelInference !== 'undefined' && modelInference) { -%>
+## Model inference execution
+
+The worker uses one queued thread by default. For post-commit wake-up and separate
+control capacity, merge this example into the deployment's Spring configuration.
+
+```yaml
+medol:
+  execution:
+    profiles:
+      fast: { dispatch: IMMEDIATE, concurrency: 2 }
+      control: { dispatch: IMMEDIATE, concurrency: 1 }
+  inference:
+    execution: { submit: fast, control: control }
+    poll-ms: 1000
+```
+
+Concurrency is per application instance. Polling still recovers missed hints and
+expired leases. A profile's optional `poll-ms` overrides the worker interval.
+Set `medol.inference.worker-enabled=false` to pause consumers while retaining
+durable queue writes. Model SYNC/ASYNC and task deadlines are unchanged.
+
+<% } -%>
 ## Auth
 
 Generated services support two regular authentication providers:
@@ -361,3 +384,12 @@ The container disables Spring Boot docker-compose integration; pass `DB_URL`, `D
 Root package: `<%= rootPackage %>`
 
 Generated command-side slices use Axon 5 event-sourced entities, explicit event tags, and composite event criteria derived from Medol slice tags. Concept states generate Kotlin enums, and `Concept.State` fields are updated from matching `stateChange` definitions. Read models generate JPA entities, repositories, REST resources, and event-handling projectors. Add production projection-table definitions under `src/main/resources/db/migration` when replacing Hibernate's generated schema.
+
+## Read model interaction
+
+Authenticated readers can request `GET <list-route>/_interaction/updates` with
+`Accept: text/event-stream`. Requery the original resource on ready or refresh.
+Hints contain no record data and are local to this process. Reconcile periodically.
+Tenant deployments and scoped projections return 204 for query polling.
+Set `medol.interaction.enabled=false` to disable streaming or
+`medol.interaction.max-streams` to change the default limit of 128 per instance.

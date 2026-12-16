@@ -177,3 +177,29 @@ export const pageOverrides = {
 - Prefer typed extension points and explicit override keys over path-based
   imports from generated pages.
 - Treat this manifest as the local checklist for what can be safely customized.
+
+## Interaction
+
+Set `VITE_INTERACTION_CONFIG` to JSON at build time or container startup.
+For example, use `{"default":{"refresh":{"mode":"MANUAL"}},"resources":{"Queue":{"refresh":{"mode":"POLLING","intervalMs":3000},"wait":{"timeoutMs":1000}}}}`.
+Keys match the read model name or `dataProviderName.ReadModelName`.
+The generated list and show pages share this policy. The legacy
+`VITE_INTERACTION_ENABLED=true` sets the fallback mode to SUBSCRIBE.
+A call overrides individual fields from its resource and the global default.
+Use MANUAL, POLLING or SUBSCRIBE for refresh.mode. Set wait.timeoutMs for
+bounded waits (default 0), wait.pollMs for checks during a wait (500),
+refresh.intervalMs for polling and fallback (3000), refresh.reconcileMs for
+online checks (30000). Nested fields override flat fields at the same level.
+Custom pages can import `executeAndAwait`, `awaitResult` and `observeReadModel`
+from `@/providers/interaction`. Pass the trusted backend list URL to
+`observeReadModel(url)(refetch)` and call its returned cleanup function on unmount.
+Use the current backend module and authenticated read API for snapshots.
+Pass submit, read, classify, resource, optional provider and trusted listUrl
+to executeAndAwait. Override mode, timeoutMs or other policy fields per call.
+Pass signal to stop an observation. A zero timeout only returns the acknowledgement ID. Resume a pending ID with awaitResult without resubmitting.
+Use onAccepted to save the ID immediately. Catch ObservationError after
+acceptance and use error.id to resume. The original failure is error.cause.
+Use onStatus for transport changes. Standalone observers accept
+`observeReadModel(url, options)(refresh, {onStatus, onError, signal})`.
+Throw an error with statusCode 401 or 403 to stop unauthorized reads.
+Identity and tenant changes stop observations. Abort on unmount.

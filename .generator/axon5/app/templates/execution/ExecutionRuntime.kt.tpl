@@ -38,6 +38,8 @@ class ExecutionLane<W : Any>(
     private val process: (W) -> Unit,
     private val defer: (W, Exception) -> Unit,
     private val batchSize: Int = 16,
+    // Optional durable deadline, in epoch milliseconds, for an immediate lane.
+    val nextDueMs: (() -> Long?)? = null,
 ) {
     init {
         require(signals.isNotEmpty() && signals.none { it.isBlank() })
@@ -90,7 +92,10 @@ class ExecutionRuntime(
                 val sequence = AtomicInteger()
                 ScheduledThreadPoolExecutor(profile.concurrency) { job ->
                     Thread(job, "medol-execution-${lane.profile}-${sequence.incrementAndGet()}").apply { isDaemon = true }
-                }.apply { setExecuteExistingDelayedTasksAfterShutdownPolicy(false) }
+                }.apply {
+                    setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+                    removeOnCancelPolicy = true
+                }
             }
             Runner(lane, pool, profile)
         }
@@ -141,10 +146,30 @@ class ExecutionRuntime(
             }
         }
 
+        // One timer per lane. An earlier deadline preempts it. After firing,
+        // re-read the store so later deadlines need no per-item timers.
+        private var dueAt = Long.MAX_VALUE
+        private var timer: java.util.concurrent.ScheduledFuture<*>? = null
+
+        @Synchronized private fun schedule(at: Long) {
+            if (pool.isShutdown || at >= dueAt) return
+            timer?.cancel(false)
+            dueAt = at
+            timer = pool.schedule(tick@{
+                synchronized(this) {
+                    if (dueAt != at) return@tick
+                    dueAt = Long.MAX_VALUE
+                    timer = null
+                }
+                runBatch()
+            }, (at - System.currentTimeMillis()).coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        }
+
         private fun runBatch() {
             if (pool.isShutdown) return
             try {
                 if (lane.drain()) wake()
+                else if (profile.dispatch == DispatchMode.IMMEDIATE) lane.nextDueMs?.invoke()?.let { schedule(it) }
             } catch (ex: Exception) {
                 // Never cancel future fixed-delay scans on transient store failures.
                 log.warn("Execution scan failed profile={} signals={} error={}", lane.profile, lane.signals, ex.javaClass.simpleName)

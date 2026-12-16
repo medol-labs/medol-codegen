@@ -89,7 +89,61 @@ class InferenceRuntimeTest {
     }
 
     private fun migrate(ds: DriverManagerDataSource) =
-        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121602__inference_admission.sql")).execute(ds)
+        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121602__inference_admission.sql"),
+            ClassPathResource("db/migration/V2026121603__inference_observation.sql")).execute(ds)
+
+    @Test fun observationCadence() {
+        val fast = ObservationCadence(100, 1000)
+        val batch = ObservationCadence(1000, 5000)
+        assertEquals(listOf(100L, 200L, 400L, 800L, 1000L, 1000L), (0..5).map { fast.delay(it, 60000, false) })
+        assertEquals(listOf(1000L, 2000L, 4000L, 5000L), (0..3).map { batch.delay(it, 60000, false) })
+        assertEquals(1000L, fast.delay(0, 60000, true))
+        assertEquals(45L, batch.delay(30, 45, true))
+        assertEquals(30000L, fast.delay(30, 0, false))
+        assertThrows(IllegalArgumentException::class.java) { ObservationCadence(0, 100) }
+        assertThrows(IllegalArgumentException::class.java) { ObservationCadence(1000, 100) }
+    }
+
+    @Test fun durableObservationHints() {
+        val ds = queueDatabase()
+        migrate(ds)
+        val q = InferenceQueue(JdbcTemplate(ds)) {}
+        q.on(InferenceDispatchQueuedEvent(task, attempt, inferenceNow(), InferenceServiceClass.INTERACTIVE))
+        assertFalse(q.requestObservation(task, attempt, 1))
+        val first = requireNotNull(q.claim())
+        assertTrue(q.begin(first, 30))
+        assertTrue(q.requestObservation(task, attempt, 1))
+        assertNull(q.claim())
+        q.observeLater(first, 60000)
+        assertEquals(0L, q.nextObservationMs())
+        val observing = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
+        assertEquals(1, observing.observationStep)
+        assertTrue(q.begin(observing, 5))
+        assertTrue(q.requestObservation(task, attempt, 3))
+        assertFalse(q.requestObservation(task, attempt, 3))
+        assertFalse(q.requestObservation(task, attempt, 2))
+        assertFalse(q.requestObservation(task, UUID.randomUUID(), 4))
+        q.observeLater(observing, 60000)
+        val restart = InferenceQueue(JdbcTemplate(ds)) {}
+        val followUp = requireNotNull(restart.claim())
+        assertEquals(2, followUp.observationStep)
+        assertEquals(3L, followUp.hintSequence)
+        assertTrue(restart.begin(followUp, 5))
+        restart.observeLater(followUp, 60000)
+        val due = requireNotNull(restart.nextObservationMs())
+        restart.on(InferenceScanQueuedEvent(UUID.randomUUID(), inferenceNow()))
+        assertNull(restart.claim(due - 1))
+        val last = requireNotNull(restart.claim(due))
+        assertTrue(restart.begin(last, 5))
+        restart.on(InferenceCancellationQueuedEvent(task, attempt, inferenceNow()))
+        assertFalse(restart.requestObservation(task, attempt, 4))
+        restart.observeLater(last, 0)
+        val cancellation = requireNotNull(restart.claim())
+        assertEquals("cancel", cancellation.action)
+        restart.release(cancellation, "done")
+        assertFalse(restart.requestObservation(task, attempt, 5))
+        assertNull(restart.nextObservationMs())
+    }
 
     @Test fun admissionMigrationPreservesWork() {
         val ds = queueDatabase()
@@ -188,7 +242,8 @@ class InferenceRuntimeTest {
         val ds = DriverManagerDataSource("jdbc:h2:mem:" + task + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "")
         ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121501__inference_queue.sql")).execute(ds)
 <% if (serviceClasses) { -%>
-        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121602__inference_admission.sql")).execute(ds)
+        ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121602__inference_admission.sql"),
+            ClassPathResource("db/migration/V2026121603__inference_observation.sql")).execute(ds)
 <% } -%>
         val signals = mutableListOf<String>()
         val q = InferenceQueue(JdbcTemplate(ds)) { signals.add((it as WorkAvailable).key) }

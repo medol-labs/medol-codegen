@@ -104,3 +104,20 @@ test('service class comes from the server only for models with the new creation 
     assert.match(worker, /interactive.ifBlank \{ submit \}/);
     assert.match(worker, /InferenceLane.CONTROL, CONTROL_SIGNAL, InferenceLimits\(\)/);
 });
+
+test('observation deadlines and trusted hints are opt-in with the service class contract', () => {
+    const g = fixture();
+    const migration = 'src/main/resources/db/migration/V2026121603__inference_observation.sql';
+    const worker = 'modelinference/runtime/InferenceWorker.kt';
+    inference.writeRuntime(g);
+    assert.ok(!g.writes.has(migration));
+    assert.doesNotMatch(g.writes.get(worker), /ObservationCadence|InferenceObservationHints/);
+    g.model.slices[0].events = [{name: 'InferenceTaskCreated', fields: [
+        {name:'serviceClass', type:'InferenceServiceClass', portOutput:true}
+    ]}];
+    inference.writeRuntime(g);
+    assert.match(g.writes.get(migration), /hint_sequence bigint/);
+    assert.match(g.writes.get(worker), /queue::nextObservationMs/);
+    assert.match(g.writes.get(worker), /class InferenceObservationHints/);
+    assert.doesNotMatch(g.writes.get(worker), /@RestController|@PostMapping/);
+});

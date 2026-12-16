@@ -28,7 +28,7 @@ private fun signal(tier: InferenceServiceClass) = when (tier) {
 <% } -%>
 
 data class InferenceWork(val task: UUID, val attempt: UUID, val action: String, val lease: UUID, val receipt: String?<% if (serviceClasses) { %>,
-    val serviceClass: InferenceServiceClass<% } %>)
+    val serviceClass: InferenceServiceClass, val observationStep: Int, val hintSequence: Long<% } %>)
 
 <% if (!serviceClasses) { -%>
 internal const val SUBMIT_SIGNAL = "model-inference.submit"
@@ -84,18 +84,45 @@ class InferenceQueue(private val jdbc: JdbcTemplate, private val events: Applica
 
     @EventHandler
     fun on(e: InferenceScanQueuedEvent) {
+<% if (serviceClasses) { -%>
+        // Periodic scanner hints must not undo per-attempt backoff.
+        events.publishEvent(WorkAvailable(CONTROL_SIGNAL))
+    }
+
+    fun nextObservationMs(): Long? =
+        jdbc.queryForObject("select min(due_ms) from medol_inference_work where action='observe' and lease_until=0", Long::class.java)
+
+    internal fun requestObservation(task: UUID, attempt: UUID, sequence: Long): Boolean {
+        val accepted = jdbc.update("""update medol_inference_work set hint_sequence=?,due_ms=0
+            where task_id=? and attempt_id=? and action in ('submitting','observe')
+            and hint_sequence<?""", sequence, task, attempt, sequence) == 1
+        if (accepted) events.publishEvent(WorkAvailable(CONTROL_SIGNAL))
+        return accepted
+    }
+
+    // A hint arriving while submit/observe is in flight must survive release.
+    fun observeLater(w: InferenceWork, delayMs: Long) {
+        val released = jdbc.update("""update medol_inference_work set action='observe',
+            due_ms=case when hint_sequence>? then 0 else cast(? as bigint) end,
+            observation_step=least(observation_step+1,30),lease_id=null,lease_until=0,receipt=null
+            where task_id=? and attempt_id=? and lease_id=?""",
+            w.hintSequence, System.currentTimeMillis() + delayMs, w.task, w.attempt, w.lease)
+        if (released == 1 && w.action == "submit") events.publishEvent(WorkAvailable(CONTROL_SIGNAL))
+    }
+<% } else { -%>
         if (jdbc.update("update medol_inference_work set due_ms=0 where action='observe' and lease_until=0") > 0)
             events.publishEvent(WorkAvailable(CONTROL_SIGNAL))
     }
+<% } -%>
 
     fun claim(now: Long = System.currentTimeMillis(), lane: InferenceLane = InferenceLane.ALL<% if (serviceClasses) { %>,
               limits: InferenceLimits = InferenceLimits()<% } %>): InferenceWork? {
         // A concurrent winner must not strand other ready work behind the first row.
-        val candidates = jdbc.query("""select task_id,attempt_id,action<% if (serviceClasses) { %>,service_class<% } %> from medol_inference_work
+        val candidates = jdbc.query("""select task_id,attempt_id,action<% if (serviceClasses) { %>,service_class,observation_step,hint_sequence<% } %> from medol_inference_work
             where due_ms<=? and lease_until<=? and action <> 'done' ${lane.filter}
             order by due_ms,<% if (serviceClasses) { %>enqueue_seq,<% } %>task_id,attempt_id limit 16""",
             { rs, _ -> InferenceWork(rs.getObject(1, UUID::class.java), rs.getObject(2, UUID::class.java),
-                rs.getString(3), UUID.randomUUID(), null<% if (serviceClasses) { %>, InferenceServiceClass.valueOf(rs.getString(4))<% } %>) }, now, now)
+                rs.getString(3), UUID.randomUUID(), null<% if (serviceClasses) { %>, InferenceServiceClass.valueOf(rs.getString(4)), rs.getInt(5), rs.getLong(6)<% } %>) }, now, now)
 <% if (serviceClasses) { -%>
         // Advisory only. Competing replicas must check again inside begin().
         if (limits.enabled && candidates.isNotEmpty() && !available(candidates.first().serviceClass, limits, databaseTime())) return null

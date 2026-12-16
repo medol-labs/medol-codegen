@@ -38,17 +38,24 @@ import java.util.concurrent.atomic.AtomicInteger
     "spring.docker.compose.enabled=false", "spring.flyway.enabled=false",
     "spring.datasource.url=jdbc:h2:mem:inferenceflow;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;INIT=CREATE DOMAIN IF NOT EXISTS BLOB AS BINARY LARGE OBJECT",
     "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
-    "spring.sql.init.schema-locations=classpath:db/migration/V2026121501__inference_queue.sql<% if (serviceClasses) { %>,classpath:db/migration/V2026121602__inference_admission.sql<% } %>",
+    "spring.sql.init.schema-locations=classpath:db/migration/V2026121501__inference_queue.sql<% if (serviceClasses) { %>,classpath:db/migration/V2026121602__inference_admission.sql,classpath:db/migration/V2026121603__inference_observation.sql<% } %>",
     "spring.jpa.hibernate.ddl-auto=create-drop", "axon.axonserver.enabled=false",
     "axon.axonserver.event-store.enabled=false", "medol.axon.event-storage=inmemory",
     "medol.execution.profiles.fast.dispatch=IMMEDIATE", "medol.execution.profiles.fast.concurrency=2",
     // Longer than the assertion timeout: submissions must wake after commit.
     // The separate control lane continues to observe asynchronous attempts.
     "medol.execution.profiles.fast.poll-ms=60000", "medol.inference.execution.submit=fast",
+<% if (serviceClasses) { -%>
+    "medol.inference.execution.control=fast", "medol.inference.observation.batch.initial-ms=120",
+    "medol.inference.observation.batch.max-ms=1000",
+<% } -%>
     "axon.update-check.disabled=true", "medol.inference.poll-ms=100", "medol.inference.worker-enabled=true"
 ])
 @Import(InferenceFlowTest.Fixture::class)
 class InferenceFlowTest @Autowired constructor(
+<% if (serviceClasses) { -%>
+    private val hints: InferenceObservationHints,
+<% } -%>
     private val gateway: CommandGateway, private val catalog: InferenceCapabilityCatalogReadModelRepository,
     private val results: InferenceResultReadModelRepository, private val provider: TestProvider
 ) {
@@ -68,16 +75,44 @@ class InferenceFlowTest @Autowired constructor(
 
     class TestProvider : InferenceProvider {
         val calls = AtomicInteger()
+<% if (serviceClasses) { -%>
+        val observations = AtomicInteger()
+        val unresolved = java.util.concurrent.atomic.AtomicReference<UUID>()
+        val observing = java.util.concurrent.CompletableFuture<InferenceCall>()
+        val ready = java.util.concurrent.CountDownLatch(1)
+<% } -%>
         override fun supports(providerKey: String) = providerKey == "fixture"
         override fun submit(call: InferenceCall): JsonNode {
             calls.incrementAndGet()
+<% if (serviceClasses) { -%>
+            if (call.input.path("lost").asBoolean(false)) {
+                unresolved.set(call.attemptId)
+                error("Lost submission response")
+            }
+<% } -%>
             return if (call.executionMode == "ASYNC")
                 InferenceJson.parse("""{"status":"accepted","executionId":"remote"}""")
             else completed()
         }
         override fun cancel(call: InferenceCall): JsonNode = error("Unexpected cancel")
         override fun observe(call: InferenceCall): JsonNode {
+<% if (serviceClasses) { -%>
+            if (call.attemptId == unresolved.get()) {
+                check(call.executionId == null)
+                return completed()
+            }
+<% } -%>
             check(call.executionId == "remote")
+<% if (serviceClasses) { -%>
+            when (observations.incrementAndGet()) {
+                1 -> return InferenceJson.parse("""{"status":"running","executionId":"remote","progressPercent":50}""")
+                2 -> {
+                    observing.complete(call)
+                    check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    return InferenceJson.parse("""{"status":"failed","attemptId":"stale"}""")
+                }
+            }
+<% } -%>
             return completed()
         }
         private fun completed() = InferenceJson.parse("""{"status":"completed","output":{"score":7},"actualVersion":"v1"}""")
@@ -111,11 +146,38 @@ class InferenceFlowTest @Autowired constructor(
         gateway.send(c, metadata).resultMessage.join()
         val duplicate = gateway.send(c.copy(taskId = UUID.randomUUID()), metadata).resultMessage.join().payload()
         assertEquals(c.taskId, (duplicate as CreateInferenceTaskCommand).taskId)
+<% if (serviceClasses) { -%>
+        if (mode == InferenceExecutionMode.ASYNC) {
+            // Two timed observations without hints, then a callback racing a stale reply.
+            val call = provider.observing.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            try {
+                assertFalse(hints.request("other", c.taskId, call.attemptId, "remote", 1))
+                assertFalse(hints.request("fixture", c.taskId, UUID.randomUUID(), "remote", 1))
+                assertFalse(hints.request("fixture", c.taskId, call.attemptId, "wrong", 1))
+                assertTrue(hints.request("fixture", c.taskId, call.attemptId, "remote", 1))
+                assertFalse(hints.request("fixture", c.taskId, call.attemptId, "remote", 1))
+            } finally { provider.ready.countDown() }
+        }
+<% } -%>
         awaitProjection { results.findById(c.taskId)?.outputJson == """{"score":7}""" }
 <% if (serviceClasses) { -%>
         assertEquals("BATCH", results.findById(c.taskId)?.serviceClass?.name)
+        if (mode == InferenceExecutionMode.ASYNC) {
+            assertEquals(3, provider.observations.get())
+            assertFalse(hints.request("fixture", c.taskId, provider.observing.join().attemptId, "remote", 2))
+        }
 <% } -%>
         assertEquals(previous + 1, provider.calls.get())
+<% if (serviceClasses) { -%>
+        if (mode == InferenceExecutionMode.ASYNC) {
+            val lost = CreateInferenceTaskCommand(requestId = UUID.randomUUID(), operation = d.operation,
+                inputJson = """{"lost":true}""")
+            gateway.send(lost, metadata).resultMessage.join()
+            awaitProjection { results.findById(lost.taskId)?.outputJson == """{"score":7}""" }
+            assertEquals(previous + 2, provider.calls.get())
+            assertEquals(provider.unresolved.get(), results.findById(lost.taskId)?.attemptId)
+        }
+<% } -%>
     }
 <% if (integrated) { -%>
     @org.junit.jupiter.api.Test

@@ -82,6 +82,15 @@ A submitted attempt retains capacity through asynchronous observation until
 its queue row is done. Throttled work stays durable until a wake-up or poll.
 Size the combined budgets against actual provider capacity.
 
+Apply V2026121603 before enabling the new worker. With an IMMEDIATE control
+profile, observations wake at the earliest durable due time. Periodic scans
+still recover missed hints. Configure `initial-ms` and `max-ms` under
+`medol.inference.observation.interactive` (100 and 1000) or
+`medol.inference.observation.batch` (1000 and 5000). Only a trusted adapter
+that authenticates its provider may call `InferenceObservationHints.request`.
+Use a monotonic sequence per attempt. This advances the next provider lookup
+without accepting a result or exposing a public callback endpoint.
+
 <% } -%>
 ## Auth
 

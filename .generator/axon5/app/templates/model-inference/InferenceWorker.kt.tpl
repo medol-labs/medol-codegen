@@ -48,6 +48,33 @@ class InferenceGate {
         InferenceSnapshot(state, state.taskId?.let { catalog.outputSchema(state) }<% if (integrated) { %>, directory<% } %>)
 }
 
+<% if (serviceClasses) { -%>
+internal data class ObservationCadence(val initialMs: Long, val maxMs: Long) {
+    init { require(initialMs in 1..maxMs && maxMs <= 86400000L) { "Invalid inference observation interval" } }
+
+    fun delay(step: Int, remainingMs: Long, uncertain: Boolean): Long {
+        if (remainingMs <= 0) return 30000L
+        val interval = (initialMs shl step.coerceIn(0, 30)).coerceAtMost(maxMs)
+        val target = if (uncertain) maxMs else interval
+        return minOf(target, remainingMs)
+    }
+}
+
+// Only an authenticated provider adapter should call this port. A hint never
+// carries output or determines a terminal state. Always query the pinned provider.
+@Component
+class InferenceObservationHints(private val gateway: CommandGateway, private val queue: InferenceQueue) {
+    fun request(providerKey: String, taskId: UUID, attemptId: UUID, executionId: String?, sequence: Long): Boolean {
+        if (providerKey.isBlank() || sequence < 0) return false
+        val s = (gateway.send(InspectInference(taskId)).resultMessage.join().payload() as InferenceSnapshot).state
+        if (s.taskId != taskId || s.attemptId != attemptId || s.providerKey != providerKey ||
+            s.executionMode?.name != "ASYNC" || s.currentState?.name !in setOf("Submitting", "SubmitUnknown", "Running") ||
+            (s.executionId != null && s.executionId != executionId)) return false
+        return queue.requestObservation(taskId, attemptId, sequence)
+    }
+}
+<% } -%>
+
 @Component
 @org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("\${medol.inference.worker-enabled:\${spring.flyway.enabled:true}}")
 class InferenceWorker(private val queue: InferenceQueue, private val gateway: CommandGateway,
@@ -62,11 +89,17 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
                       @Value("\${medol.inference.limits.batch.max-in-flight:0}") batchCapacity: Int,
                       @Value("\${medol.inference.limits.interactive.per-second:0}") interactiveRate: Int,
                       @Value("\${medol.inference.limits.interactive.max-in-flight:0}") interactiveCapacity: Int,
+                      @Value("\${medol.inference.observation.batch.initial-ms:1000}") batchInitial: Long,
+                      @Value("\${medol.inference.observation.batch.max-ms:5000}") batchMax: Long,
+                      @Value("\${medol.inference.observation.interactive.initial-ms:100}") interactiveInitial: Long,
+                      @Value("\${medol.inference.observation.interactive.max-ms:1000}") interactiveMax: Long,
 <% } -%>
 ) : ExecutionSource {
     private val log = LoggerFactory.getLogger(javaClass)
 
 <% if (serviceClasses) { -%>
+    private val batchCadence = ObservationCadence(batchInitial, batchMax)
+    private val interactiveCadence = ObservationCadence(interactiveInitial, interactiveMax)
     private val batchProfile = batch.ifBlank { submit }
     private val interactiveProfile = interactive.ifBlank { submit }
     private val batchLimits = InferenceLimits(batchRate, batchCapacity)
@@ -83,7 +116,15 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
             { process(it, limits) }, { w, ex ->
                 log.warn("Inference work deferred task={} attempt={} lane={} error={}", w.task, w.attempt, group, ex.javaClass.simpleName)
                 queue.defer(w)
-            })
+            }, nextDueMs = if (group == InferenceLane.CONTROL) queue::nextObservationMs else null)
+
+    private fun observeLater(w: InferenceWork, s: InferenceTaskState, uncertain: Boolean = false) {
+        val cadence = if (s.serviceClass?.name == "INTERACTIVE") interactiveCadence else batchCadence
+        val remaining = Duration.between(inferenceNow(), requireNotNull(s.deadline)).toMillis()
+        val delay = if (s.executionMode?.name == "ASYNC") cadence.delay(w.observationStep, remaining, uncertain)
+            else if (remaining <= 0) 30000L else if (uncertain) 10000L else 5000L
+        queue.observeLater(w, delay)
+    }
 
 <% } else { -%>
     override fun lanes() = if (submit == control) {
@@ -124,7 +165,7 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
         }
         if (action == "observe" && w.receipt == null && phase in setOf("Submitting", "Cancelling")) {
             unknown(w, phase)
-            return queue.release(w, "observe", 5000)
+            return <% if (serviceClasses) { %>observeLater(w, s, uncertain = true)<% } else { %>queue.release(w, "observe", 5000)<% } %>
         }
         // A saved completion wins over a later cancellation. A prior progress
         // acknowledgement must not consume the cancellation request.
@@ -163,13 +204,25 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
             } catch (ex: Exception) {
                 log.warn("Inference {} unresolved attempt={} error={}", action, w.attempt, ex.javaClass.simpleName)
                 unknown(w, phase)
-                return queue.release(w, "observe", 10000)
+                return <% if (serviceClasses) { %>observeLater(w, s, uncertain = true)<% } else { %>queue.release(w, "observe", 10000)<% } %>
             }
             if (!queue.save(w, reply.toString())) return
             reply
         }
+<% if (serviceClasses) { -%>
+        val execution = receipt.path("executionId").asText("")
+        if ((receipt.has("taskId") && receipt.path("taskId").asText() != w.task.toString()) ||
+            (receipt.has("attemptId") && receipt.path("attemptId").asText() != w.attempt.toString()) ||
+            (s.executionId != null && execution.isNotBlank() && execution != s.executionId)) {
+            unknown(w, phase)
+            return observeLater(w, s, uncertain = true)
+        }
+        if (applyReceipt(w, snapshot, receipt)) queue.release(w, "done")
+        else observeLater(w, s, uncertain = receipt.path("status").asText() !in setOf("accepted", "running"))
+<% } else { -%>
         val done = applyReceipt(w, snapshot, receipt)
         queue.release(w, if (done) "done" else "observe", if (inferenceNow().isAfter(s.deadline)) 30000 else 5000)
+<% } -%>
     }
 
     private fun unknown(w: InferenceWork, phase: String?) {
@@ -183,7 +236,9 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
         val s = snapshot.state
         val phase = s.currentState?.name
         val id = r.path("executionId").asText("")
+<% if (!serviceClasses) { -%>
         if (s.executionId != null && id.isNotBlank() && id != s.executionId) return false
+<% } -%>
         when (r.path("status").asText()) {
             "completed" -> {
                 val valid = r.has("output") && r.path("actualVersion").asText() == s.modelVersion &&

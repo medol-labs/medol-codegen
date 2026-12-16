@@ -91,6 +91,31 @@ class ExecutionRuntimeTest {
         }
     }
 
+    @Test fun earlierDeadlinePreemptsWithoutLosingLaterWork() {
+        val due = java.util.concurrent.PriorityBlockingQueue<Long>()
+        val finished = CountDownLatch(2)
+        val scanned = CountDownLatch(1)
+        val source = ExecutionSource {
+            listOf(ExecutionLane<Long>(setOf("timed"), "timed", 60000, {
+                due.peek()?.takeIf { it <= System.currentTimeMillis() }?.let { due.poll() }
+            }, { finished.countDown() }, { _, e -> throw e }, nextDueMs = {
+                due.peek().also { scanned.countDown() }
+            }))
+        }
+        val runtime = ExecutionRuntime(ExecutionProperties(mapOf("timed" to ExecutionProfile(DispatchMode.IMMEDIATE))), listOf(source))
+        try {
+            due.add(System.currentTimeMillis() + 1200)
+            runtime.start()
+            assertTrue(scanned.await(2, TimeUnit.SECONDS))
+            due.add(System.currentTimeMillis() + 30)
+            runtime.onAvailable(WorkAvailable("timed"))
+            val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(800)
+            while (finished.count == 2L && System.nanoTime() < until) Thread.sleep(10)
+            assertEquals(1L, finished.count)
+            assertTrue(finished.await(3, TimeUnit.SECONDS))
+        } finally { runtime.stop() }
+    }
+
     @Test fun blockedSubmissionDoesNotBlockControl() {
         val busy = CountDownLatch(1)
         val release = CountDownLatch(1)

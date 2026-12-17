@@ -949,3 +949,25 @@ test('multiple dimensions never fall back to a shared stream', () => {
     assert.match(source, /fun interactionUpdates.*ResponseEntity.noContent/);
     assert.doesNotMatch(source, /interaction.subscribe|resourceUpdates/);
 });
+
+test('explicit query grants separate collection, sync and detail authorities without dropping policy filters', () => {
+    const writes = new Map();
+    const writer = syncWriter(writes);
+    writer.model.accessPolicies = [{name: 'Own', rules: [{kind: 'scope', field: 'ownerId', source: 'identity.userId'}]}];
+    writer.model.defaultAccessPolicy = 'Own';
+    const readmodel = {name: 'Records', title: 'Records', exportable: {capability: 'DataExchange'},
+        queryGrants: [{actor: 'Viewer', actions: ['read']}],
+        fields: [{name: 'id', type: 'UUID', idAttribute: true}, {name: 'ownerId', type: 'UUID'}]};
+    const args = ['tech.medo.business.views', 'business', 'views', {name: 'Views', context: 'Business', concepts: []}, readmodel, 'RecordsReadModel'];
+    readModelWriterMethods._writeReadModelResource.call(writer, ...args, [readmodel.fields[0]]);
+    readModelWriterMethods._writeSyncReadModelSourceResource.call(writer, ...args);
+    const resource = writes.get('kotlin/business/views/RecordsReadModelResource.kt');
+    const sync = writes.get('kotlin/business/views/RecordsReadModelSyncReadModelResource.kt');
+    assert.match(resource, /hasAuthority\('records:list'\)"/);
+    assert.match(resource, /hasAuthority\('records:read'\)"/);
+    assert.match(resource, /repository.findByIdWithAccessPolicy/);
+    assert.match(resource, /interactionFilter.interactionScope/);
+    assert.doesNotMatch(resource, /records:list.*records:read/);
+    assert.match(sync, /records:list/);
+    assert.doesNotMatch(sync, /records:read/);
+});

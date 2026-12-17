@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+const {queryAccess} = require('../../common/core/query-access');
 const {internalInferenceCommand} = require('../../common/core/model-inference');
 const {uniqueChapters, buildI18nModel, normalizeFields, axonRoute, cleanTitle, titleCase, pascal, constant} = require('./model-utils');
 const {buildBackendModules, backendModuleForContext, withModuleResourceRoutes} = require('./backend-modules');
@@ -17,6 +18,7 @@ const {hasIamProfile} = require('../../common/util/iam-profile');
 const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
 
 function buildFrontendModel(source, selectedCommandKeys, options = {}) {
+    const queries = queryAccess(source);
     source = withResolvedValueTypes(source);
     source = withStateFieldOptions(source);
     assertKnownFrontendApplication(source, options.frontendApp);
@@ -88,7 +90,7 @@ function buildFrontendModel(source, selectedCommandKeys, options = {}) {
         frontendApplication,
         brand,
         frontendSource,
-        generationWarnings: workflow.warnings,
+        generationWarnings: [...workflow.warnings, ...queries.warnings],
         backendModules: modules,
         authBackendModule,
         ...capabilities,

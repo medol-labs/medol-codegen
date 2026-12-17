@@ -113,3 +113,18 @@ test('explicit sources distinguish projections with a shared primary key', () =>
         assert.equal(select.optionValue, name);
     }
 });
+
+test('query selector permissions follow the owning read model and never trust stale check results', () => {
+    const view = {id: 'teams', name: 'TeamCatalog', title: 'Team Catalog', listElement: true,
+        fields: [{name: 'teamId', type: 'UUID', idAttribute: true}], queryGrants: [{actor: 'Member', actions: ['list']}]};
+    const model = {contexts: [{name: 'Teams'}, {name: 'Requests'}], slices: [
+        {id: 'catalog', title: 'Catalog', context: 'Teams', readmodels: [view], commands: []},
+        {id: 'choose', title: 'Choose', context: 'Requests', actors: [{name: 'Member'}], commands: [
+            {name: 'Choose', title: 'Choose', fields: [{name: 'teamId', type: 'UUID',
+                source: {kind: 'direct', from: ['TeamCatalog.teamId']}}]}]}
+    ], queryAccessChecks: [{granted: true}]};
+    const frontend = buildFrontendModel(model);
+    assert.equal(frontend.resources.find(r => r.readModelId === 'teams').queryPermission, 'team_catalog');
+    view.queryGrants[0].actions = ['read'];
+    assert.throws(() => buildFrontendModel(model), /Member lacks list on Teams.TeamCatalog/);
+});

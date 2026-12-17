@@ -242,7 +242,7 @@ const RefineGenerator = class extends Generator {
             const model = buildFrontendModel(codegenModel, undefined, { frontendApp, i18n: this.i18nOptions });
             logGenerationWarnings(this, model.generationWarnings);
             require('./ai-capability-model').writeCapabilities(this, model.frontendSource, model);
-            this._writeDomainModel(buildDomainModel(model.frontendSource));
+            this._writeDomainModel(buildDomainModel(model.frontendSource), model.resources);
             this._writeI18n(model.i18n);
             this._writeExtensionManifest(model);
             return;
@@ -257,7 +257,7 @@ const RefineGenerator = class extends Generator {
         writePackage(this, model, false);
         this._writeFrameworkComponents(model);
         require('./ai-capability-model').writeCapabilities(this, model.frontendSource, model);
-        this._writeDomainModel(buildDomainModel(model.frontendSource));
+        this._writeDomainModel(buildDomainModel(model.frontendSource), model.resources);
         this._writeI18n(model.i18n);
         this._writeExtensionManifest(model);
         this._writeComposition(model);
@@ -431,7 +431,10 @@ const RefineGenerator = class extends Generator {
         }
     }
 
-    _writeDomainModel(model) {
+    _writeDomainModel(model, resources) {
+        const queries = Object.fromEntries(resources.filter(r => r.queryPermission).map(r => [r.name, r.queryPermission]));
+        this.fs.write(this.destinationPath('./src/contexts/domain/query-permissions.ts'),
+            `export const queryPermissions: Readonly<Record<string, string>> = ${JSON.stringify(queries, null, 2)};\n`);
         this.fs.copyTpl(
             this.templatePath('src/domain/value-types.ts.tpl'),
             this.destinationPath('./src/contexts/domain/value-types.ts'),
@@ -506,7 +509,7 @@ const RefineGenerator = class extends Generator {
             this.templatePath('root/src/hooks/command/useCommandForm.ts'),
             this.destinationPath('./src/hooks/command/useCommandForm.ts')
         );
-        for (const file of ['command-provider.ts', 'interaction.ts', 'interaction-core.ts']) {
+        for (const file of ['command-provider.ts', 'interaction.ts', 'interaction-core.ts', 'permify-access-control-provider.ts']) {
             this.fs.copy(this.templatePath('root/src/providers/' + file), this.destinationPath('./src/providers/' + file));
         }
         this.fs.copy(

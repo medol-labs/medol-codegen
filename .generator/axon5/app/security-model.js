@@ -1,19 +1,12 @@
+const {queryAccess, permissionKey} = require('../../common/core/query-access');
 const {validateAccessGrantNames, dataAccessEnabled} = require('./access-policy');
-const {kebab} = require('./model-helpers');
 
 function roleCode(actorName) {
-    return `ACTOR_${String(actorName ?? '')
-        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-        .replace(/[^A-Za-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .toUpperCase()}`;
+    return `ACTOR_${permissionKey(actorName).toUpperCase()}`;
 }
 
-function resourceCode(name) {
-    return kebab(name)
-        .replace(/-/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .toLowerCase();
+function queryCode(view) {
+    return permissionKey(view.queryGrants ? view.name ?? view.title : titleOf(view));
 }
 
 function titleOf(item) {
@@ -41,13 +34,16 @@ function uniqBy(items, key) {
 
 function actorSecurityModel(model, options = {}) {
     validateAccessGrantNames(model);
+    const queries = queryAccess(model);
     const selectedContexts = options.contexts ? new Set(options.contexts) : null;
     const slices = (model.slices ?? [])
         .filter((slice) => !selectedContexts || selectedContexts.has(slice.context));
     const actorNames = uniqBy(
         [
             ...(selectedContexts ? [] : (model.actors ?? [])),
-            ...slices.flatMap((slice) => slice.actors ?? [])
+            ...slices.flatMap((slice) => slice.actors ?? []),
+            ...slices.flatMap(s => (s.readmodels ?? []).flatMap(view =>
+                (view.queryGrants ?? []).map(grant => queries.all.get(grant.actor))))
         ].filter((actor) => actor?.name),
         (actor) => actor.name
     ).map((actor) => ({
@@ -58,7 +54,6 @@ function actorSecurityModel(model, options = {}) {
     const actorsByName = new Map(actorNames.map((actor) => [actor.name, actor]));
     const permissions = new Map();
     const grants = new Map();
-    const contextActors = new Map();
 
     function addPermission(code, description) {
         if (!code) return;
@@ -80,19 +75,12 @@ function actorSecurityModel(model, options = {}) {
     for (const slice of slices) {
         for (const actor of slice.actors ?? []) {
             if (!actor?.name) continue;
-            if (!contextActors.has(slice.context)) {
-                contextActors.set(slice.context, new Set());
-            }
-            contextActors.get(slice.context).add(actor.name);
-
             for (const command of slice.commands ?? []) {
-                const commandCode = resourceCode(command.name ?? command.title);
+                const commandCode = permissionKey(command.name ?? command.title);
                 grant(actor.name, `${commandCode}:execute`);
 
                 for (const readModel of slice.readmodels ?? []) {
-                    const readModelCode = resourceCode(titleOf(readModel));
-                    grant(actor.name, `${readModelCode}:read`);
-                    grant(actor.name, `${readModelCode}:list`);
+                    const readModelCode = queryCode(readModel);
                     grant(actor.name, `${readModelCode}:${command.name}`);
                 }
             }
@@ -101,11 +89,17 @@ function actorSecurityModel(model, options = {}) {
 
     for (const slice of slices) {
         for (const readModel of slice.readmodels ?? []) {
-            const readModelCode = resourceCode(titleOf(readModel));
+            const readModelCode = queryCode(readModel);
             addPermission(`${readModelCode}:read`, `Read ${titleOf(readModel)}`);
             addPermission(`${readModelCode}:list`, `List ${titleOf(readModel)}`);
 
-            const actorNamesForContext = contextActors.get(slice.context) ?? new Set();
+            if (readModel.queryGrants) {
+                for (const {actor, actions} of readModel.queryGrants) {
+                    for (const action of actions) grant(actor, `${readModelCode}:${action}`);
+                }
+                continue;
+            }
+            const actorNamesForContext = queries.actors.get(slice.context ?? slice.chapter) ?? new Set();
             for (const actorName of actorNamesForContext) {
                 grant(actorName, `${readModelCode}:read`);
                 grant(actorName, `${readModelCode}:list`);

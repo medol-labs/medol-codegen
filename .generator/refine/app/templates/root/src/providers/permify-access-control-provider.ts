@@ -3,6 +3,7 @@ import type {
   CanParams,
 } from "@refinedev/core";
 import { accessControlMode, cachedCurrentUser, fetchCurrentUser } from "./api-auth";
+import { queryPermissions } from "@/contexts/domain/query-permissions";
 import { evaluateAdditionalAccess } from "@/domain/app-extensions";
 
 const actionPermissions = (
@@ -27,6 +28,11 @@ const actionPermissions = (
       `${normalizedResource}:${normalizedCommand}`,
       `${normalizedCommand}:execute`,
     ];
+  }
+
+  const query = queryPermissions[resource];
+  if (query && (action === "list" || action === "show")) {
+    return [`${query}:${action === "list" ? "list" : "read"}`];
   }
 
   switch (action) {
@@ -63,9 +69,10 @@ export const accessControlProvider: AccessControlProvider = {
       return { can: true };
     }
 
+    const explicitQuery = !!queryPermissions[resource] && (action === "list" || action === "show");
     const user = cachedCurrentUser() ?? (await fetchCurrentUser().catch(() => null));
     if (!user) {
-      return { can: accessControlMode() !== "strict" };
+      return { can: !explicitQuery && accessControlMode() !== "strict" };
     }
 
     const additionalDecision = await evaluateAdditionalAccess({
@@ -79,7 +86,7 @@ export const accessControlProvider: AccessControlProvider = {
     }
 
     if (user.permissions.length === 0) {
-      return { can: accessControlMode() !== "strict" };
+      return { can: !explicitQuery && accessControlMode() !== "strict" };
     }
 
     if (user.permissions.includes("*:*")) {

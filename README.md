@@ -1514,3 +1514,11 @@ See the [business calendar guide](../medol/docs/builtin-contexts/business-calend
 ### Reporting
 
 The opt-in `reporting` capability generates versioned report definitions, a typed `ReportProvider` interface, bounded queries, owner-scoped execution APIs and asynchronous CSV exports. Business joins, permission scopes, projection freshness and archive access remain provider responsibilities. Definitions and execution journals publish metadata through the transactional management outbox. Generated frontend definition details include query/export controls. See the generated `reporting/README.md` for configuration, permissions, consistency and retry semantics. Tenant combinations are currently rejected.
+
+## Read model query permissions
+
+For a view with MEDOL `allow` declarations, `queryGrants` contains one `{actor, actions}` entry per actor. The generators recheck command field references against the source views. They ignore cached check results when deciding grants. An explicit grant to an actor in another context includes that role in the view's deployment without importing its command permissions.
+
+Axon5 checks `:list` for collection requests, collection updates and sync, and `:read` for details and record updates. Exportable collections retain the dedicated export authority and collection access. Refine imports the generated query permission map for list and show actions. Existing data access policies still filter records.
+
+The IAM bootstrap seed supplies initial role permissions. Regeneration does not revoke existing database grants or override administrative assignments. Review existing roles separately when switching a view to explicit grants.

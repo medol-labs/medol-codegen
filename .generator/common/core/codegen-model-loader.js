@@ -23,6 +23,8 @@ function loadCodegenModel(cwd, options = {}) {
         }
     }
 
+    const {warnings} = require('./query-access').queryAccess(raw);
+    for (const message of warnings) console.warn(`[codegen] Query access warning: ${message}`);
     const selectedDeployment = options.fullModel ? undefined : selectDeployment(raw);
     const selectedDomain = options.fullModel || selectedDeployment ? undefined : selectDomain(raw);
     const model = selectedDeployment

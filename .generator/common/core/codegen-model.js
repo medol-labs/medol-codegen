@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+const {queryAccess} = require('./query-access');
 const {resolveTypes, typeIndex} = require('./scoped-types');
 const {builtinCapabilityFields, withImportedBuiltinCapabilities} = require('./builtin-capabilities');
 
@@ -14,6 +15,7 @@ function fromConfig(config = {}) {
     const aggregates = normalizeAggregates(config, contexts);
     const actors = normalizeActors(config);
     const slices = normalizeSlices(config, aggregates, contexts, actors);
+    queryAccess({actors, slices});
     const transitions = normalizeTransitions(config.transitions ?? [], slices, concepts, aggregates);
 
     return resolveTypes({
@@ -52,6 +54,7 @@ function fromCodegenModel(model = {}) {
     const aggregates = normalizeAggregates(model, contexts);
     const actors = normalizeActors(model);
     const slices = normalizeSlices(model, aggregates, contexts, actors);
+    queryAccess({actors, slices});
     const transitions = normalizeTransitions(model.transitions ?? [], slices, concepts, aggregates);
 
     return resolveTypes({

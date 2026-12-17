@@ -25,6 +25,7 @@ const {
     isListField,
     isObjectField
 } = require('./model-utils');
+const {permissionKey} = require('../../common/core/query-access');
 const {commandWorkflowFields, commandKey, actionControls, findActionControlField} = require('./workflow-model');
 
 function criteriaQueryFields(fields) {
@@ -116,6 +117,7 @@ function toReadModelResource(group, readModel, allEvents, workflow) {
             capability: readModel.exportable.capability
         } : undefined,
         rowIdExpression: rowIdExpression((idFields.length > 0 ? idFields : [idField]).filter(Boolean)),
+        ...(readModel?.queryGrants ? {queryPermission: permissionKey(readModel.name ?? readModel.title)} : {}),
         readModelId: readModel?.id,
         interactionResource: readModel?.name || component,
         canList: readModel ? !!readModel.listElement : true,

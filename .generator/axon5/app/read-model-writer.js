@@ -159,6 +159,11 @@ ${scope}        repository.findByIdWithAccessPolicy(id) ?: return ResponseEntity
 function readModelAccessPolicyFor(model, readmodel) { return accessPolicyFor(model, readmodel); }
 function readModelAccessPolicyLiteral(policy) { return policyLiteral(policy); }
 
+function collectionAuthority(view, permission) {
+    const list = `hasAuthority('${permission}:list')`;
+    return view.queryGrants ? list : `${list} or hasAuthority('${permission}:read')`;
+}
+
 function permissionCode(name) {
     return kebab(name)
         .replace(/-/g, '_')
@@ -2667,6 +2672,7 @@ ${entityToProjectionAssignments}
             }
         });
         const readModelPermission = permissionCode(readmodel.name ?? readmodel.title);
+        const collectionAccess = collectionAuthority(readmodel, readModelPermission);
         const effectiveAccess = readModelAccessPolicyFor(this.model, readmodel);
         const protectedAccess = effectiveAccess.rules.length > 0 || effectiveAccess.fields.length > 0;
         const filterFields = readModelFilterFields(readmodel);
@@ -2715,18 +2721,18 @@ ${exportable ? `    private val exportColumns = listOf(
 ${exportColumns(readmodel).map((field) => `        ${dataExportColumnLiteral(field)}`).join(',\n')}
     )
 
-` : ''}    @PreAuthorize("isAuthenticated() and (hasAuthority('*:*') or hasAuthority('${readModelPermission}:list') or hasAuthority('${readModelPermission}:read'))")
+` : ''}    @PreAuthorize("isAuthenticated() and (hasAuthority('*:*') or ${collectionAccess})")
     @GetMapping("/_interaction/updates", produces = ["text/event-stream"])
 ${interactionEndpoints(this.model, slice, readmodel, idFields, idType, `${context}.${name}`, readModelPermission)}
 
-    @PreAuthorize("hasAuthority('*:*') or hasAuthority('${readModelPermission}:list') or hasAuthority('${readModelPermission}:read')")
+    @PreAuthorize("hasAuthority('*:*') or ${collectionAccess}")
     @GetMapping
     fun findAll(
 ${findAllParameters}
     ): Page<${name}> =
         findPage(criteria, pageable)
 
-${exportable ? `    @PreAuthorize("hasAuthority('*:*') or hasAuthority('${readModelPermission}:export') or hasAuthority('${readModelPermission}:list') or hasAuthority('${readModelPermission}:read')")
+${exportable ? `    @PreAuthorize("hasAuthority('*:*') or hasAuthority('${readModelPermission}:export') or ${collectionAccess}")
     @PostMapping("/export")
     fun export(
         @RequestBody(required = false) request: DataExportRequest?,
@@ -2779,7 +2785,7 @@ ${exportColumns(readmodel).map((field) => `        ${dataExportColumnLiteral(fie
     )
 
     override fun execute(task: DataExportExecutionTask): DataExportExecutionResult${protectedAccess ? ` =
-        backgroundAccess.run(task.requestedBy, setOf("*:*", "${readModelPermission}:export", "${readModelPermission}:list", "${readModelPermission}:read")) { executeAuthorized(task) }
+        backgroundAccess.run(task.requestedBy, setOf("*:*", "${readModelPermission}:export", "${readModelPermission}:list"${readmodel.queryGrants ? '' : `, "${readModelPermission}:read"`})) { executeAuthorized(task) }
 
     private fun executeAuthorized(task: DataExportExecutionTask): DataExportExecutionResult` : ''} {
         val criteria = objectMapper.readValue<${name}Criteria>(task.criteriaJson)
@@ -2839,6 +2845,7 @@ ${exportColumns(readmodel).map((field) => `        ${dataExportColumnLiteral(fie
         const sourceReadModel = sourceAlias?.readModel ?? readmodel.name ?? readmodel.title;
         const sourcePath = `/sync/read-models/${kebab(sourceContext)}/${kebab(readmodel.name ?? readmodel.title)}`;
         const readModelPermission = permissionCode(readmodel.name ?? readmodel.title);
+        const collectionAccess = collectionAuthority(readmodel, readModelPermission);
 
         this.fs.write(this._kotlinPath(`${context}/${slicePackage}/${resourceName}.kt`), `package ${packageName}
 
@@ -2865,7 +2872,7 @@ class ${resourceName}(
 ) {
     private val mapType = object : TypeReference<Map<String, Any?>>() {}
 
-    @PreAuthorize("hasAuthority('*:*') or hasAuthority('${readModelPermission}:list') or hasAuthority('${readModelPermission}:read')")
+    @PreAuthorize("hasAuthority('*:*') or ${collectionAccess}")
     @GetMapping
     fun findAllForSync(
         @RequestParam(defaultValue = "200") size: Int,
@@ -2894,7 +2901,7 @@ class ${resourceName}(
         )
     }
 
-    @PreAuthorize("hasAuthority('*:*') or hasAuthority('${readModelPermission}:list') or hasAuthority('${readModelPermission}:read')")
+    @PreAuthorize("hasAuthority('*:*') or ${collectionAccess}")
     @GetMapping("/deltas")
     fun findDeltasForSync(
         @RequestParam(defaultValue = "0") afterSequence: Long,

@@ -107,7 +107,7 @@ function buildWorkflowModel(
     readModelInfos
         .forEach(({readModel, slice, aggregate}) => {
             const id = idFieldName(readModel);
-            if (!id || selectableReadModels.has(id)) {
+            if (!id) {
                 return;
             }
 
@@ -141,7 +141,10 @@ function buildWorkflowModel(
                 ...baseSelectModel,
                 optionValue: id
             };
-            selectableReadModels.set(id, selectModel);
+            // Keep the first implicit selector, but index every explicitly named projection.
+            if (!selectableReadModels.has(id)) {
+                selectableReadModels.set(id, selectModel);
+            }
             readModelFieldSourceKeys(readModel, id).forEach((key) => {
                 selectableReadModelsByFieldSource.set(key, selectModel);
             });

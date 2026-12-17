@@ -93,3 +93,23 @@ test('explicit technical references can be selected on create and prefilled from
         assert.match(rendered, /name="aliases"\s+label=\{[^\n]+\}\s+inputType/);
     }
 });
+
+test('explicit sources distinguish projections with a shared primary key', () => {
+    const {buildWorkflowModel} = require('../workflow-model');
+    const readmodels = ['TeamHistory', 'TeamCatalog'].map(name => ({
+        id: name, name, title: name.replace('Team', 'Team '), listElement: true, fields: [
+            {name: 'teamId', type: 'UUID', idAttribute: true},
+            {name: 'teamName', type: 'String'}
+        ]
+    }));
+    const workflow = buildWorkflowModel(
+        [{id: 'teams', context: 'Teams', title: 'Teams', readmodels, commands: [], events: []}],
+        [], [{name: 'Teams', title: 'Teams'}], [], [], [], () => ({dataProviderName: 'teams'})
+    );
+    assert.equal(workflow.selectableReadModels.get('teamId').resource, 'team_history');
+    for (const name of ['teamId', 'teamName']) {
+        const select = workflow.selectForField({name, source: {from: [`TeamCatalog.${name}`]}});
+        assert.equal(select.resource, 'team_catalog');
+        assert.equal(select.optionValue, name);
+    }
+});

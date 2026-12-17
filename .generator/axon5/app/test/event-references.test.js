@@ -62,3 +62,23 @@ test('each qualified trigger has its own handler and stale event identities fail
     processor.metadata.on = 'Missing.Started';
     assert.throws(() => validateEventReferences(model), /Unbound event trigger/);
 });
+
+test('optional fields confined to another trigger are null without hiding a missing required mapping', () => {
+    const fields = ['northOnly', 'required'].map(name => ({
+        ...single(name, 'UUID'), optional: name === 'northOnly', source: source('North', ['itemId'])
+    }));
+    const command = {id: 'save', name: 'Save', title: 'Save', fields};
+    const slice = {context: 'Monitor', name: 'Save', tags: [], concepts: [], title: 'Save', commands: [command], events: [], readmodels: []};
+    let code;
+    const writer = {...processorWriterMethods, model: {rootPackage: 'example', slices: [...publishers, slice]},
+        fs: {write: (_, text) => {code = text;}}, _kotlinPath: path => path};
+    for (const publisher of publishers) {
+        writer._writeLocalCommandProcessor('example.monitor', 'monitor', 'save', 'SaveProcessor',
+            'example.events.StartedEvent', {slice, command}, {slice: publisher, event: publisher.events[0]}, {metadata: {}}, slice);
+        if (publisher.context === 'North') assert.match(code, /northOnly = event.itemId/);
+        else {
+            assert.match(code, /northOnly = null,/);
+            assert.match(code, /TODO: provide required/);
+        }
+    }
+});

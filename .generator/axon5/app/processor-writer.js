@@ -146,6 +146,12 @@ function sourceFieldNullable(field, readModelSource = false) {
     return readModelSource && field.cardinality !== 'Many';
 }
 
+// An optional field mapped exclusively to another trigger is absent on this event.
+// Keep missing or invalid mappings visible for all other fields.
+function absentOnTrigger(field, event) {
+    return field.optional && eventPaths(field.source, event)?.length === 0;
+}
+
 function commandExpression(command, sourceElement, sourceParameter = 'event', selection = {fields: []}, readModelSource = false, fanOut = null, defaults = {}) {
     const sourceFields = new Map((sourceElement.fields ?? []).map((field) => [field.name, field]));
     const args = commandFieldsWithSelection(command, selection).flatMap((field) => {
@@ -162,6 +168,7 @@ function commandExpression(command, sourceElement, sourceParameter = 'event', se
             return [`${field.name} = ${value}`];
         }
         if (field.generated) return [];
+        if (!readModelSource && absentOnTrigger(field, sourceElement)) return [`${field.name} = null`];
         return [`${field.name} = ${fallbackValue(field)} /* TODO: provide ${field.name} */`];
     });
     return `${_commandTitle(command.title)}(${args.join(', ')})`;
@@ -191,6 +198,7 @@ function payloadExpression(command, event, eventParameter = 'event') {
     const args = commandFieldsWithSelection(command, {fields: []}).flatMap((field) => {
         const match = sourceFieldMatch(field, eventFields, event);
         if (!match && field.generated) return [];
+        if (!match && absentOnTrigger(field, event)) return [`${field.name} = null`];
         const value = match
             ? `${eventParameter}.${match.sourceName}${match.sourceField.optional && !field.optional ? '!!' : ''}`
             : `${fallbackValue(field)} /* TODO: provide ${field.name} */`;

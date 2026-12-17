@@ -92,6 +92,7 @@ function reservationForUniqueExpression(slice, model, command, commandFields, id
     ];
     return {
         concept,
+        commandName: command.name,
         packagePath,
         packageName: `${model.rootPackage}.${context}.${_sliceTitle(concept)}`,
         selectionName,
@@ -527,6 +528,15 @@ function transitionForCommand(model, command) {
         && (!command.modelContext || transition.context === command.modelContext)
         && (!command.id || !transition.command?.id));
     return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+// A triggered alternate entry has a target state but no predecessor.
+// Its explicit unique key must be reserved just like a lifecycle starter's.
+function reservationsForCommand(model, command, reservations) {
+    if (commandStartsLifecycle(command)) return reservations;
+    const transition = transitionForCommand(model, command);
+    if (!transition?.trigger || transition.from || !transition.to) return [];
+    return reservations.filter(key => key.commandName === command.name);
 }
 
 function commandStartsLifecycle(command) {
@@ -1045,6 +1055,7 @@ module.exports = {
     outboundEvents,
     isSelfTransition,
     transitionForCommand,
+    reservationsForCommand,
     commandStartsLifecycle,
     conceptStateEnumName,
     stateEnumEntry,

@@ -38,6 +38,7 @@ const {
     outboundEvents,
     isSelfTransition,
     transitionForCommand,
+    reservationsForCommand,
     commandStartsLifecycle,
     conceptStateEnumName,
     stateEnumEntry,
@@ -311,7 +312,7 @@ ${sourcingHandlers}
             const port = infrastructurePortForCommand(command, events, slice, this.model);
             const usePort = Boolean(port);
             const capability = port?.capability;
-            const commandReservations = commandStartsLifecycle(command) ? reservations : [];
+            const commandReservations = reservationsForCommand(this.model, command, reservations);
             const relatedState = relatedStateForCommand(this.model, slice, command, events);
             const includeState = !commandStartsLifecycle(command) || Boolean(relatedState);
             const commandStateTarget = relatedState?.stateTarget ?? stateTarget;

@@ -41,6 +41,7 @@ const {
     relatedEventsForSlice,
     outboundEvents,
     transitionForCommand,
+    reservationsForCommand,
     commandStartsLifecycle,
     conceptStateEnumName,
     stateEnumEntry,
@@ -466,7 +467,7 @@ const commandWriterMethods = {
         if (this.model.tenancy && commandFields.some((field) => ['medolTenantScope', 'medolTenantUser', 'medolTenantScoped'].includes(field.name))) {
             throw new Error('medolTenantScope, medolTenantUser and medolTenantScoped are reserved technical command properties when tenancy is enabled.');
         }
-        const commandReservations = commandStartsLifecycle(command) ? reservations : [];
+        const commandReservations = reservationsForCommand(this.model, command, reservations);
         const imports = uniqueBy([
             kotlinFieldImports(commandFields, this.model.rootPackage),
             ...commandReservations.map((reservation) => `import ${reservation.packageName}.${reservation.selectionName}`)
@@ -538,7 +539,7 @@ ${reservationSelections ? `\n${reservationSelections}` : ''}
             const returnsPortResult = usePort && (ai || commandResultFields(command).length > 0);
             const eligibilityGuards = eligibilityGuardsForCommand(this.model, command, slice, this);
             const eligibilityStatements = eligibilityGuards.map(renderEligibilityGuard).join('\n');
-            const commandReservations = commandStartsLifecycle(command) ? reservations : [];
+            const commandReservations = reservationsForCommand(this.model, command, reservations);
             const relatedState = relatedStateForCommand(this.model, slice, command, events);
             const includeState = !commandStartsLifecycle(command) || Boolean(relatedState);
             const commandStateTarget = relatedState?.stateTarget ?? stateTarget;
@@ -568,6 +569,19 @@ ${reservationSelections ? `\n${reservationSelections}` : ''}
                 ...(port?.failureEvent ? ['now'] : [])
             ].join(', ');
             const transition = transitionForCommand(this.model, command);
+            let entryGuard = '';
+            if (!commandStartsLifecycle(command) && commandReservations.length) {
+                const keys = commandReservations.map(key => key.stateParam + '.reserved');
+                const outputs = outboundEvents(command, events);
+                const fields = command.fields ?? [];
+                // Replay is safe only when the complete original input is retained.
+                if (!returnsPortResult && !runtime.echo && fields.some(f => f.idAttribute)
+                    && outputs.some(event => fields.every(f => event.fields?.some(out => out.name === f.name && out.type === f.type)))) {
+                    const identical = [...keys, ...fields.map(f => 'state.' + f.name + ' == command.' + f.name)];
+                    entryGuard = `        if (${identical.join(' &&\n            ')}) return${scoped ? '@run' : ''}\n`;
+                }
+                entryGuard += `        require(state.currentState == null && ${keys.map(k => '!' + k).join(' && ')}) { "Conflicting creation request" }\n`;
+            }
             const numbered = (command.fields ?? []).some(field => field.numbering);
             const numberPrecondition = numbered ? [
                 includeState && transitionUsesConceptState(this.model, transition) ? renderStateGuard(this.model, transition) : '',
@@ -604,7 +618,7 @@ ${scoped ? `        return tenantExecution.run(
         ) {\n` : ''}
 ${ai ? `        if (aiApplication.applied) return ${capability.resultName}.AlreadyApplied()\n` : ''}\
 ${runtime.guards ?? ""}${eligibilityStatements ? `${eligibilityStatements}\n` : ''}\
-${numberPrecondition}${require('./numbering-writer').numberAssignments(this, slice, command)}\
+${entryGuard}${numberPrecondition}${require('./numbering-writer').numberAssignments(this, slice, command)}\
 ${portStatements}\
 ${bodyEnd}${runtime.echo ? "\n        return command" : ""}
 ${scoped ? '        }' : ''}

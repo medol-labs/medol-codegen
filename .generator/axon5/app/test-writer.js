@@ -16,6 +16,7 @@ const {
     valueTypeForField,
     stateTargetFor,
     relatedStateForCommand,
+    reservationsForCommand,
     commandStartsLifecycle,
     selectionFor,
     eventFieldsWithTags,
@@ -499,6 +500,7 @@ ${commandArguments(command, selection)}
     _decisionSpecificationTest(specification, packageName, slice, selection, events, reservations, decisionName, stateName, lifecycleState) {
         const specCommand = commandForSpec(this.model, asArray(specification.when)[0]);
         if (!specCommand) return undefined;
+        reservations = reservationsForCommand(this.model, specCommand, reservations);
         const expectedEvents = asArray(specification.then)
             .map((element) => eventForSpec(this.model, element))
             .filter(Boolean);
@@ -531,7 +533,7 @@ ${commandArguments(command, selection)}
         if (expectedEvents.length === 0 && !stateRejection) {
             const uniqueViolation = specHasUniqueReservation(specification);
             const assertionViolation = (specification.validates ?? []).some((expression) => String(expression).trim().startsWith('assert '));
-            if (!commandStartsLifecycle(specCommand) || (!uniqueViolation && !assertionViolation) || (uniqueViolation && reservations.length === 0)) return undefined;
+            if ((!commandStartsLifecycle(specCommand) && !reservations.length) || (!uniqueViolation && !assertionViolation) || (uniqueViolation && reservations.length === 0)) return undefined;
             const reservationSetup = reservations.map((reservation) => uniqueViolation ? `        val ${reservation.stateParam} = ${reservation.stateName}()
         ${reservation.stateParam}.evolve(
             ${reservation.eventName}(
@@ -543,6 +545,8 @@ ${reservationEventArguments(reservation, specCommand)}
             const portArgs = port ? `,\n                portResult = ${portResult}${port.failureEvent ? ',\n                now = LocalDateTime.parse("2026-01-01T00:00:00")' : ''}` : '';
             return {
                 command: specCommand,
+                usesState: includeState,
+                stateTarget: includeState ? commandStateTarget : undefined,
                 reservations,
                 fields,
                 port,
@@ -553,7 +557,7 @@ ${reservationEventArguments(reservation, specCommand)}
 ${reservationSetup}
 
         assertThrows<IllegalArgumentException> {
-            ${renderDecideCall(decisionName, commandName, specCommand, selection, `${reservationArgs}${portArgs}`).replaceAll('\n', '\n            ')}
+            ${renderDecideCall(decisionName, commandName, specCommand, selection, `${includeState ? `, state = ${stateName}()` : ''}${reservationArgs}${portArgs}`).replaceAll('\n', '\n            ')}
         }
     }`
             };
@@ -565,11 +569,9 @@ ${givenEvents.map((event) => `        state.evolve(
 ${eventArguments(event, this.model)}
             )
         )`).join('\n')}` : '';
-        const reservationSetup = commandStartsLifecycle(specCommand) ? reservations.map((reservation) => `        val ${reservation.stateParam} = ${reservation.stateName}()`).join('\n') : '';
+        const reservationSetup = reservations.map((reservation) => `        val ${reservation.stateParam} = ${reservation.stateName}()`).join('\n');
         const stateArg = includeState ? ',\n            state = state' : '';
-        const reservationArgs = commandStartsLifecycle(specCommand)
-            ? reservations.map((reservation) => `,\n            ${reservation.stateParam} = ${reservation.stateParam}`).join('')
-            : '';
+        const reservationArgs = reservations.map((reservation) => `,\n            ${reservation.stateParam} = ${reservation.stateParam}`).join('');
         const outputIds = new Set(outboundEvents(specCommand, events).map((event) => event.id));
         const stateFields = includeState ? uniqueBy(stateEventsForSlice(this.model, relatedState?.slice ?? slice, events)
             .filter((event) => !outputIds.has(event.id))
@@ -585,7 +587,7 @@ ${fieldAssertions || `        assertTrue(event is ${eventName})`}`;
         return {
             command: specCommand,
             events: [...givenEvents, ...expectedEvents],
-            reservations: commandStartsLifecycle(specCommand) ? reservations : [],
+            reservations,
             fields,
             port,
             usesState: includeState,

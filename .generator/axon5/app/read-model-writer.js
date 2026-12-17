@@ -232,6 +232,10 @@ function bestSemanticStateMatch(event, states) {
     return ranked[0]?.score > 0 ? ranked[0].state : undefined;
 }
 
+function ownsState(field, context, concept) {
+    return field.type === `${concept}.State` && (!field.stateContext || field.stateContext === context);
+}
+
 function conceptStates(model, context, conceptName) {
     const concept = (model.concepts ?? []).find((candidate) =>
         candidate.name === conceptName && (!context || candidate.context === context)
@@ -3013,7 +3017,7 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
                 );
                 const concept = ownerSlice?.concepts?.[0];
                 return concept
-                    && readmodel.fields.some((field) => field.type === `${concept}.State`)
+                    && readmodel.fields.some((field) => ownsState(field, ownerSlice.context, concept))
                     ? `import ${this.model.rootPackage}.${contextPackage(ownerSlice.context)}.domain.states.${conceptStateEnumName(concept)}`
                     : undefined;
             })
@@ -3239,7 +3243,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
         if (!stateChange || !concept || !stateTransition || isSelfTransition(stateTransition)) {
             return assignments;
         }
-        const field = readmodel.fields.find((candidate) => candidate.type === `${concept}.State`);
+        const field = readmodel.fields.find((candidate) => ownsState(candidate, ownerSlice.context, concept));
         if (field
             && !assignedFieldNames.has(field.name)
             && !eventFields.some((candidate) => candidate.name === field.name)
@@ -3391,7 +3395,7 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
             const concept = ownerSlice?.concepts?.[0];
             const stateField = concept ? (readmodel.fields ?? []).find((field) =>
                 !assignedFieldNames.has(field.name)
-                && field.type === `${concept}.State`
+                && ownsState(field, ownerSlice.context, concept)
             ) : undefined;
             const failedState = concept ? bestSemanticStateMatch(event, conceptStates(this.model, ownerSlice.context, concept)
                 .filter((state) => semanticWords(state).includes('failed'))) : undefined;

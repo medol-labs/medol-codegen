@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+const {resolveTypes, typeIndex} = require('./scoped-types');
 const {builtinCapabilityFields, withImportedBuiltinCapabilities} = require('./builtin-capabilities');
 
 function fromConfig(config = {}) {
@@ -10,12 +11,12 @@ function fromConfig(config = {}) {
     const contexts = normalizeContexts(config);
     const concepts = normalizeConcepts(config, contexts);
     const valueTypes = normalizeValueTypes(config, contexts);
-    const aggregates = normalizeAggregates(config, contexts, valueTypes);
+    const aggregates = normalizeAggregates(config, contexts);
     const actors = normalizeActors(config);
-    const slices = normalizeSlices(config, aggregates, contexts, actors, valueTypes);
+    const slices = normalizeSlices(config, aggregates, contexts, actors);
     const transitions = normalizeTransitions(config.transitions ?? [], slices, concepts, aggregates);
 
-    return {
+    return resolveTypes({
         rootPackage: config.codeGen?.rootPackage ?? 'tech.medo',
         ...(config.domain ? { domain: config.domain } : {}),
         ...(config.domains ? { domains: config.domains } : {}),
@@ -40,7 +41,7 @@ function fromConfig(config = {}) {
             kind: 'config',
             boardId: config.boardId
         }
-    };
+    });
 }
 
 function fromCodegenModel(model = {}) {
@@ -48,12 +49,12 @@ function fromCodegenModel(model = {}) {
     const contexts = normalizeContexts(model);
     const concepts = normalizeConcepts(model, contexts);
     const valueTypes = normalizeValueTypes(model, contexts);
-    const aggregates = normalizeAggregates(model, contexts, valueTypes);
+    const aggregates = normalizeAggregates(model, contexts);
     const actors = normalizeActors(model);
-    const slices = normalizeSlices(model, aggregates, contexts, actors, valueTypes);
+    const slices = normalizeSlices(model, aggregates, contexts, actors);
     const transitions = normalizeTransitions(model.transitions ?? [], slices, concepts, aggregates);
 
-    return {
+    return resolveTypes({
         ...(model.metadata ? {metadata: require('./generation-provenance').modelMetadata(model)} : {}),
         rootPackage: model.rootPackage ?? 'tech.medo',
         ...(model.domain ? { domain: model.domain } : {}),
@@ -78,7 +79,7 @@ function fromCodegenModel(model = {}) {
         source: {
             kind: 'codegen-model'
         }
-    };
+    });
 }
 
 function toGeneratorConfig(model, source = {}) {
@@ -118,14 +119,15 @@ function toGeneratorConfig(model, source = {}) {
 function normalizeConcepts(config, contexts) {
     const source = (config.concepts ?? []).length > 0
         ? config.concepts
-        : contexts.flatMap((context) => context.concepts ?? []);
+        : contexts.flatMap(context => (context.concepts ?? []).map(c => ({context: context.name, ...c})));
     const byName = new Map();
     source.forEach((concept) => {
         const name = concept.name ?? concept.title;
-        if (!name || byName.has(name)) {
+        const key = JSON.stringify([concept.context, name]);
+        if (!name || byName.has(key)) {
             return;
         }
-        byName.set(name, {
+        byName.set(key, {
             ...concept,
             name,
             title: concept.title ?? humanize(name),
@@ -182,7 +184,7 @@ function normalizeContexts(config) {
 }
 
 function normalizeValueTypes(config, contexts) {
-    const initial = (config.valueTypes ?? []).map((valueType, index) => {
+    return (config.valueTypes ?? []).map((valueType, index) => {
         const name = valueType.name ?? valueType.title ?? `ValueType${index + 1}`;
         const context = valueType.context ?? findContextForValueType(name, contexts);
         return {
@@ -191,44 +193,13 @@ function normalizeValueTypes(config, contexts) {
             title: valueType.title ?? humanize(name),
             context,
             kind: valueType.kind ?? (Array.isArray(valueType.fields) && valueType.fields.length > 0 ? 'object' : valueType.values?.length > 0 ? 'enum' : 'scalar'),
+            ...(valueType.baseTypeRef ? {baseTypeRef: valueType.baseTypeRef} : {}),
             baseType: valueType.baseType ?? 'String',
             constraints: normalizeValueTypeConstraints(valueType.constraints ?? []),
             values: valueType.values ?? [],
-            fields: valueType.fields ?? []
+            fields: normalizeFields(valueType.fields ?? [])
         };
     });
-    const byName = new Map(initial.map((valueType) => [valueType.name, valueType]));
-    const resolved = initial.map((valueType) => ({
-        ...valueType,
-        resolvedBaseType: resolveValueTypeBase(valueType, byName),
-        resolvedConstraints: resolveValueTypeConstraints(valueType, byName)
-    }));
-    return resolved.map((valueType) => ({
-        ...valueType,
-        fields: normalizeFields(valueType.fields ?? [], resolved)
-    }));
-}
-
-function resolveValueTypeBase(valueType, byName, visited = new Set()) {
-    if (!byName.has(valueType.baseType)) {
-        return valueType.baseType;
-    }
-    if (visited.has(valueType.name)) {
-        return 'String';
-    }
-    const next = new Set(visited).add(valueType.name);
-    return resolveValueTypeBase(byName.get(valueType.baseType), byName, next);
-}
-
-function resolveValueTypeConstraints(valueType, byName, visited = new Set()) {
-    if (visited.has(valueType.name)) {
-        return valueType.constraints;
-    }
-    const parent = byName.get(valueType.baseType);
-    const inherited = parent
-        ? resolveValueTypeConstraints(parent, byName, new Set(visited).add(valueType.name))
-        : [];
-    return [...inherited, ...valueType.constraints];
 }
 
 function normalizeValueTypeConstraints(constraints) {
@@ -274,7 +245,7 @@ function valueTypesForContext(config, contextName) {
     return (config.valueTypes ?? []).filter((valueType) => !valueType.context || valueType.context === contextName);
 }
 
-function normalizeAggregates(config, contexts, valueTypes) {
+function normalizeAggregates(config, contexts) {
     return (config.aggregates ?? []).map((aggregate) => {
         const name = aggregate.name ?? aggregate.title;
         const title = aggregate.title ?? humanize(name);
@@ -283,7 +254,7 @@ function normalizeAggregates(config, contexts, valueTypes) {
             name,
             title,
             context: aggregate.context ?? findContextForAggregate(title, contexts),
-            fields: normalizeFields(aggregate.fields ?? [], valueTypes),
+            fields: normalizeFields(aggregate.fields ?? []),
             states: aggregate.states ?? []
         };
     });
@@ -314,7 +285,7 @@ function normalizeActors(config) {
     return Array.from(byId.values());
 }
 
-function normalizeSlices(config, aggregates, contexts, actors, valueTypes) {
+function normalizeSlices(config, aggregates, contexts, actors) {
     return (config.slices ?? []).map((slice, index) => {
         const context = slice.context ?? slice.chapter ?? config.context ?? primaryContextName({ contexts });
         const aggregate = normalizeAggregateRef(slice.aggregates?.[0] ?? findAggregateForSlice(slice, aggregates));
@@ -330,11 +301,11 @@ function normalizeSlices(config, aggregates, contexts, actors, valueTypes) {
             startsLifecycle: !!slice.startsLifecycle,
             concepts: slice.concepts ?? [],
             aggregate,
-            commands: normalizeElements(slice.commands, 'COMMAND', slice, aggregate, valueTypes),
-            events: normalizeElements(slice.events, 'EVENT', slice, aggregate, valueTypes),
-            readmodels: normalizeElements(slice.readmodels, 'READMODEL', slice, aggregate, valueTypes),
-            screens: normalizeElements(slice.screens, 'SCREEN', slice, aggregate, valueTypes),
-            processors: normalizeElements(slice.processors, 'PROCESSOR', slice, aggregate, valueTypes),
+            commands: normalizeElements(slice.commands, 'COMMAND', slice, aggregate),
+            events: normalizeElements(slice.events, 'EVENT', slice, aggregate),
+            readmodels: normalizeElements(slice.readmodels, 'READMODEL', slice, aggregate),
+            screens: normalizeElements(slice.screens, 'SCREEN', slice, aggregate),
+            processors: normalizeElements(slice.processors, 'PROCESSOR', slice, aggregate),
             specifications: slice.specifications ?? [],
             actors: slice.actors ?? [],
             hotspots: slice.hotspots ?? [],
@@ -344,7 +315,7 @@ function normalizeSlices(config, aggregates, contexts, actors, valueTypes) {
 }
 
 function normalizeTransitions(transitions = [], slices = [], concepts = [], aggregates = []) {
-    const conceptsByName = new Map(concepts.map((concept) => [concept.name, concept]));
+    const conceptTypes = typeIndex(concepts);
     const aggregatesByName = new Map(aggregates.map((aggregate) => [aggregate.name, aggregate]));
     const slicesById = new Map(slices.map((slice) => [slice.id, slice]));
     const slicesByName = new Map(slices.map((slice) => [slice.name, slice]));
@@ -354,9 +325,10 @@ function normalizeTransitions(transitions = [], slices = [], concepts = [], aggr
             ? slicesById.get(transition.slice.id)
             : slicesByName.get(transition.slice?.name);
         const ownerName = transition.owner?.name ?? transition.concept ?? transition.aggregate;
-        const ownerType = transition.owner?.type ?? (conceptsByName.has(ownerName) ? 'concept' : 'aggregate');
+        const context = transition.context ?? slice?.context;
+        const ownerType = transition.owner?.type ?? (conceptTypes.lookup(ownerName, context) ? 'concept' : 'aggregate');
         const owner = ownerType === 'concept'
-            ? conceptsByName.get(ownerName)
+            ? conceptTypes.lookup(ownerName, context)
             : aggregatesByName.get(ownerName);
         return {
             ...transition,
@@ -374,7 +346,7 @@ function normalizeTransitions(transitions = [], slices = [], concepts = [], aggr
     });
 }
 
-function normalizeElements(elements = [], type, slice, sliceAggregate, valueTypes) {
+function normalizeElements(elements = [], type, slice, sliceAggregate) {
     return elements.map((element) => {
         const aggregate = normalizeAggregateRef(element.aggregate ?? element.aggregateName ?? element.aggregateDependencies?.[0] ?? sliceAggregate);
         return {
@@ -389,8 +361,8 @@ function normalizeElements(elements = [], type, slice, sliceAggregate, valueType
             aggregate: aggregate?.name,
             aggregateRef: aggregate,
             aggregateDependencies: element.aggregateDependencies ?? (aggregate?.title ? [aggregate.title] : []),
-            fields: normalizeFields(element.fields ?? [], valueTypes),
-            resultFields: normalizeFields(element.resultFields ?? [], valueTypes),
+            fields: normalizeFields(element.fields ?? []),
+            resultFields: normalizeFields(element.resultFields ?? []),
             dependencies: normalizeDependencies(element.dependencies ?? []),
             startsLifecycle: element.startsLifecycle ?? element.createsAggregate ?? false,
             ...(type === 'READMODEL' && element.sync ? { sync: true } : {}),
@@ -428,8 +400,7 @@ function normalizeAccessPolicyRules(rules = []) {
         });
 }
 
-function normalizeFields(fields, valueTypes = []) {
-    const byName = new Map(valueTypes.map((valueType) => [valueType.name, valueType]));
+function normalizeFields(fields) {
     return fields.map((field) => ({
         ...field,
         name: field.name,
@@ -443,7 +414,6 @@ function normalizeFields(fields, valueTypes = []) {
         display: !!field.display,
         uploadFile: !!field.uploadFile,
         file: !!field.file,
-        ...(byName.has(field.type) ? { valueType: byName.get(field.type) } : {}),
         ...(field.mappings && !field.source ? { source: field.mappings[0] } : {})
     }));
 }

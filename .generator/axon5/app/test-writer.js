@@ -6,6 +6,7 @@
 const {
     commandFieldsWithSelection,
     fallbackValue,
+    mappedType,
     kotlinFieldImports,
     outboundEvents,
     pascal,
@@ -129,8 +130,8 @@ function testFields(tests) {
     for (const field of fields) {
         if (field.optional || field.cardinality === 'Multiple') continue;
         const type = valueTypeForField(field);
-        if (type?.kind !== 'object' || expanded.has(type.name)) continue;
-        expanded.add(type.name);
+        if (type?.kind !== 'object' || expanded.has(type)) continue;
+        expanded.add(type);
         fields.push(...(type.fields ?? []));
     }
     return fields;
@@ -141,19 +142,19 @@ function testValue(field) {
     if (field.example !== undefined && field.example !== '') {
         const type = valueTypeForField(field);
         if (type?.kind === 'enum' && type.values.includes(field.example)) {
-            return `${type.name}.${constant(field.example)}`;
+            return `${mappedType(field, false)}.${constant(field.example)}`;
         }
         const literal = literalFromExample(field, field.example);
         if (literal) return literal;
     }
     const stateMatch = String(field.type ?? '').match(/^(.+)\.State$/);
     if (stateMatch && field.example !== undefined && field.example !== '') {
-        return `${pascal(stateMatch[1])}StateEnum.${stateEnumEntry(field.example)}`;
+        return `${mappedType(field, false)}.${stateEnumEntry(field.example)}`;
     }
     if (field.optional) return 'null';
     const valueType = valueTypeForField(field);
     if (valueType?.kind === 'enum' && (valueType.values ?? []).length > 0) {
-        return `${valueType.name}.${constant(valueType.values[0])}`;
+        return `${mappedType(field, false)}.${constant(valueType.values[0])}`;
     }
     if (valueType?.kind === 'scalar') {
         const baseField = {...field, type: resolvedBaseType(valueType), valueType: undefined};
@@ -162,13 +163,13 @@ function testValue(field) {
         const max = Math.min(Infinity, ...ranges.filter(item => item.max !== undefined).map(item => Number(item.max)));
         const representative = ranges.length ? (min > 0 ? min : max < 0 ? max : 0) : undefined;
         const example = literalFromExample(baseField, field.example === '' ? representative : field.example ?? representative);
-        return `${valueType.name}(${example ?? fallbackValue(baseField)})`;
+        return `${mappedType(field, false)}(${example ?? fallbackValue(baseField)})`;
     }
     if (valueType?.kind === 'object') {
         const args = (valueType.fields ?? [])
             .map((nested) => `${nested.name} = ${testValue(nested)}`)
             .join(', ');
-        return `${valueType.name}(${args})`;
+        return `${mappedType(field, false)}(${args})`;
     }
     return fallbackValue(field);
 }

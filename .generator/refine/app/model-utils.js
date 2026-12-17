@@ -1272,7 +1272,7 @@ function isDeleteCommand(command) {
 
 function tsType(field) {
     if (field.valueType) {
-        const valueType = field.valueType.name;
+        const valueType = field.valueType.tsName ?? field.valueType.name;
         return isListField(field) ? `${valueType}[]` : valueType;
     }
     const optionSet = optionSetForField(field);
@@ -1341,7 +1341,7 @@ function zodValueTypeExpression(valueType) {
 function zodFieldExpression(field) {
     const optionSet = optionSetForField(field);
     let expression = field.valueType
-        ? `${field.valueType.name}Schema`
+        ? `${field.valueType.tsName ?? field.valueType.name}Schema`
         : optionSet ? `z.enum([${optionSet.values.map((option) => JSON.stringify(option.value)).join(', ')}])` : zodPrimitive(field.type);
     if (isListField(field)) expression = `z.array(${expression})`;
     if (isJsonField(field)) {

@@ -207,6 +207,8 @@ function fieldsWithSelection(fields, selectionFields) {
         result.push({
             name: field.alias,
             type: field.type,
+            ...(field.stateContext ? {stateContext: field.stateContext} : {}),
+            ...(field.typeRef ? {typeRef: field.typeRef} : {}),
             cardinality: 'Single',
             optional: false,
             idAttribute: false,
@@ -616,6 +618,7 @@ function fieldsCompatible(target, source) {
 
 function elementFieldsCompatible(target, source) {
     return String(target.type ?? '').toLowerCase() === String(source.type ?? '').toLowerCase()
+        && target.stateContext === source.stateContext
         && String(target.valueType?.name ?? '') === String(source.valueType?.name ?? '');
 }
 
@@ -702,7 +705,7 @@ function fallbackValue(field) {
     if (field.optional) return 'null';
     if (field.cardinality === 'Multiple') return 'emptyList()';
     if (field.valueType?.kind === 'enum' && (field.valueType.values ?? []).length > 0) {
-        return `${field.valueType.name}.${constant(field.valueType.values[0])}`;
+        return `${mappedType(field, false)}.${constant(field.valueType.values[0])}`;
     }
     const optionSet = fieldOptionsFor(field);
     if (optionSet) return `${optionSet.enumName}.${optionSet.values[0].enumConstant}`;
@@ -823,7 +826,8 @@ function mappedType(field, optional = field.optional) {
             ? field.mutable ? `MutableList<${fieldType}>` : `List<${fieldType}>`
             : fieldType;
     }
-    return typeMapping(field.type, cardinality, optional, field.mutable);
+    const type = field.stateContext ? `${field.stateContext}.${field.type}` : field.type;
+    return typeMapping(type, cardinality, optional, field.mutable);
 }
 
 function kotlinFieldImports(fields, rootPackage, additionalImports) {

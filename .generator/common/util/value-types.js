@@ -1,46 +1,56 @@
 const slugify = require('slugify');
 
-let registry = new Map();
-let conceptRegistry = new Map();
+const {typeIndex} = require('../core/scoped-types');
+let registry = typeIndex([]);
+let conceptRegistry = typeIndex([]);
 let rootPackage = 'tech.medo';
 
 function configureValueTypes(valueTypes = [], packageName = 'tech.medo', concepts = []) {
-    registry = new Map(valueTypes.map((valueType) => [valueType.name, valueType]));
-    conceptRegistry = new Map(concepts.map((concept) => [concept.name, concept]));
+    registry = typeIndex(valueTypes);
+    conceptRegistry = typeIndex(concepts);
     rootPackage = packageName || 'tech.medo';
 }
 
-function findValueType(name) {
-    return registry.get(name);
+function findValueType(name, context) {
+    return registry.lookup(name, context);
 }
 
 function isValueType(name) {
-    return registry.has(name);
+    return Boolean(findValueType(name));
 }
 
 function contextPackage(context) {
     return context ? slugify(String(context)).replaceAll('-', '').replaceAll('_', '').toLowerCase() : 'eventmodel';
 }
 
-function valueTypeImport(name) {
-    const valueType = findValueType(name);
-    return valueType
+function kotlinTypeName(type) {
+    return registry.ambiguous(type.name)
+        ? `${rootPackage}.${contextPackage(type.context)}.domain.types.${type.name}`
+        : type.name;
+}
+
+function valueTypeImport(name, context) {
+    const valueType = findValueType(name, context);
+    return valueType && (context || !registry.ambiguous(valueType.name))
         ? `import ${rootPackage}.${contextPackage(valueType.context)}.domain.types.${valueType.name}`
         : null;
 }
 
 function conceptState(type) {
-    const match = String(type ?? '').match(/^([A-Za-z_][A-Za-z0-9_]*)\.State$/);
+    const match = String(type ?? '').match(/^((?:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*)\.State$/);
     if (!match) {
         return undefined;
     }
-    const concept = conceptRegistry.get(match[1]);
-    return concept ? {concept, typeName: `${concept.name}StateEnum`} : undefined;
+    const concept = conceptRegistry.lookup(match[1]);
+    if (!concept) return;
+    const prefix = conceptRegistry.ambiguous(concept.name)
+        ? `${rootPackage}.${contextPackage(concept.context)}.domain.states.` : '';
+    return {concept, typeName: `${prefix}${concept.name}StateEnum`};
 }
 
 function conceptStateImport(type) {
     const state = conceptState(type);
-    return state
+    return state && !conceptRegistry.ambiguous(state.concept.name)
         ? `import ${rootPackage}.${contextPackage(state.concept.context)}.domain.states.${state.typeName}`
         : null;
 }
@@ -61,6 +71,7 @@ module.exports = {
     conceptStateImport,
     contextPackage,
     findValueType,
+    kotlinTypeName,
     isValueType,
     resolvedBaseType,
     resolvedConstraints,

@@ -254,7 +254,7 @@ function withStateFieldOptions(source) {
             return;
         }
 
-        const options = stateOptionsByType.get(field.type);
+        const options = stateOptionsByType.get(field.stateContext ? `${field.stateContext}.${field.type}` : field.type);
         if (options && !field.optionSet && !field.options && !field.enumOptions) {
             field.enumOptions = options;
         }
@@ -289,6 +289,7 @@ function buildStateOptionsByType(source) {
                 value: state,
                 label: titleCase(state)
             }));
+            if (concept.context) stateOptionsByType.set(`${concept.context}.${concept.name}.State`, options);
             [
                 `${concept.name}.State`,
                 `${concept.title}.State`,

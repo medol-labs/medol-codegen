@@ -20,8 +20,9 @@ function buildDomainModel(source) {
     source = withResolvedValueTypes(source);
     const slices = source.slices ?? [];
     const automationCommandKeys = buildAutomationCommandKeys(slices);
-    const valueTypes = uniqueValueTypes(source.valueTypes ?? []).map((valueType) => ({
+    const valueTypes = source.valueTypes.map((valueType) => ({
         ...valueType,
+        name: valueType.tsName,
         tsBaseType: tsValueType(valueType),
         schema: zodValueTypeExpression(valueType)
     }));
@@ -51,47 +52,7 @@ function withResolvedValueTypes(source) {
     const wireTypes = (source.valueTypes ?? []).map(t =>
         directory && t.context === 'ModelIntegration' && t.kind === 'enum'
             ? {...t, values: t.values.map(constant)} : t);
-    const valueTypesByName = new Map();
-    for (const valueType of wireTypes) {
-        if (!valueTypesByName.has(valueType.name)) {
-            valueTypesByName.set(valueType.name, valueType);
-        }
-    }
-    const enrichField = (field) => ({
-        ...field,
-        valueType: field.valueType ?? valueTypesByName.get(field.type)
-    });
-    const enrichValueType = (valueType) => ({
-        ...valueType,
-        fields: (valueType.fields ?? []).map(enrichField)
-    });
-    const valueTypes = wireTypes.map(enrichValueType);
-    const slices = (source.slices ?? []).map((slice) => ({
-        ...slice,
-        commands: (slice.commands ?? []).map((command) => ({
-            ...command,
-            fields: (command.fields ?? []).map(enrichField)
-        })),
-        events: (slice.events ?? []).map((event) => ({
-            ...event,
-            fields: (event.fields ?? []).map(enrichField)
-        })),
-        readmodels: (slice.readmodels ?? []).map((readModel) => ({
-            ...readModel,
-            fields: (readModel.fields ?? []).map(enrichField)
-        }))
-    }));
-    return {...source, valueTypes, slices};
-}
-
-function uniqueValueTypes(valueTypes) {
-    const byName = new Map();
-    for (const valueType of valueTypes.filter(Boolean)) {
-        if (!byName.has(valueType.name)) {
-            byName.set(valueType.name, valueType);
-        }
-    }
-    return Array.from(byName.values());
+    return require('../../common/core/scoped-types').resolveTypes({...source, valueTypes: wireTypes}, 'typescript');
 }
 
 function uniqueCommands(commands) {

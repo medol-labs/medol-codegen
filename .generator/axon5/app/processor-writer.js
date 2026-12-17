@@ -359,9 +359,9 @@ const processorWriterMethods = {
         const localContextNames = new Set((this.model.contexts ?? []).map((context) => context.name));
         const commandClass = _commandTitle(publishCommandRef.command.title);
         const commandImport = `${this.model.rootPackage}.${contextPackage(publishCommandRef.slice.context)}.${_sliceTitle(publishCommandRef.slice.title)}.${commandClass}`;
-        const categoryImport = valueTypeImport('NotificationCategory');
-        const severityImport = valueTypeImport('NotificationSeverity');
-        const toastImport = valueTypeImport('NotificationToastPolicy');
+        const categoryImport = valueTypeImport('NotificationCategory', publishCommandRef.slice.context);
+        const severityImport = valueTypeImport('NotificationSeverity', publishCommandRef.slice.context);
+        const toastImport = valueTypeImport('NotificationToastPolicy', publishCommandRef.slice.context);
 
         notifiableEvents.forEach((eventRef, index) => {
             if (!localContextNames.has(eventRef.slice.context)) return;

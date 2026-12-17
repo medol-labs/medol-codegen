@@ -122,7 +122,7 @@ function toReadModelResource(group, readModel, allEvents, workflow) {
         fields,
         hasLongTextFields: fields.some((field) => field.longText),
         actionControls: actionControls(queryFields),
-        valueTypeImports: Array.from(new Set(fields.map((field) => field.valueType?.name).filter(Boolean))).sort(),
+        valueTypeImports: Array.from(new Set(fields.map((field) => field.valueType?.tsName ?? field.valueType?.name).filter(Boolean))).sort(),
         createCommand,
         editCommand,
         deleteCommand,

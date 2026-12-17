@@ -31,7 +31,7 @@ function loadCodegenModel(cwd, options = {}) {
             ? filterByDomain(raw, selectedDomain)
             : raw;
 
-    return {
+    return require('./scoped-types').resolveTypes({
         ...model,
         rootPackage: model.rootPackage || 'tech.medo',
         domain: model.domain || 'MedolApplication',
@@ -66,7 +66,7 @@ function loadCodegenModel(cwd, options = {}) {
             actors: array(slice.actors),
             hotspots: array(slice.hotspots)
         }))
-    };
+    }, 'kotlin');
 }
 
 function selectDomain(raw) {

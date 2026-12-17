@@ -136,7 +136,7 @@ function importConversionExpression(field) {
     const required = field.optional ? 'false' : 'true';
     const fieldName = escapeKotlin(field.name);
     const optionSet = field.valueType?.kind === 'enum' && (field.valueType.values ?? []).length > 0
-        ? {enumName: field.valueType.name}
+        ? {enumName: mappedType(field, false)}
         : undefined;
     const fieldOptions = optionSet ?? (field.options?.length || field.enumOptions?.length ? {enumName: field.enumName ?? pascal(field.name)} : undefined);
     if (fieldOptions?.enumName) {
@@ -396,9 +396,9 @@ function eligibilityConditionValue(value, field) {
     if (typeof value === 'number' || typeof value === 'boolean') return literal(value, field.type);
     if (field.type === 'String' || !field.type) return literal(value, 'String');
     if (field.type.endsWith('.State')) {
-        return `${conceptStateEnumName(field.type.split('.')[0])}.${stateEnumEntry(value)}`;
+        return `${field.stateContext ? mappedType(field, false) : conceptStateEnumName(field.type.split('.')[0])}.${stateEnumEntry(value)}`;
     }
-    return `${pascal(field.type)}.${constant(value)}`;
+    return `${field.valueType ? mappedType(field, false) : pascal(field.type)}.${constant(value)}`;
 }
 
 function eligibilityConditionText(condition) {

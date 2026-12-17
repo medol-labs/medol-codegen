@@ -3,7 +3,7 @@
  * Licensed under the MIT License.
  */
 
-const {configureValueTypes, conceptState, conceptStateImport, isValueType, valueTypeImport} = require('./value-types');
+const {configureValueTypes, conceptState, conceptStateImport, isValueType, findValueType, kotlinTypeName, valueTypeImport} = require('./value-types');
 
 class ClassesGenerator {
 
@@ -79,11 +79,9 @@ const typeMapping = (fieldType, fieldCardinality, optional, mutable) => {
             break
         default: {
             const state = conceptState(fieldType);
-            fieldType = state
-                ? (typeOptional ? `${state.typeName}?` : state.typeName)
-                : isValueType(fieldType)
-                ? (typeOptional ? `${fieldType}?` : fieldType)
-                : (typeOptional ? "String?" : "String");
+            const valueType = findValueType(fieldType);
+            const name = state?.typeName ?? (valueType ? kotlinTypeName(valueType) : 'String');
+            fieldType = typeOptional ? `${name}?` : name;
             break
         }
     }
@@ -112,10 +110,11 @@ const typeImports = (fields, additionalImports) => {
                 return ["import java.math.BigDecimal"]
         }
         if (isValueType(field.type)) {
-            return [valueTypeImport(field.type)]
+            return [valueTypeImport(field.type)].filter(Boolean)
         }
-        if (conceptState(field.type)) {
-            return [conceptStateImport(field.type)]
+        const stateType = field.stateContext ? `${field.stateContext}.${field.type}` : field.type;
+        if (conceptState(stateType)) {
+            return [conceptStateImport(stateType)].filter(Boolean)
         }
         switch (field.cardinality?.toLowerCase()) {
             case "list":

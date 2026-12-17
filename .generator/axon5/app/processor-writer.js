@@ -21,6 +21,7 @@ const {
     uniqueBy
 } = require('./model-helpers');
 const {automationProcessingGroup, integrationProcessingGroup} = require('./axon-processing');
+const {eventPaths} = require('../../common/core/event-references');
 const {contextPackage, findValueType, valueTypeImport} = require('../../common/util/value-types');
 const {_commandTitle, _eventTitle, _readmodelTitle, _sliceTitle} = require('../../common/util/naming');
 const {isCriteriaField, criteriaFilterType} = require('./read-model-writer');
@@ -95,8 +96,13 @@ function dependency(processor, direction, elementType) {
     );
 }
 
-function sourceFieldMatch(field, sourceFields, elementName, readModelSource = false) {
-    const paths = field.source?.from ?? [];
+function sourceFieldMatch(field, sourceFields, element, readModelSource = false) {
+    const elementName = element.name;
+    const bound = readModelSource ? undefined : eventPaths(field.source, element);
+    if (bound && !bound.length) return null;
+    const paths = bound ? bound.map(parts => [elementName, ...parts].join('.'))
+        : (field.source?.from ?? []).map(path => path.startsWith(`${element.modelContext}.${elementName}.`)
+            ? path.slice(element.modelContext.length + 1) : path);
     const specific = paths.filter(path => path.startsWith(`${elementName}.`));
     const candidates = specific.length ? specific : paths;
     for (const path of candidates) {
@@ -110,7 +116,7 @@ function sourceFieldMatch(field, sourceFields, elementName, readModelSource = fa
         let nullable = false;
         let root = true;
         for (const part of parts) {
-            if (!sourceField || sourceField.cardinality === 'Many') return null;
+            if (!sourceField || ['Many', 'Multiple'].includes(sourceField.cardinality)) return null;
             nullable ||= sourceFieldNullable(sourceField, root && readModelSource);
             sourceName += (nullable ? '?.' : '.') + part;
             sourceField = findValueType(sourceField.type)?.fields?.find(child => child.name === part);
@@ -121,7 +127,7 @@ function sourceFieldMatch(field, sourceFields, elementName, readModelSource = fa
         }
     }
     // An explicit nested path must never bind a similarly named top-level field.
-    if (candidates.some(path => path.split('.').length > 2)) return null;
+    if (bound || candidates.some(path => path.split('.').length > 2)) return null;
     const sourceField = sourceFields.get(field.name);
     return sourceField && fieldsCompatible(field, sourceField) ? {sourceName: field.name, sourceField} : null;
 }
@@ -148,7 +154,7 @@ function commandExpression(command, sourceElement, sourceParameter = 'event', se
         if (fanOutExpression) {
             return [`${field.name} = ${fanOutExpression}`];
         }
-        const match = sourceFieldMatch(field, sourceFields, sourceElement.name, readModelSource);
+        const match = sourceFieldMatch(field, sourceFields, sourceElement, readModelSource);
         if (match) {
             const value = sourceFieldNullable(match.sourceField, readModelSource) && !field.optional
                 ? `${sourceParameter}.${match.sourceName}!!`
@@ -175,7 +181,7 @@ function fanOutSourceExpression(processor, sourceElement, sourceParameter = 'eve
 function requiredSourcePredicates(command, sourceElement, sourceParameter = 'todo', selection = {fields: []}, readModelSource = false) {
     const sourceFields = new Map((sourceElement.fields ?? []).map((field) => [field.name, field]));
     return commandFieldsWithSelection(command, selection)
-        .map((field) => ({field, match: sourceFieldMatch(field, sourceFields, sourceElement.name, readModelSource)}))
+        .map((field) => ({field, match: sourceFieldMatch(field, sourceFields, sourceElement, readModelSource)}))
         .filter(({field, match}) => match && sourceFieldNullable(match.sourceField, readModelSource) && !field.optional)
         .map(({match}) => `${sourceParameter}.${match.sourceName} != null`);
 }
@@ -183,7 +189,7 @@ function requiredSourcePredicates(command, sourceElement, sourceParameter = 'tod
 function payloadExpression(command, event, eventParameter = 'event') {
     const eventFields = new Map((event.fields ?? []).map((field) => [field.name, field]));
     const args = commandFieldsWithSelection(command, {fields: []}).flatMap((field) => {
-        const match = sourceFieldMatch(field, eventFields, event.name);
+        const match = sourceFieldMatch(field, eventFields, event);
         if (!match && field.generated) return [];
         const value = match
             ? `${eventParameter}.${match.sourceName}${match.sourceField.optional && !field.optional ? '!!' : ''}`
@@ -452,7 +458,18 @@ class ${className}(
             this._writeTodoProcessor(slice, processor);
             return;
         }
-        const inbound = dependency(processor, 'INBOUND', 'EVENT');
+        const triggers = (processor.dependencies ?? []).filter(d => d.direction === 'INBOUND' && d.elementType === 'EVENT');
+        if (triggers.length > 1) {
+            for (const trigger of triggers) {
+                const ref = findEvent(this, trigger.id);
+                if (!ref) continue;
+                this._writeProcessor(slice, {...processor,
+                    name: `${processor.name}On${pascal(ref.slice.context)}${pascal(ref.event.name)}`,
+                    dependencies: processor.dependencies.filter(d => !triggers.includes(d) || d === trigger)});
+            }
+            return;
+        }
+        const inbound = triggers[0];
         const outbound = dependency(processor, 'OUTBOUND', 'COMMAND');
         if (!inbound || !outbound) return;
         const eventRef = findEvent(this, inbound.id);

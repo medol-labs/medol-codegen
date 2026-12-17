@@ -89,6 +89,7 @@ const {
 const {readModelProcessingGroup} = require('./axon-processing');
 const {contextPackage} = require('../../common/util/value-types');
 const {writeOperationAudit} = require('./operation-audit-writer');
+const {eventPaths} = require('../../common/core/event-references');
 const {_commandTitle, _eventTitle, _readmodelTitle, _sliceTitle} = require('../../common/util/naming');
 const {tenantScoped} = require('./tenant-support');
 const {projectionExtension} = require('./projection-extensions');
@@ -3014,8 +3015,12 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
             this._readModelConventionalAssignments(readmodel, event, new Set()).some((assignment) => assignment.usesEventTime)
         );
         const metadataAssignments = readModelMetadataAssignments(metadataFields, '            ');
-        const eventImports = events
-            .map((event) => `import ${this._eventPackage(event, slice)}.${_eventTitle(event.title)}`)
+        const classNames = events.map(event => _eventTitle(event.title));
+        const collision = event => classNames.indexOf(_eventTitle(event.title)) !== classNames.lastIndexOf(_eventTitle(event.title));
+        const eventType = event => collision(event)
+            ? `${this._eventPackage(event, slice)}.${_eventTitle(event.title)}` : _eventTitle(event.title);
+        const eventImports = events.filter(event => !collision(event))
+            .map(event => `import ${this._eventPackage(event, slice)}.${eventType(event)}`)
             .join('\n');
         const stateImports = uniqueBy(events
             .map((event) => {
@@ -3035,8 +3040,8 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
             const explicit = new Set(readmodel.fields.filter(field => field.source?.kind === 'direct' && field.source.from?.length));
             const direct = readmodel.fields.map(field => ({
                 field,
-                source: explicit.has(field) ? sourceFieldFromMappings(field.source.from, event) : field.name
-            })).filter(({source}) => eventFields.has(source));
+                source: explicit.has(field) ? projectionSource(field, event) : eventFields.get(field.name)
+            })).filter(({source}) => source);
             const directFieldNames = new Set([...explicit, ...direct.map(({field}) => field)].map(field => field.name));
             const derivedAssignments = this._readModelDerivedAssignments(readmodel, event, directFieldNames);
             const conventionalAssignments = this._readModelConventionalAssignments(
@@ -3045,13 +3050,15 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
                 new Set([...directFieldNames, ...derivedAssignments.map((assignment) => assignment.fieldName)])
             );
             const assignments = [
-                ...direct.map(({field, source}) => `            ${projectionAssignment(field, eventFields.get(source))}`),
+                ...direct.map(({field, source}) => `            ${projectionAssignment(field, source)}`),
                 ...derivedAssignments.map((assignment) => `            ${assignment.code}`),
                 ...conventionalAssignments.map((assignment) => `            ${assignment.code}`)
             ]
                 .join('\n');
             const saveAssignments = [assignments, metadataAssignments].filter(Boolean).join('\n');
-            const availableIds = idFields.filter((field) => eventFields.has(field.name));
+            const keySource = field => direct.find(entry => entry.field.name === field.name)?.source;
+            const keyValue = field => readModelStorageExpression(field, `event.${keySource(field).name}`);
+            const availableIds = idFields.filter(keySource);
             const appendOutbox = (keyExpression, indent = '        ') => syncSource
                 ? `
 ${indent}outbox.appendReadModel(
@@ -3066,17 +3073,17 @@ ${indent})`
 
             if (availableIds.length === idFields.length) {
                 const rawKeyExpression = idFields.length > 1
-                    ? `${keyName}(${idFields.map((field) => `${field.name} = ${readModelStorageExpression(field, `event.${field.name}`)}`).join(', ')})`
-                    : readModelStorageExpression(idFields[0], `event.${idFields[0].name}`);
+                    ? `${keyName}(${idFields.map((field) => `${field.name} = ${keyValue(field)}`).join(', ')})`
+                    : keyValue(idFields[0]);
                 const singleKeyEventField = idFields.length === 1
-                    ? event.fields.find((field) => field.name === idFields[0].name)
+                    ? keySource(idFields[0])
                     : undefined;
                 const keyGuard = singleKeyEventField?.optional
                     ? `        val key = ${rawKeyExpression} ?: return\n`
                     : '';
                 const keyExpression = singleKeyEventField?.optional ? 'key' : rawKeyExpression;
                 const initializeIds = idFields
-                    .map((field) => `                this.${field.name} = ${singleKeyEventField?.optional && field.name === idFields[0].name ? 'key' : readModelStorageExpression(field, `event.${field.name}`)}`)
+                    .map((field) => `                this.${field.name} = ${singleKeyEventField?.optional && field.name === idFields[0].name ? 'key' : keyValue(field)}`)
                     .join('\n');
                 const healthGuard = hasBuiltinCapability(this.model, 'ModelIntegration') &&
                     slice.context === 'ModelIntegration' && readmodel.name === 'ModelServiceHealth'
@@ -3089,7 +3096,7 @@ ${indent})`
                         ? '        if ((entity.planVersion ?: 0L) >= event.planVersion) return\n' : '';
                 return `    @Transactional
     open override fun update(
-        event: ${_eventTitle(event.title)},
+        event: ${eventType(event)},
         message: EventMessage
     ) {
 ${keyGuard}
@@ -3103,13 +3110,13 @@ ${appendOutbox(keyExpression)}
             }
 
             const override = extension?.renderEvent?.({contract: readmodel.projectionExtension, event,
-                eventType: _eventTitle(event.title), metadataAssignments, appendOutbox});
+                eventType: eventType(event), metadataAssignments, appendOutbox});
             if (override !== undefined) return override;
 
             if (availableIds.length === 1 && idFields.length > 1) {
                 const lookupField = availableIds[0];
-                const lookupEventField = event.fields.find((field) => field.name === lookupField.name);
-                const rawLookupExpression = readModelStorageExpression(lookupField, `event.${lookupField.name}`);
+                const lookupEventField = keySource(lookupField);
+                const rawLookupExpression = keyValue(lookupField);
                 const lookupGuard = lookupEventField?.optional
                     ? `        val lookupValue = ${rawLookupExpression} ?: return\n`
                     : '';
@@ -3119,7 +3126,7 @@ ${appendOutbox(keyExpression)}
                     .join(' + ":" + ');
                 return `    @Transactional
     open override fun update(
-        event: ${_eventTitle(event.title)},
+        event: ${eventType(event)},
         message: EventMessage
     ) {
 ${lookupGuard}
@@ -3136,21 +3143,21 @@ ${appendOutbox(readModelKey, '            ')}
                 `default updater cannot locate rows; missing key(s): ${missingKeys.join(', ')}. ` +
                 'Check the subscription, key mapping or custom ProjectionUpdater.');
             return `    open override fun update(
-        event: ${_eventTitle(event.title)},
+        event: ${eventType(event)},
         message: EventMessage
     ) {
-        // Skipped: ${_eventTitle(event.title)} does not provide enough key fields to locate ${name}Projection.
+        // Skipped: ${eventType(event)} does not provide enough key fields to locate ${name}Projection.
     }`;
         }).join('\n\n');
         const scopedDataExchangeReadModel = hasBuiltinCapability(this.model, 'DataExchange')
             && isDeploymentScopedDataExchangeReadModel(context, readmodel);
         const interfaceMethods = events.map((event) => `    fun update(
-        event: ${_eventTitle(event.title)},
+        event: ${eventType(event)},
         message: EventMessage
     )`).join('\n\n');
         const eventHandlers = events.map((event) => `    @EventHandler
     fun on(
-        event: ${_eventTitle(event.title)},
+        event: ${eventType(event)},
         message: EventMessage
     ) {
 ${scopedDataExchangeReadModel ? '        if (!accepts(message)) return\n' : ''}${scoped ? `        tenantExecution.verifyEventTenant(event.medolTenantScope, message)
@@ -3226,13 +3233,15 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
             if (targetField !== field.name || directFieldNames.has(field.name)) {
                 continue;
             }
-            if (!matchesLookupEvent(lookup, event, field.source.from)) {
+            const paths = eventPaths(field.source, event);
+            if (paths ? !paths.length : !matchesLookupEvent(lookup, event, field.source.from)) {
                 continue;
             }
             const sourceField = lastPathSegment(lookup.sourceField)
                 ?? sourceFieldFromMappings(field.source.from, event)
                 ?? field.name;
-            const eventField = eventFields.find((candidate) => candidate.name === sourceField);
+            const eventField = paths ? projectionSource(field, event)
+                : eventFields.find((candidate) => candidate.name === sourceField);
             if (!eventField) {
                 continue;
             }
@@ -3282,7 +3291,9 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
         };
 
         for (const field of readmodel.fields ?? []) {
-            if (field.type === 'DateTime' && field.source?.from?.includes(`${event.name}.metadata.timestamp`)) {
+            const paths = eventPaths(field.source, event);
+            if (field.type === 'DateTime' && (paths ? paths.some(p => p.join('.') === 'metadata.timestamp')
+                : field.source?.from?.some(p => p === `${event.name}.metadata.timestamp` || p === `${event.modelContext}.${event.name}.metadata.timestamp`))) {
                 assignments.push({fieldName: field.name, code: `entity.${field.name} = eventTime(message)`, usesEventTime: true});
                 assignedFieldNames.add(field.name);
                 continue;
@@ -3415,8 +3426,9 @@ ${scopedDataExchangeReadModel ? `    private fun accepts(message: EventMessage):
     },
 
     _eventPackage(event, fallbackSlice) {
-        const slice = this.model.slices.find((candidate) => candidate.title === event.slice || candidate.name === event.slice) ?? fallbackSlice;
-        return `${this.model.rootPackage}.${contextPackage(slice.context)}.events`;
+        const owner = event.modelContext ?? this.model.slices.find(s => s.events?.some(e => e.id === event.id))?.context
+            ?? fallbackSlice.context;
+        return `${this.model.rootPackage}.${contextPackage(owner)}.events`;
     }
 };
 
@@ -3475,6 +3487,7 @@ function matchesLookupEvent(lookup, event, mappings = []) {
         return true;
     }
     const candidates = [
+        `${event.modelContext}.${event.name}`,
         event.name,
         event.title,
         _eventTitle(event.title),
@@ -3482,6 +3495,26 @@ function matchesLookupEvent(lookup, event, mappings = []) {
         pascal(event.title)
     ].filter(Boolean).map((value) => String(value).toLowerCase());
     return candidates.includes(String(sourceEvent).toLowerCase());
+}
+
+function projectionSource(field, event) {
+    const paths = eventPaths(field.source, event);
+    const parts = paths ? paths[0] : (field.source.from ?? []).map(path => {
+        for (const owner of [`${event.modelContext}.${event.name}`, event.name]) {
+            if (path.startsWith(owner + '.')) return path.slice(owner.length + 1).split('.');
+        }
+    }).find(Boolean);
+    if (!parts) return paths ? undefined : event.fields.find(f => f.name === sourceFieldFromMappings(field.source.from, event));
+    let member = event.fields.find(f => f.name === parts[0]);
+    let name = parts[0];
+    let optional = false;
+    for (const part of parts.slice(1)) {
+        if (!member || member.cardinality === 'Multiple') return;
+        optional ||= member.optional;
+        name += (optional ? '?.' : '.') + part;
+        member = member.valueType?.fields?.find(f => f.name === part);
+    }
+    return member && {...member, name, optional: optional || member.optional};
 }
 
 function sourceFieldFromMappings(mappings = [], event) {

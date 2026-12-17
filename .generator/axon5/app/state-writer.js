@@ -176,7 +176,7 @@ function unavailableEventArgument(field, command, resultVariable, fallbackTime =
 
 const stateWriterMethods = {
     _writeEvent(event, ownerSlice, selection) {
-        const eventSlice = this.model.slices.find((slice) => slice.title === event.slice || slice.name === event.slice) ?? ownerSlice;
+        const eventSlice = this.model.slices.find(slice => slice.events?.some(e => e === event || (event.id && e.id === event.id))) ?? ownerSlice;
         const context = contextPackage(eventSlice.context);
         const packageName = `${this.model.rootPackage}.${context}.events`;
         const eventName = _eventTitle(event.title);

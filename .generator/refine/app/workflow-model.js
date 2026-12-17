@@ -83,7 +83,8 @@ function buildWorkflowModel(
     slices.flatMap((slice) => slice.events ?? [])
         .filter((event) => event?.title)
         .forEach((event) => {
-            eventsById.set(String(event.title), event);
+            const title = String(event.title);
+            eventsById.set(title, eventsById.has(title) ? undefined : event);
             if (event.id) {
                 eventsById.set(event.id, event);
             }
@@ -602,7 +603,7 @@ function eventTargetsReadModel(event, readModel) {
         readModel.title,
         cleanTitle(readModel.title)
     ].filter(Boolean).map(String));
-    return outboundReadModels.some((dependency) => [
+    return outboundReadModels.some((dependency) => dependency.id && readModel.id ? dependency.id === readModel.id : [
         dependency.id,
         dependency.name,
         dependency.title,
@@ -620,7 +621,7 @@ function commandsReactingToEvent(commandsById, event) {
     const commands = uniqueElements(Array.from(commandsById.values()));
     return commands.filter((command) => (command.dependencies ?? [])
         .filter((dependency) => dependencyDirection(dependency) === 'INBOUND' && dependency.elementType === 'EVENT')
-        .some((dependency) => [
+        .some((dependency) => dependency.id && event.id ? dependency.id === event.id : [
             dependency.id,
             dependency.name,
             dependency.title,

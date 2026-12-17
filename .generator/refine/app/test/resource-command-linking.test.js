@@ -1873,3 +1873,21 @@ test('generated lifecycle states are selectable on read models but excluded from
     ], [], [], undefined, [], [], () => ({dataProviderName: 'default'}));
     assert.deepEqual(workflow.stateControlForCommand(command, catalog).allowedStates, ['Active']);
 });
+
+test('inbound event identity isolates reactive commands with identical event titles', () => {
+    const {buildWorkflowModel} = require('../workflow-model');
+    const inbound = id => ({id, title: 'Started', direction: 'INBOUND', elementType: 'EVENT'});
+    const view = {
+        id: 'summary', name: 'Summary', title: 'Summary', listElement: true,
+        fields: [{name: 'itemId', type: 'UUID', idAttribute: true}], dependencies: [inbound('north')]
+    };
+    const slices = ['north', 'south'].map(id => ({
+        id: id + '-slice', context: id, title: id,
+        events: [{id, title: 'Started', name: 'Started'}],
+        commands: [{id: id + '-cmd', name: 'Review' + id, title: 'Review ' + id, dependencies: [inbound(id)], fields: []}],
+        readmodels: []
+    }));
+    slices.push({id: 'view', context: 'Monitor', title: 'Summary', commands: [], events: [], readmodels: [view]});
+    const workflow = buildWorkflowModel(slices, [], [], undefined, [], [], () => ({dataProviderName: 'default'}));
+    assert.deepEqual(workflow.commandsForReadModel(view).map(command => command.id), ['north-cmd']);
+});

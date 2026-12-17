@@ -20,7 +20,7 @@ function writeOperationAudit(generator, {packageName, context, slicePackage, sli
     // Axon 5 resolves exact event names; an Any/Object handler is NOT a catch-all.
     const businessTypes = [...new Set((generator.model.slices ?? []).filter(owner => owner.commands?.length || require('./management-writer').isManagement(generator.model,owner.context) || (generator.model.numbering && owner.context === generator.model.numbering.context) || (generator.model.documentGeneration && owner.context === generator.model.documentGeneration.context)).flatMap(owner =>
         relatedEventsForSlice(generator.model, owner).map(event => {
-            const eventOwner = generator.model.slices.find(candidate => candidate.title === event.slice || candidate.name === event.slice) ?? owner;
+            const eventOwner = generator.model.slices.find(s => s.events?.some(e => e === event || (event.id && e.id === event.id))) ?? owner;
             return `${generator.model.rootPackage}.${contextPackage(eventOwner.context)}.events.${_eventTitle(event.title ?? event.name)}`;
         })))];
     const archiving = require('./archiving-writer').localArchiving(generator);

@@ -47,6 +47,7 @@ function fromConfig(config = {}) {
 }
 
 function fromCodegenModel(model = {}) {
+    require('./event-references').validateEventReferences(model);
     model = withImportedBuiltinCapabilities(model);
     const contexts = normalizeContexts(model);
     const concepts = normalizeConcepts(model, contexts);

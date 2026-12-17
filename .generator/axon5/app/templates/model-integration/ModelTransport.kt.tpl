@@ -16,7 +16,7 @@ import java.time.Duration
 
 data class ModelCall(
     val action: ModelAction, val callId: String, val executionId: String? = null,
-    val payload: JsonNode? = null, val timeoutSeconds: Long = 60
+    val payload: JsonNode? = null, val timeoutSeconds: Long = 60<% if (managed && streaming) { %>, val responseLimitBytes: Int? = null<% } %>
 )
 
 interface ModelServiceAdapter {
@@ -99,6 +99,21 @@ class ModelTransport(private val env: Environment, private val mapper: ObjectMap
         if (bearer != null) request.header("Authorization", "Bearer " + bearer)
         if (e.method == ModelHttpMethod.POST) request.header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(c.payload?.toString() ?: "{}"))
+<% if (managed && streaming) { -%>
+        c.responseLimitBytes?.let { limit ->
+            require(limit in 1 until Int.MAX_VALUE)
+            val response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream())
+            return response.body().use { body ->
+                require(response.statusCode() in 200..299) { "Model request unresolved" }
+                require(response.headers().firstValueAsLong("Content-Length").orElse(0) <= limit)
+                val bytes = body.readNBytes(limit + 1)
+                require(bytes.size <= limit) { "Streaming response too large" }
+                mapper.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(bytes)
+            }
+        }
+<% } -%>
         val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString())
         require(response.statusCode() in 200..299) { "Model request unresolved" }
         if (e.action == HEALTH) return mapper.createObjectNode()

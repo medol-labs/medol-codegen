@@ -1,0 +1,375 @@
+package <%= rootPackage %>.modelstreaminginference.runtime
+
+import <%= rootPackage %>.modelstreaminginference.domain.types.*
+import <%= rootPackage %>.modelstreaminginference.failstreamingsession.FailStreamingSessionCommand
+import <%= rootPackage %>.modelstreaminginference.recordstreamcheckpoint.RecordStreamCheckpointCommand
+import <%= rootPackage %>.modelstreaminginference.recordstreamingmetrics.RecordStreamingMetricsCommand
+import jakarta.annotation.PreDestroy
+import org.axonframework.messaging.commandhandling.gateway.CommandGateway
+import org.springframework.stereotype.Component
+import java.time.*
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+
+@Component
+class StreamDataPlane(
+    private val rules: StreamSupervision, private val telemetry: StreamTelemetry,
+    private val providers: List<StreamFrameProvider>, private val gateway: CommandGateway
+) {
+    private val active = ConcurrentHashMap<UUID, StreamPreview>()
+    private var stopping = false
+
+    // Only the trusted worker can open a channel. No frame command, projection or REST endpoint.
+    @Synchronized
+    fun open(sessionId: UUID, execution: StreamExecutionIdentity, caller: UUID, source: StreamControlSource,
+             limits: StreamBufferLimits = StreamBufferLimits()): StreamPreview {
+        check(!stopping && !active.containsKey(sessionId))
+        val control = requireNotNull(source.current(sessionId))
+        val s = control.session
+        require(s.sessionId == sessionId && s.execution == execution && s.correlationMode == StreamCorrelationMode.PER_FRAME)
+        rules.requireDelivery(s,control.lease,execution,caller,control.catalog)
+        val provider = providers.single { it.supports(requireNotNull(s.providerKey),requireNotNull(s.executionMode)) }
+        val channel = provider.open(control,execution,limits)
+        try {
+            val preview = StreamPreview(control,source,channel,rules,telemetry,limits,Clock.systemUTC(),
+                { gateway.send(it).resultMessage }, { active.remove(sessionId,it) })
+            active[sessionId] = preview
+            Thread.startVirtualThread { preview.runLoop() }
+            return preview
+        } catch (ex: Exception) {
+            active.remove(sessionId)
+            channel.close()
+            throw ex
+        }
+    }
+
+    @PreDestroy
+    @Synchronized
+    fun shutdown() {
+        stopping = true
+        active.values.toList().forEach { it.close() }
+    }
+}
+
+private data class PendingFrame(val frame: StreamFrameEnvelope, val received: Instant)
+private data class Inference(
+    val key: StreamFrameKey, val received: Instant, val started: Instant, val size: Int,
+    val future: CompletableFuture<StreamFrameReply>
+)
+// Keep constant memory even if a slow control channel delays a window.
+private class Latencies {
+    private val samples = LongArray(512)
+    private var next = 0
+    private var used = 0
+    fun record(ms: Long) {
+        samples[next] = ms.coerceAtLeast(0)
+        next = (next + 1) % samples.size
+        used = minOf(used + 1,samples.size)
+    }
+    fun percentile(percent: Int): Long? = if (used == 0) null else
+        samples.copyOf(used).sortedArray()[(used * percent - 1) / 100]
+}
+
+private class Counters(val start: Instant) {
+    val inference = Latencies()
+    val delivery = Latencies()
+    var inputs = 0L
+    var processed = 0L
+    var delivered = 0L
+    var dropped = 0L
+    var expired = 0L
+    var rejected = 0L
+    var maxGap = 0L
+}
+
+private fun Instant.utc() = LocalDateTime.ofInstant(this,ZoneOffset.UTC)
+
+class StreamPreview internal constructor(
+    initial: StreamControl, private val source: StreamControlSource, private val channel: StreamFrameChannel,
+    private val rules: StreamSupervision, private val telemetry: StreamTelemetry,
+    private val limits: StreamBufferLimits, private val clock: Clock,
+    private val publish: (Any) -> CompletableFuture<*>, private val detached: (StreamPreview) -> Unit
+) : AutoCloseable {
+    private val id = requireNotNull(initial.session.sessionId)
+    private val execution = requireNotNull(initial.session.execution)
+    private val caller = requireNotNull(initial.session.callerScope)
+    private val origin = requireNotNull(initial.session.sourceIdentity)
+    private val binding = requireNotNull(initial.session.bindingId)
+    private val revision = requireNotNull(initial.session.controlRevision)
+    private val version = requireNotNull(initial.session.modelVersion)
+    private val route = requireNotNull(initial.session.routeDigest)
+    private val schema = requireNotNull(initial.session.schemaDigest)
+    private val input = requireNotNull(initial.session.inputFormat)
+    private val output = requireNotNull(initial.session.outputFormat)
+    private val policy = requireNotNull(initial.session.streamPolicy)
+    private val concurrency = requireNotNull(initial.session.maxInFlightFrames)
+    private val queue = ArrayDeque<PendingFrame>()
+    private val pending = mutableListOf<Inference>()
+    private var bytes = 0L
+    private var queueBytes = 0L
+    private var latest: StreamResultEnvelope? = null
+    private var accepted = 0L
+    private var submitted: Long? = null
+    private var processed = 0L
+    private var delivered = 0L
+    private var lastFrame: Instant? = null
+    private var lastResult: Instant? = null
+    private var nextDispatch = Instant.MIN
+    private var nextControlCheck = Instant.MIN
+    private var counters = Counters(clock.instant())
+    private var lastCheckpoint = counters.start
+    @Volatile private var metricsCommitted = counters.start
+    @Volatile private var checkpointCommitted = counters.start
+    private var metricsAck: CompletableFuture<*>? = null
+    private var checkpointAck: CompletableFuture<*>? = null
+    @Volatile var closed = false
+        private set
+
+    private fun live(): StreamControl {
+        check(!closed)
+        try {
+            val c = requireNotNull(source.current(id))
+            val s = c.session
+            require(s.sessionId == id && s.controlRevision == revision && s.execution == execution &&
+                s.bindingId == binding && s.sourceIdentity == origin && s.modelVersion == version &&
+                s.routeDigest == route && s.schemaDigest == schema && s.streamPolicy == policy)
+            rules.requireDelivery(s,c.lease,execution,caller,c.catalog)
+            return c
+        } catch (ex: Exception) {
+            close()
+            throw ex
+        }
+    }
+
+    // BLOCK is a non-consuming retry signal. The producer retains ownership until ACCEPTED.
+    @Synchronized
+    fun offer(frame: StreamFrameEnvelope): FrameAdmission {
+        if (closed) return FrameAdmission.CLOSED
+        val k = frame.key
+        require(k.sessionId == id && k.execution == execution && k.source == origin && frame.format == input)
+        require(frame.payload.size in 1..limits.maxFrameBytes)
+        val control = live()
+        if (k.sequence <= accepted) return FrameAdmission.OUT_OF_ORDER
+        val now = clock.instant()
+        require(!k.capturedAt.isAfter(now))
+        if (stale(k,now)) {
+            counters.inputs++
+            counters.dropped++
+            counters.maxGap = maxOf(counters.maxGap,1)
+            if (!StreamContinuity.accepts(control.session,1)) {
+                fail(StreamingFailureReason.CONTINUITY_LOST)
+                return FrameAdmission.CLOSED
+            }
+            return FrameAdmission.STALE
+        }
+        val size = frame.payload.size
+        fun full() = queue.size >= policy.maxBufferedFrames || bytes + size > limits.maxPendingBytes
+        if (policy.backpressurePolicy == StreamBackpressurePolicy.BLOCK && full()) return FrameAdmission.RETRY
+        if (bytes - queueBytes + size > limits.maxPendingBytes) return FrameAdmission.RETRY
+        if (submitted == null) submitted = k.sequence - 1
+        if (accepted > 0 && !StreamContinuity.accepts(control.session,k.sequence - accepted - 1)) {
+            fail(StreamingFailureReason.CONTINUITY_LOST)
+            return FrameAdmission.CLOSED
+        }
+        while (queue.isNotEmpty() && (policy.backpressurePolicy == StreamBackpressurePolicy.LATEST_ONLY || full())) {
+            discard()
+        }
+        queue.addLast(PendingFrame(frame.copy(payload = frame.payload.copyOf()),now))
+        bytes += size
+        queueBytes += size
+        accepted = k.sequence
+        counters.inputs++
+        lastFrame = now
+        return FrameAdmission.ACCEPTED
+    }
+
+    private fun discard() {
+        val size = queue.removeFirst().frame.payload.size
+        bytes -= size
+        queueBytes -= size
+        counters.dropped++
+        counters.maxGap = maxOf(counters.maxGap,1)
+    }
+
+    private fun stale(key: StreamFrameKey, now: Instant) =
+        Duration.between(key.capturedAt, now).toMillis() >= policy.maxFrameAgeMs
+
+    private fun gap(c: StreamControl, sequence: Long): Boolean {
+        val missing = sequence - requireNotNull(submitted) - 1
+        if (StreamContinuity.accepts(c.session,missing)) return true
+        fail(StreamingFailureReason.CONTINUITY_LOST)
+        return false
+    }
+
+    internal fun runLoop() {
+        try {
+            while (!closed) {
+                advance()
+                Thread.sleep(2)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Exception) {
+            fail(StreamingFailureReason.PROVIDER_FAILURE)
+        } finally { close() }
+    }
+
+    @Synchronized
+    internal fun advance() {
+        if (closed) return
+        val now = clock.instant()
+        if (now >= nextControlCheck) {
+            live()
+            nextControlCheck = now.plusMillis(100)
+        }
+        if (latest?.let { now >= it.expiresAt } == true) {
+            latest = null
+            counters.expired++
+        }
+        val iterator = pending.iterator()
+        while (iterator.hasNext()) {
+            val job = iterator.next()
+            if (Duration.between(job.started,now).toMillis() >= limits.providerTimeoutMs) {
+                fail(StreamingFailureReason.PROVIDER_FAILURE)
+                return
+            }
+            if (!job.future.isDone) continue
+            iterator.remove()
+            bytes -= job.size
+            val response = try { requireNotNull(job.future.join()) } catch (_: Exception) {
+                fail(StreamingFailureReason.PROVIDER_FAILURE)
+                return
+            }
+            complete(job,response,live())
+            if (closed) return
+        }
+        if (queue.isNotEmpty() && pending.size < concurrency && now >= nextDispatch) {
+            val control = live()
+            while (queue.isNotEmpty() && stale(queue.first().frame.key,clock.instant())) {
+                discard()
+                if (!StreamContinuity.accepts(control.session,1)) {
+                    fail(StreamingFailureReason.CONTINUITY_LOST)
+                    return
+                }
+            }
+            if (queue.isNotEmpty()) {
+                val head = queue.first()
+                val seq = head.frame.key.sequence
+                if (!gap(control,seq)) return
+                counters.maxGap = maxOf(counters.maxGap,seq - requireNotNull(submitted) - 1)
+                queue.removeFirst()
+                queueBytes -= head.frame.payload.size
+                val start = clock.instant()
+                val future = channel.submit(head.frame)
+                pending.add(Inference(head.frame.key,head.received,start,head.frame.payload.size,future))
+                submitted = seq
+                nextDispatch = start.plusNanos((999_999_999L + policy.targetFramesPerSecond) / policy.targetFramesPerSecond)
+            }
+        }
+        report(clock.instant())
+    }
+
+    private fun complete(job: Inference, reply: StreamFrameReply, c: StreamControl) {
+        val now = clock.instant()
+        if (reply.key != job.key || reply.actualModelVersion != version || reply.format != output ||
+            reply.payload.size !in 1..limits.maxResultBytes) {
+            counters.rejected++
+            fail(StreamingFailureReason.PROVIDER_FAILURE)
+            return
+        }
+        counters.processed++
+        counters.inference.record(Duration.between(job.started,now).toMillis())
+        val seq = reply.key.sequence
+        if (seq <= processed) {
+            counters.rejected++
+            return
+        }
+        processed = seq
+        val expires = job.key.capturedAt.plusMillis(policy.maxResultAgeMs)
+        if (now >= expires) {
+            counters.expired++
+            return
+        }
+        if (latest != null) counters.rejected++
+        latest = StreamResultEnvelope(reply.copy(payload = reply.payload.copyOf()),binding,route,schema,
+            job.received,job.started,now,expires)
+        lastResult = now
+        telemetry.sample(c.session,c.lease,c.catalog,execution,Duration.between(job.started,now).toMillis(),queue.size)
+    }
+
+    // Lets a viewer locate the matching frame in its own bounded display buffer.
+    @Synchronized
+    fun available(viewer: UUID): StreamFrameKey? {
+        require(viewer == caller)
+        if (closed) return null
+        live()
+        return latest?.takeIf { it.visibleFor(it.reply.key,clock.instant()) }?.reply?.key
+    }
+
+    // One replaceable output slot. A slow viewer never builds a backlog.
+    @Synchronized
+    fun take(viewer: UUID, displayed: StreamFrameKey): StreamResultEnvelope? {
+        require(viewer == caller)
+        if (closed) return null
+        live()
+        val result = latest ?: return null
+        val now = clock.instant()
+        if (!result.visibleFor(displayed,now)) return null
+        counters.delivery.record(Duration.between(displayed.capturedAt,now).toMillis())
+        latest = null
+        delivered = displayed.sequence
+        counters.delivered++
+        return result
+    }
+
+    private fun report(now: Instant) {
+        if (metricsAck?.isCompletedExceptionally == true || checkpointAck?.isCompletedExceptionally == true) {
+            // A rejected control update can mean that ownership or the source has changed.
+            close()
+            return
+        }
+        if (metricsAck?.isDone != false && now >= metricsCommitted.plusSeconds(policy.metricsIntervalSeconds)) {
+            val c = live()
+            val w = counters
+            val metrics = StreamMetricsWindow(execution.streamEpoch,w.start.utc(),now.utc(),w.inputs,w.processed,
+                w.delivered,w.dropped,w.expired,w.rejected,queue.size,pending.size,
+                w.inference.percentile(50),w.inference.percentile(95),w.delivery.percentile(95),
+                c.reconnectCount,lastFrame?.utc(),lastResult?.utc(),w.maxGap)
+            metricsAck = publish(RecordStreamingMetricsCommand(execution.allocationId,id,execution.workerId,
+                execution.allocationEpoch,metrics)).thenRun { metricsCommitted = clock.instant() }
+            counters = Counters(now)
+        }
+        if (processed > 0 && checkpointAck?.isDone != false &&
+            now >= maxOf(lastCheckpoint,checkpointCommitted).plusSeconds(policy.checkpointIntervalSeconds)) {
+            live()
+            lastCheckpoint = now
+            val recovery = if (policy.recoveryMode == StreamRecoveryMode.RESUME)
+                channel.recoveryCheckpoint(processed) ?: return else null
+            if (recovery != null) {
+                require(recovery.streamEpoch == execution.streamEpoch && recovery.processedSequence == processed &&
+                    recovery.modelVersion == version && recovery.stateRef.isNotBlank() && recovery.stateDigest.isNotBlank())
+            }
+            val checkpoint = StreamCheckpoint(execution.streamEpoch,accepted,processed,delivered,now.utc(),recovery)
+            checkpointAck = publish(RecordStreamCheckpointCommand(execution.allocationId,id,execution.workerId,
+                execution.allocationEpoch,checkpoint)).thenRun { checkpointCommitted = clock.instant() }
+        }
+    }
+
+    @Synchronized
+    private fun fail(reason: StreamingFailureReason) {
+        if (closed) return
+        try { publish(FailStreamingSessionCommand(id,revision,reason,execution)) } finally { close() }
+    }
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        queue.clear()
+        latest = null
+        pending.forEach { it.future.cancel(true) }
+        pending.clear()
+        try { channel.close() } finally { detached(this) }
+    }
+}

@@ -1,0 +1,74 @@
+package <%= rootPackage %>.modelintegration.runtime
+
+import <%= rootPackage %>.modelintegration.domain.types.ModelAction.INVOKE
+import <%= rootPackage %>.modelintegration.domain.types.ModelAction.STREAM
+import <%= rootPackage %>.modelstreaminginference.runtime.*
+import <%= rootPackage %>.modelstreaminginference.domain.types.*
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.stereotype.Component
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+
+// An adapter owns its transport, including warmup, state restoration and explicit shutdown.
+interface NativeModelStreamAdapter : ModelServiceAdapter {
+    fun openStream(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel
+}
+
+// One invocation per sampled frame. Directory credentials and target validation stay in ModelTransport.
+@Component
+class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val mapper: ObjectMapper) : StreamFrameProvider {
+    override fun supports(providerKey: String, mode: StreamingExecutionMode) =
+        providerKey.startsWith("mi_stream_")
+
+    override fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel {
+        val s = control.session
+        val snapshot = requireNotNull(s.modelRoute)
+        val route = routes.frozen(requireNotNull(control.directory),snapshot)
+        require(snapshot.routeDigest == s.routeDigest && snapshot.modelVersion == s.modelVersion)
+        require(s.execution == execution && s.providerKey == "mi_stream_" + snapshot.modelRevisionId.toString().replace("-",""))
+        if (s.executionMode == StreamingExecutionMode.NATIVE_STREAM) {
+            require(snapshot.submissionAction == STREAM)
+            val adapter = requireNotNull(route.adapter as? NativeModelStreamAdapter) { "Missing native streaming adapter" }
+            return adapter.openStream(route,control,execution,limits)
+        }
+        require(snapshot.submissionAction == INVOKE && s.executionMode == StreamingExecutionMode.REPEATED_UNARY)
+        require(s.inputFormat == "application/json" && s.outputFormat == "application/json")
+        val timeout = ((requireNotNull(s.streamPolicy).maxResultAgeMs - 1) / 1000 + 1).coerceIn(1,3600)
+        // Allow a bounded envelope in addition to the decoded output.
+        val wireLimit = Math.addExact(limits.maxResultBytes,64 * 1024)
+        return object : StreamFrameChannel {
+            private val executor = Executors.newVirtualThreadPerTaskExecutor()
+            override fun submit(frame: StreamFrameEnvelope): CompletableFuture<StreamFrameReply> =
+                CompletableFuture.supplyAsync({
+                    val k = frame.key
+                    require(k.sessionId == s.sessionId && k.execution == execution && k.source == s.sourceIdentity)
+                    val input: JsonNode = mapper.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(frame.payload)
+                    require(!input.isMissingNode && !input.isNull)
+                    val callId = "${k.sessionId}-${execution.allocationEpoch}-${execution.streamEpoch}-${k.sequence}"
+                    val body = mapper.createObjectNode().put("callId",callId).put("operation",s.operation)
+                        .put("sequence",k.sequence).put("capturedAt",k.capturedAt.toString())
+                        .put("width",k.width).put("height",k.height)
+                    body.set<JsonNode>("input",input)
+                    val response = route.adapter.execute(route,ModelCall(INVOKE,callId,payload = body,timeoutSeconds = timeout,responseLimitBytes = wireLimit))
+                    decode(k,callId,response)
+                },executor)
+            override fun close() { executor.shutdownNow() }
+        }
+    }
+
+    internal fun decode(key: StreamFrameKey, callId: String, response: JsonNode): StreamFrameReply {
+        require(response.path("callId").textValue() == callId)
+        val version = requireNotNull(response.path("actualModelVersion").textValue())
+        val geometry = response.path("geometry")
+        fun dimension(name: String) = geometry.path(name).also { require(it.isIntegralNumber && it.canConvertToInt()) }.intValue()
+        fun coefficient(name: String) = geometry.path(name).also { require(it.isNumber) }.doubleValue()
+        val transform = StreamGeometry(dimension("width"),dimension("height"),
+            coefficient("xx"),coefficient("xy"),coefficient("dx"),coefficient("yx"),coefficient("yy"),coefficient("dy"))
+        val output = requireNotNull(response.get("output"))
+        require(!output.isNull)
+        return StreamFrameReply(key,version,"application/json",transform,mapper.writeValueAsBytes(output))
+    }
+}

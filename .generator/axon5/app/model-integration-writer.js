@@ -24,7 +24,7 @@ function writeRuntime(g) {
         ModelDirectory:contract, ModelTransport:contract, IntegratedAiExecutor:options.ai,
         IntegratedInferenceProvider:options.inference, ModelDirectoryTest:contract,
         ModelStreamingRoutes:streamTypes, ModelStreamingRoutesTest:streamTypes,
-        IntegratedStreamingProvider:streaming
+        IntegratedStreamingProvider:streaming, IntegratedStreamFrames:streaming && options.managed
     })) {
         const path = 'modelintegration/runtime/' + file + '.kt';
         const dest = file.endsWith('Test') ? g._testKotlinPath(path) : g._kotlinPath(path);

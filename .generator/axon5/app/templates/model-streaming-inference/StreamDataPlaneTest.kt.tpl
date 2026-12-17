@@ -1,0 +1,266 @@
+package <%= rootPackage %>.modelstreaminginference.runtime
+
+import <%= rootPackage %>.modelstreaminginference.domain.types.*
+import <%= rootPackage %>.modelstreaminginference.domain.states.StreamingInferenceSessionStateEnum.*
+import <%= rootPackage %>.modelstreaminginference.events.*
+import <%= rootPackage %>.modelstreaminginference.streaminginferencesession.StreamingInferenceSessionState
+import <%= rootPackage %>.modelstreaminginference.failstreamingsession.FailStreamingSessionCommand
+import <%= rootPackage %>.modelstreaminginference.recordstreamcheckpoint.RecordStreamCheckpointCommand
+import <%= rootPackage %>.modelstreaminginference.recordstreamingmetrics.RecordStreamingMetricsCommand
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import java.time.*
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+
+class StreamDataPlaneTest {
+    private val id = UUID.randomUUID()
+    private val caller = UUID.randomUUID()
+    private val worker = UUID.randomUUID()
+    private val grant = UUID.randomUUID()
+    private val execution = StreamExecutionIdentity(grant,worker,1,1)
+    private val origin = StreamSourceIdentity(UUID.randomUUID(),1,UUID.randomUUID())
+    private var allowed: StreamSourceIdentity? = origin
+    private val rules = StreamSupervision(listOf(StreamingSourceAuthorizer { _,_,_,_ -> allowed }),emptyList())
+    private val base = StreamPolicy(50,2,80,150,StreamBackpressurePolicy.LATEST_ONLY,StreamRecoveryMode.RESTART,
+        StreamTimeoutPolicy(30,30,30,30,30,60,5),StreamResourceRequirement("gpu","pool",1),0,10,5)
+    private val session = StreamingInferenceSessionState().apply {
+        sessionId = id
+        bindingId = UUID.randomUUID()
+        callerScope = caller
+        capabilityId = UUID.randomUUID()
+        streamId = origin.streamId
+        sourceIdentity = origin
+        allocationId = grant
+        execution = this@StreamDataPlaneTest.execution
+        streamEpoch = 1
+        controlRevision = 5
+        streamPolicy = base
+        currentState = Running
+        stateEnteredAt = LocalDateTime.now(ZoneOffset.UTC)
+        modelVersion = "v1"
+        schemaDigest = "schema"
+        routeDigest = "route"
+        inputFormat = "image"
+        outputFormat = "mask"
+        providerKey = "local"
+        executionMode = StreamingExecutionMode.NATIVE_STREAM
+        correlationMode = StreamCorrelationMode.PER_FRAME
+        maxInFlightFrames = 2
+        allowsFrameSkipping = true
+        continuity = StreamContinuityRequirement.INDEPENDENT
+    }
+    private val lease = SessionLease()
+        .evolve(StreamAllocationRequestedEvent(grant,id,base.resources,id,caller))
+        .evolve(StreamAllocationGrantedEvent(grant,id,caller,worker,1,"pool",StreamResourceGrant(id,id,"gpu",1),
+            LocalDateTime.now(ZoneOffset.UTC).plusHours(1),1))
+        .evolve(StreamAllocationActivatedEvent(grant,id,caller,worker,1))
+    private val control = StreamControl(session,lease,StreamingCatalog())
+    private val commands = mutableListOf<Any>()
+    private val inputs = mutableListOf<StreamFrameEnvelope>()
+    private val jobs = mutableListOf<CompletableFuture<StreamFrameReply>>()
+    private var time = Instant.now()
+    private val clock = object : Clock() {
+        override fun getZone() = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId) = Clock.fixed(time,zone)
+        override fun instant() = time
+    }
+    private var closes = 0
+    private val channel = object : StreamFrameChannel {
+        override fun submit(frame: StreamFrameEnvelope): CompletableFuture<StreamFrameReply> {
+            inputs.add(frame)
+            return CompletableFuture<StreamFrameReply>().also { jobs.add(it) }
+        }
+        override fun close() { closes++ }
+    }
+    private fun open(limits: StreamBufferLimits = StreamBufferLimits()) =
+        StreamPreview(control,StreamControlSource { control },channel,rules,StreamTelemetry(emptyList()),limits,clock,
+            { commands.add(it); CompletableFuture.completedFuture(Unit) },{})
+    private fun frame(seq: Long) = StreamFrameEnvelope(
+        StreamFrameKey(id,origin,execution,seq,"frame-$seq",time,640,480),"image",byteArrayOf(seq.toByte()))
+    private fun reply(i: Int) = StreamFrameReply(inputs[i].key,"v1","mask",
+        StreamGeometry(320,240,2.0,0.0,0.0,0.0,2.0,0.0),inputs[i].payload)
+    private fun tick(p: StreamPreview, ms: Long = 0) {
+        time = time.plusMillis(ms)
+        p.advance()
+    }
+
+    @Test fun latestOnlyCopiesInputAndAlignsByAcquisition() {
+        val p = open()
+        val a = frame(1)
+        val b = frame(2)
+        p.offer(a)
+        p.offer(b)
+        b.payload[0] = 99
+        tick(p)
+        assertEquals(listOf(2L),inputs.map { it.key.sequence })
+        jobs[0].complete(reply(0))
+        tick(p,10)
+        assertNull(p.take(caller,a.key))
+        assertNull(p.take(caller,b.key.copy(sourceFrameId="other")))
+        assertThrows<IllegalArgumentException> { p.take(worker,b.key) }
+        val result = requireNotNull(p.take(caller,b.key))
+        assertArrayEquals(byteArrayOf(2),result.reply.payload)
+        assertEquals(20.0 to 40.0,result.reply.geometry.sourcePixel(10.0,20.0))
+        assertFalse(result.visibleFor(a.key,time))
+        assertFalse(result.visibleFor(b.key,b.key.capturedAt.plusMillis(150)))
+        assertNull(p.take(caller,b.key))
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test fun orderedBlockingNeverConsumesARetry() {
+        session.streamPolicy = base.copy(backpressurePolicy = StreamBackpressurePolicy.BLOCK)
+        session.continuity = StreamContinuityRequirement.CONTIGUOUS
+        session.allowsFrameSkipping = false
+        session.maxInFlightFrames = 1
+        val p = open()
+        p.offer(frame(1))
+        p.offer(frame(2))
+        val third = frame(3)
+        assertEquals(FrameAdmission.RETRY,p.offer(third))
+        tick(p)
+        assertEquals(FrameAdmission.ACCEPTED,p.offer(third))
+        tick(p,20)
+        assertEquals(1,jobs.size)
+        jobs[0].complete(reply(0))
+        tick(p)
+        assertEquals(listOf(1L,2L),inputs.map { it.key.sequence })
+        assertEquals(FrameAdmission.CLOSED,p.offer(frame(5)))
+        assertEquals(StreamingFailureReason.CONTINUITY_LOST,(commands.single() as FailStreamingSessionCommand).failureReason)
+        assertTrue(jobs[1].isCancelled)
+    }
+
+    @Test fun boundedQueuePacesDispatchAndSuppressesLateResults() {
+        session.streamPolicy = base.copy(backpressurePolicy = StreamBackpressurePolicy.DROP_OLDEST)
+        val p = open()
+        for (seq in 1L..3L) p.offer(frame(seq))
+        tick(p)
+        tick(p,19)
+        assertEquals(1,inputs.size)
+        tick(p,1)
+        assertEquals(listOf(2L,3L),inputs.map { it.key.sequence })
+        jobs[1].complete(reply(1))
+        tick(p,10)
+        jobs[0].complete(reply(0))
+        tick(p,10)
+        assertNull(p.take(caller,inputs[0].key))
+        assertNotNull(p.take(caller,inputs[1].key))
+        assertEquals(FrameAdmission.OUT_OF_ORDER,p.offer(frame(3)))
+    }
+
+    @Test fun captureAgeAppliesBeforeDispatchAndAgainAtDelivery() {
+        val p = open()
+        val old = frame(1)
+        p.offer(old)
+        tick(p,80)
+        assertTrue(inputs.isEmpty())
+        assertEquals(FrameAdmission.OUT_OF_ORDER,p.offer(old))
+        assertEquals(FrameAdmission.STALE,p.offer(old.copy(key=old.key.copy(sequence=2))))
+        p.offer(frame(2))
+        tick(p)
+        jobs[0].complete(reply(0))
+        tick(p,150)
+        assertNull(p.take(caller,inputs[0].key))
+        p.offer(frame(3))
+        tick(p)
+        jobs[1].complete(reply(1))
+        tick(p)
+        tick(p,150)
+        assertNull(p.take(caller,inputs[1].key))
+    }
+
+    @Test fun staleWorkerAndSourceAreFenced() {
+        val p = open()
+        val f = frame(1)
+        assertThrows<IllegalArgumentException> { p.offer(f.copy(key=f.key.copy(source=origin.copy(sourceRevision=2)))) }
+        assertThrows<IllegalArgumentException> { p.offer(f.copy(key=f.key.copy(execution=execution.copy(streamEpoch=2)))) }
+        p.offer(f)
+        tick(p)
+        jobs[0].complete(reply(0))
+        tick(p)
+        allowed = null
+        assertThrows<IllegalArgumentException> { p.take(caller,f.key) }
+        assertTrue(p.closed)
+        p.close()
+        assertEquals(1,closes)
+    }
+
+    @Test fun pauseDuringExecutionDiscardsTheResult() {
+        val p = open()
+        p.offer(frame(1))
+        tick(p)
+        session.currentState = Pausing
+        jobs[0].complete(reply(0))
+        assertThrows<IllegalArgumentException> { tick(p) }
+        assertTrue(p.closed)
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test fun providerCannotChangeModelVersion() {
+        val p = open()
+        p.offer(frame(1))
+        tick(p)
+        jobs[0].complete(reply(0).copy(actualModelVersion = "v2"))
+        tick(p)
+        assertTrue(p.closed)
+        assertEquals(StreamingFailureReason.PROVIDER_FAILURE,(commands.single() as FailStreamingSessionCommand).failureReason)
+    }
+
+    @Test fun byteBudgetAndHungProviderAreBounded() {
+        val p = open(StreamBufferLimits(1,1,1,50))
+        assertThrows<IllegalArgumentException> { p.offer(frame(1).copy(payload = ByteArray(2))) }
+        p.offer(frame(1))
+        tick(p)
+        assertEquals(FrameAdmission.RETRY,p.offer(frame(2)))
+        tick(p,50)
+        assertTrue(jobs.single().isCancelled)
+        assertTrue(p.closed)
+    }
+
+    @Test fun pendingFeedbackDoesNotQueueWindowsOrViolateTheCommitInterval() {
+        val ack = CompletableFuture<Unit>()
+        val p = StreamPreview(control,StreamControlSource { control },channel,rules,StreamTelemetry(emptyList()),StreamBufferLimits(),clock,
+            { commands.add(it); ack },{})
+        tick(p,5000)
+        tick(p,8000)
+        assertEquals(1,commands.size)
+        ack.complete(Unit)
+        tick(p,4999)
+        assertEquals(1,commands.size)
+        tick(p,1)
+        assertEquals(2,commands.size)
+        p.close()
+    }
+
+    @Test fun wrongFrameOrGeometryCannotBeDelivered() {
+        assertThrows<IllegalArgumentException> { StreamGeometry(2,2,1.0,0.0,0.0,1.0,0.0,0.0) }
+        val p = open()
+        p.offer(frame(1))
+        tick(p)
+        jobs[0].complete(reply(0).copy(key = frame(2).key))
+        tick(p)
+        assertTrue(p.closed)
+        assertNull(p.available(caller))
+    }
+
+    @Test fun syntheticPreviewOnlyEmitsCoarseControlMessages() {
+        val p = open()
+        for (i in 0 until 500) {
+            val f = frame(i+1L)
+            p.offer(f)
+            tick(p)
+            jobs[i].complete(reply(i))
+            tick(p,5)
+            assertEquals(f.key,p.take(caller,f.key)?.reply?.key)
+            tick(p,15)
+        }
+        assertEquals(3,commands.size)
+        val windows = commands.filterIsInstance<RecordStreamingMetricsCommand>()
+        assertEquals(500L,windows.sumOf { it.metrics.deliveredFrames })
+        assertTrue(windows.all { it.metrics.inferenceP95Ms == 5L && it.metrics.endToEndP95Ms == 5L })
+        val cp = commands.filterIsInstance<RecordStreamCheckpointCommand>().single().checkpoint
+        assertEquals(500L,cp.lastDeliveredSequence)
+        p.close()
+    }
+}

@@ -1,0 +1,78 @@
+package <%= rootPackage %>.modelstreaminginference.runtime
+
+import <%= rootPackage %>.modelstreaminginference.domain.types.*
+import <%= rootPackage %>.modelstreaminginference.streaminginferencesession.StreamingInferenceSessionState
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+
+// Frame identity refers to the original acquisition, never to a resized model input.
+data class StreamFrameKey(
+    val sessionId: UUID, val source: StreamSourceIdentity, val execution: StreamExecutionIdentity,
+    val sequence: Long, val sourceFrameId: String, val capturedAt: Instant,
+    val width: Int, val height: Int
+) {
+    init {
+        require(sequence > 0 && sourceFrameId.isNotBlank() && sourceFrameId.length <= 256)
+        require(width > 0 && height > 0)
+    }
+}
+
+// Pixel coordinates in the output raster -> original source pixels, including rotation and padding.
+data class StreamGeometry(
+    val width: Int, val height: Int,
+    val xx: Double, val xy: Double, val dx: Double,
+    val yx: Double, val yy: Double, val dy: Double
+) {
+    init {
+        require(width > 0 && height > 0)
+        val det = xx * yy - xy * yx
+        require(listOf(xx,xy,dx,yx,yy,dy,det).all { it.isFinite() } && det != 0.0)
+    }
+    fun sourcePixel(x: Double, y: Double): Pair<Double,Double> = (xx*x + xy*y + dx) to (yx*x + yy*y + dy)
+}
+
+data class StreamFrameEnvelope(val key: StreamFrameKey, val format: String, val payload: ByteArray)
+data class StreamFrameReply(
+    val key: StreamFrameKey, val actualModelVersion: String, val format: String,
+    val geometry: StreamGeometry, val payload: ByteArray
+)
+data class StreamResultEnvelope(
+    val reply: StreamFrameReply, val bindingId: UUID, val routeDigest: String, val schemaDigest: String,
+    val receivedAt: Instant, val submittedAt: Instant, val completedAt: Instant, val expiresAt: Instant
+) {
+    fun visibleFor(displayed: StreamFrameKey, now: Instant) =
+        displayed == reply.key && !now.isBefore(completedAt) && now < expiresAt
+}
+
+enum class FrameAdmission { ACCEPTED, RETRY, STALE, OUT_OF_ORDER, CLOSED }
+
+data class StreamControl(
+    val session: StreamingInferenceSessionState, val lease: SessionLease, val catalog: StreamingCatalog, val reconnectCount: Long = 0<% if (integrated) { %>,
+    val directory: <%= rootPackage %>.modelintegration.runtime.ModelDirectory? = null<% } %>
+)
+
+// Worker-owned live view. Return null on loss of authority. Never load an event stream per frame.
+fun interface StreamControlSource {
+    fun current(sessionId: UUID): StreamControl?
+}
+
+// One channel per epoch. submit must return promptly. close must stop outstanding work.
+interface StreamFrameChannel : AutoCloseable {
+    fun submit(frame: StreamFrameEnvelope): CompletableFuture<StreamFrameReply>
+    fun recoveryCheckpoint(processedSequence: Long): StreamRecoveryCheckpoint? = null
+}
+
+interface StreamFrameProvider {
+    fun supports(providerKey: String, mode: StreamingExecutionMode): Boolean
+    fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel
+}
+
+data class StreamBufferLimits(
+    val maxFrameBytes: Int = 8 * 1024 * 1024, val maxResultBytes: Int = 8 * 1024 * 1024,
+    val maxPendingBytes: Long = 64L * 1024 * 1024, val providerTimeoutMs: Long = 5000
+) {
+    init {
+        require(maxFrameBytes > 0 && maxResultBytes > 0 && maxPendingBytes >= maxFrameBytes && providerTimeoutMs > 0)
+    }
+}

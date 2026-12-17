@@ -12,6 +12,14 @@ import <%= rootPackage %>.modelstreaminginference.events.StreamingBindingDefined
 import <%= rootPackage %>.modelstreaminginference.streamingbinding.*
 import org.axonframework.messaging.eventhandling.gateway.EventAppender
 import org.mockito.Mockito
+<% if (managed) { -%>
+import <%= rootPackage %>.modelstreaminginference.runtime.*
+import <%= rootPackage %>.modelstreaminginference.streaminginferencesession.StreamingInferenceSessionState
+import <%= rootPackage %>.modelstreaminginference.domain.states.StreamingInferenceSessionStateEnum
+import <%= rootPackage %>.modelstreaminginference.events.StreamAllocationRequestedEvent
+import <%= rootPackage %>.modelstreaminginference.events.StreamAllocationGrantedEvent
+import <%= rootPackage %>.modelstreaminginference.events.StreamAllocationActivatedEvent
+<% } -%>
 <% if (streamingCatalog) { -%>
 import <%= rootPackage %>.modelstreaminginference.runtime.StreamingCatalog
 import <%= rootPackage %>.modelstreaminginference.events.StreamingCapabilityDefinedEvent
@@ -55,8 +63,8 @@ class ModelStreamingRoutesTest {
     private fun publish(s: DefineModelServiceRevisionInput = service, m: DefineRemoteModelRevisionInput = model): ModelRoute {
         val hash = config(s)
         with(s) {
-            directory.evolve(ModelServiceRevisionDefinedEvent(sid,serviceKey,1,serviceName,adapterKey,base,null,endpoints,streamingTransport,hash))
-            directory.evolve(ModelServiceRevisionPublishedEvent(sid,serviceKey,1,serviceName,adapterKey,base,null,endpoints,streamingTransport,hash))
+            directory.evolve(ModelServiceRevisionDefinedEvent(sid,serviceKey,1,serviceName,adapterKey,baseUrl,null,endpoints,streamingTransport,hash))
+            directory.evolve(ModelServiceRevisionPublishedEvent(sid,serviceKey,1,serviceName,adapterKey,baseUrl,null,endpoints,streamingTransport,hash))
         }
         val route = digest(m)
         with(m) {
@@ -157,6 +165,96 @@ class ModelStreamingRoutesTest {
         val event = events.filterIsInstance<StreamingBindingDefinedEvent>().single()
         assertEquals(snapshot, state.evolve(event).modelRoute)
         assertThrows<IllegalArgumentException> { bind(request) }
+    }
+<% } -%>
+<% if (managed && streaming) { -%>
+    @Test fun liveHttpPreviewUsesPinnedRouteAndEchoedFrame() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+        val url = "http://127.0.0.1:" + server.address.port
+        env.setProperty("medol.model-integration.targets.anonymous.urls",url)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        server.createContext("/frame") { exchange ->
+            val request = mapper.readTree(exchange.requestBody)
+            val reply = mapper.createObjectNode()
+            if (request.path("model").asText() == "remote" && request.path("modelVersion").asText() == "v1"
+                && request.path("input").path("intensity").asInt() == 73) {
+                calls.incrementAndGet()
+                reply.put("callId",request.path("callId").asText()).put("actualModelVersion","v1")
+                reply.putObject("geometry").put("width",16).put("height",16)
+                    .put("xx",2).put("xy",0).put("dx",0).put("yx",0).put("yy",2).put("dy",0)
+                reply.putObject("output").put("score",7)
+            }
+            val bytes = mapper.writeValueAsBytes(reply)
+            exchange.sendResponseHeaders(200,bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val json = "application/json"
+            val s = service.copy(baseUrl=url,adapterKey="medol-http-v1",
+                endpoints=listOf(ModelEndpoint(INVOKE,ModelHttpMethod.POST,"/frame",3)),
+                streamingTransport=ModelStreamingTransport(ModelTransportProtocol.HTTP,null,null,3,1))
+            val m = model.copy(supportedActions=listOf(INVOKE),streamingCapabilities=
+                ModelStreamingCapabilities(true,false,false,false,false,1,1,listOf(json),listOf(json),false))
+            val snapshot = publish(s,m).freezeStreaming(INVOKE)
+            val id = UUID.randomUUID()
+            val caller = UUID.randomUUID()
+            val source = StreamSourceIdentity(UUID.randomUUID(),1,UUID.randomUUID())
+            val who = StreamExecutionIdentity(UUID.randomUUID(),UUID.randomUUID(),1,1)
+            val now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)
+            val pool = StreamResourceRequirement("gpu","pool",1)
+            val state = StreamingInferenceSessionState().apply {
+                sessionId = id
+                callerScope = caller
+                streamId = source.streamId
+                sourceIdentity = source
+                capabilityId = UUID.randomUUID()
+                bindingId = UUID.randomUUID()
+                modelRoute = snapshot
+                routeDigest = snapshot.routeDigest
+                modelVersion = snapshot.modelVersion
+                operation = "demo.v1"
+                schemaDigest = "contract"
+                execution = who
+                allocationId = who.allocationId
+                streamEpoch = 1
+                controlRevision = 5
+                executionMode = StreamingExecutionMode.REPEATED_UNARY
+                correlationMode = StreamCorrelationMode.PER_FRAME
+                currentState = StreamingInferenceSessionStateEnum.Running
+                stateEnteredAt = now
+                providerKey = "mi_stream_" + mid.toString().replace("-","")
+                maxInFlightFrames = 1
+                inputFormat = json
+                outputFormat = json
+                streamPolicy = StreamPolicy(30,1,3000,5000,StreamBackpressurePolicy.LATEST_ONLY,StreamRecoveryMode.RESTART,
+                    StreamTimeoutPolicy(30,30,30,30,30,60,5),pool,0,20,10)
+            }
+            val lease = SessionLease()
+                .evolve(StreamAllocationRequestedEvent(who.allocationId,sid,pool,id,caller))
+                .evolve(StreamAllocationGrantedEvent(who.allocationId,id,caller,who.workerId,1,"pool",
+                    StreamResourceGrant(sid,UUID.randomUUID(),"gpu",1),now.plusMinutes(1),1))
+                .evolve(StreamAllocationActivatedEvent(who.allocationId,id,caller,who.workerId,1))
+            val current = StreamControlSource { StreamControl(state,lease,StreamingCatalog(),directory=directory) }
+            val supervisor = StreamSupervision(listOf(StreamingSourceAuthorizer { _,_,_,_ -> source }),emptyList())
+            val provider = IntegratedStreamFrames(routes,mapper)
+            val gateway = Mockito.mock(org.axonframework.messaging.commandhandling.gateway.CommandGateway::class.java)
+            val plane = StreamDataPlane(supervisor,StreamTelemetry(emptyList()),listOf(provider),gateway)
+            val key = StreamFrameKey(id,source,who,1,"sample",java.time.Instant.now(),32,32)
+            plane.open(id,who,caller,current).use { preview ->
+                assertThrows<IllegalStateException> { plane.open(id,who,caller,current) }
+                assertEquals(FrameAdmission.ACCEPTED,preview.offer(StreamFrameEnvelope(key,json,"""{"intensity":73}""".toByteArray())))
+                val deadline = System.nanoTime() + 4_000_000_000L
+                while (!preview.closed && preview.available(caller) == null && System.nanoTime() < deadline) Thread.sleep(5)
+                val result = requireNotNull(preview.take(caller,key))
+                assertEquals(7,mapper.readTree(result.reply.payload).path("score").asInt())
+                assertEquals(snapshot.routeDigest,result.routeDigest)
+                assertEquals(1,calls.get())
+                Mockito.verifyNoInteractions(gateway)
+            }
+            plane.shutdown()
+            assertThrows<IllegalArgumentException> { provider.decode(key,"expected",mapper.readTree("""{"callId":"wrong"}""")) }
+        } finally { server.stop(0) }
     }
 <% } -%>
 }

@@ -172,3 +172,38 @@ test('managed streaming binds switch, allocation and withdrawal guards to the ne
     assert.match(writer.eventProperty(g.model,allocation,{name:'StreamAllocationReclaimed'}),/streamCapacity/);
     assert.doesNotMatch(writer.eventProperty(g.model,allocation,{name:'StreamAllocationExpired'}),/streamCapacity/);
 });
+
+test('stream frame runtime is local to managed sessions and does not generate per-frame commands', () => {
+    const writer = require('../model-streaming-inference-writer');
+    const g = fixture(1);
+    const context = 'ModelStreamingInference';
+    g.model.capabilityImports.push({name:context});
+    g.model.slices.push({context,commands:[{name:'DefineStreamingCapability'},{name:'DefineStreamingBinding'}]},
+        {context,name:'RequestStreamAllocation'}, {context,name:'CreateStreamingInferenceSession',
+            events:[{name:'StreamingInferenceSessionCreated',fields:[{name:'sourceIdentity'}]}]});
+    const plane = 'modelstreaminginference/runtime/StreamDataPlane.kt';
+    const types = 'modelstreaminginference/runtime/StreamFrames.kt';
+    const integrated = 'modelintegration/runtime/IntegratedStreamFrames.kt';
+    writer.writeRuntime(g);
+    assert.equal(g.files.has(plane),false);
+    g.model.slices.push({context,name:'SwitchStreamingBinding'});
+    writer.writeRuntime(g);
+    assert.match(g.files.get(plane),/rules.requireDelivery/);
+    assert.doesNotMatch(g.files.get(types),/modelintegration|@Command|@Event/);
+    assert.doesNotMatch(g.files.get(plane),/SubmitFrameCommand|FrameProcessedEvent/);
+    g.model.slices[0].events = [{name:'ModelServiceRevisionDefined',fields:[{name:'streamingTransport'}]}];
+    g.model.modelIntegration.deployments[0].streaming = {
+        command:'DefineStreamingBinding',inputs:[],boundedByCapabilities:[],modes:{}
+    };
+    directory.writeRuntime(g);
+    writer.writeRuntime(g);
+    assert.match(g.files.get(integrated),/routes.frozen/);
+    assert.match(g.files.get(types),/modelintegration.runtime.ModelDirectory/);
+    delete g.model.modelIntegration.deployments[0].streaming;
+    directory.writeRuntime(g);
+    assert.equal(g.files.has(integrated),false);
+    g.model.capabilityImports = [];
+    writer.writeRuntime(g);
+    assert.equal(g.files.has(plane),false);
+    assert.equal(g.files.has(types),false);
+});

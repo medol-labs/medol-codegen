@@ -1,3 +1,15 @@
+<%
+// Bind leaf controls to React Hook Form paths, keeping the submitted object structure intact.
+function inputFields(parent, prefix = '') {
+  return parent.nestedFields.flatMap(child => {
+    const name = prefix + child.name;
+    if (child.object && !child.list && child.nestedFields.length) {
+      return inputFields(child, name + '.');
+    }
+    return [{...child, name}];
+  });
+}
+-%>
 // Generated from config.json by the refine generator.
 <% if (command.agentCapabilityId) { -%>
 <% if (command.agentCapabilityId) { -%>
@@ -626,7 +638,7 @@ export const <%= command.pageComponent %> = () => {
                   </Button>
                 </div>
                 <div className="grid gap-4 md:grid-cols-2">
-<% field.nestedFields.forEach((nestedField) => { -%>
+<% inputFields(field).forEach((nestedField) => { -%>
 <% if (nestedField.scalarList) { -%>
                   <ScalarArrayField
                     control={form.control}
@@ -711,7 +723,7 @@ export const <%= command.pageComponent %> = () => {
           <div className="space-y-4 rounded-md border p-4">
             <FormLabel<% if (!field.optional) { %> required<% } %>>{t("<%= field.i18nKey %>", "<%= field.label %>")}</FormLabel>
             <div className="grid gap-4 md:grid-cols-2">
-<% field.nestedFields.forEach((nestedField) => { -%>
+<% inputFields(field).forEach((nestedField) => { -%>
 <% if (nestedField.scalarList) { -%>
               <ScalarArrayField
                 control={form.control}

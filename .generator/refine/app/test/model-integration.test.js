@@ -30,6 +30,12 @@ test('binding form offers the directory only for the exported local inference en
     }
     assert.match(render(), /directory \? "DefineIntegratedBinding" : "defineBinding"/);
     assert.match(render(), /inferencebinding\/models\?mode=/);
+    const limits = {name:'Limits', kind:'object', fields:[{name:'timeoutSeconds', type:'Int'}]};
+    source.valueTypes = [{name:'Policy', kind:'object', fields:[{name:'limits', type:'Limits', valueType:limits}]}];
+    fields.push({name:'policy', type:'Policy'});
+    const form = render();
+    assert.match(form, /name="policy\.limits\.timeoutSeconds"/);
+    assert.doesNotMatch(form, /name="policy\.limits"/);
     source.modelIntegration.deployments[0].name = 'Other';
     assert.doesNotMatch(render(), /DefineIntegratedBinding/);
 });

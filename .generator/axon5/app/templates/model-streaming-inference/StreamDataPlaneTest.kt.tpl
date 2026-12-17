@@ -86,6 +86,121 @@ class StreamDataPlaneTest {
         p.advance()
     }
 
+    private fun display(p: StreamPreview, sequence: Long): StreamFrameKey {
+        val model = frame(sequence)
+        val raw = model.copy(format = "raw", payload = byteArrayOf(42,sequence.toByte()))
+        assertEquals(FrameAdmission.ACCEPTED,p.offer(model,raw))
+        raw.payload.fill(0)
+        tick(p,20)
+        val i = jobs.lastIndex
+        val mask = byteArrayOf(77,sequence.toByte())
+        jobs[i].complete(reply(i).copy(payload = mask))
+        tick(p)
+        mask.fill(0)
+        assertNull(p.pin(caller,model.key))
+        val shown = requireNotNull(p.take(caller,model.key))
+        shown.reply.payload.fill(0)
+        return model.key
+    }
+
+    @Test fun freezeDeliveredFrameAfterAnotherDisplayAndReadImmutablePair() {
+        val p = open()
+        val first = display(p,1)
+        val second = display(p,2)
+        assertNull(p.pin(caller,first.copy(sourceFrameId = second.sourceFrameId)))
+        assertNull(p.pin(caller,first.copy(execution = execution.copy(streamEpoch = 2))))
+        val pin = requireNotNull(p.pin(caller,first))
+        tick(p,2200)
+        assertEquals(pin,p.pin(caller,first))
+        assertNull(p.pin(caller,second))
+        assertNull(p.readPinned(caller,pin.copy(selectionId = UUID.randomUUID())))
+        val pair = requireNotNull(p.readPinned(caller,pin))
+        assertEquals(first,pair.result.reply.key)
+        assertEquals("raw",pair.original.format)
+        assertEquals("v1",pair.result.reply.actualModelVersion)
+        assertEquals("route",pair.result.routeDigest)
+        assertEquals(2.0,pair.result.reply.geometry.xx)
+        assertArrayEquals(byteArrayOf(42,1),pair.original.payload)
+        assertArrayEquals(byteArrayOf(77,1),pair.result.reply.payload)
+        pair.original.payload.fill(0)
+        pair.result.reply.payload.fill(0)
+        val retry = requireNotNull(p.readPinned(caller,pin))
+        assertArrayEquals(byteArrayOf(42,1),retry.original.payload)
+        assertArrayEquals(byteArrayOf(77,1),retry.result.reply.payload)
+        repeat(2) { p.release(caller,pin) }
+        assertNull(p.readPinned(caller,pin))
+        assertNull(p.pin(caller,first))
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test fun stageVerifiesStoredBytesBeforeRelease(@org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path) {
+        val p = open()
+        val pin = requireNotNull(p.pin(caller,display(p,1)))
+        val stage = UUID.randomUUID()
+        fun stored(name: String, bytes: ByteArray): String {
+            val file = java.nio.file.Files.write(directory.resolve(name),bytes)
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(java.nio.file.Files.readAllBytes(file)))
+        }
+        val sink = StreamCaptureSink { selection,pair ->
+            StreamStageReceipt(selection,stage,pair.original.key,
+                stored("original",pair.original.payload),stored("mask",pair.result.reply.payload))
+        }
+        assertThrows<IllegalArgumentException> {
+            p.stagePinned(caller,pin) { selection,pair ->
+                pair.result.reply.payload.fill(0)
+                sink.stage(selection,pair)
+            }
+        }
+        val saved = p.stagePinned(caller,pin,sink)
+        assertEquals(pin.selectionId,saved.selectionId)
+        assertEquals(saved,p.stagePinned(caller,pin,sink))
+        assertArrayEquals(byteArrayOf(42,1),java.nio.file.Files.readAllBytes(directory.resolve("original")))
+        assertArrayEquals(byteArrayOf(77,1),java.nio.file.Files.readAllBytes(directory.resolve("mask")))
+        assertThrows<IllegalStateException> {
+            p.stagePinned(caller,pin) { selection,pair ->
+                p.release(caller,pin)
+                sink.stage(selection,pair)
+            }
+        }
+    }
+
+    @Test fun pinBudgetNeverBlocksDisplayOrEvictsAnActiveSelection() {
+        val p = open(StreamBufferLimits(maxRetainedBytes = 4,pinLifetimeMs = 100))
+        val first = display(p,1)
+        val second = display(p,2)
+        assertNull(p.pin(caller,first))
+        val pin = requireNotNull(p.pin(caller,second))
+        assertNull(p.pin(caller,display(p,3)))
+        assertNotNull(p.readPinned(caller,pin))
+        tick(p,80)
+        assertNull(p.readPinned(caller,pin))
+        assertNotNull(p.pin(caller,display(p,4)))
+        p.close()
+    }
+
+    @Test fun selectionRequiresAuthorizedOriginalAndCurrentExecution() {
+        val p = open(StreamBufferLimits(maxRetainedFrames = 1))
+        val a = frame(1)
+        assertThrows<IllegalArgumentException> { p.offer(a,frame(2)) }
+        p.offer(a)
+        tick(p)
+        jobs[0].complete(reply(0))
+        tick(p)
+        assertNotNull(p.take(caller,a.key))
+        assertNull(p.pin(caller,a.key))
+        val b = display(p,2)
+        val c = display(p,3)
+        assertNull(p.pin(caller,b))
+        assertThrows<IllegalArgumentException> { p.pin(UUID.randomUUID(),c) }
+        val pin = requireNotNull(p.pin(caller,c))
+        assertThrows<IllegalArgumentException> { p.readPinned(UUID.randomUUID(),pin) }
+        allowed = null
+        assertThrows<IllegalArgumentException> { p.readPinned(caller,pin) }
+        assertTrue(p.closed)
+        assertNull(p.readPinned(caller,pin))
+    }
+
     @Test fun latestOnlyCopiesInputAndAlignsByAcquisition() {
         val p = open()
         val a = frame(1)

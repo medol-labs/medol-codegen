@@ -52,9 +52,13 @@ class StreamDataPlane(
     }
 }
 
-private data class PendingFrame(val frame: StreamFrameEnvelope, val received: Instant)
+private data class PendingFrame(val frame: StreamFrameEnvelope, val received: Instant, val original: StreamFrameEnvelope?) {
+    val size = frame.payload.size.toLong() + (original?.payload?.size ?: 0)
+}
+private class Retained(val pair: StreamCapturePair, val until: Instant, var pin: StreamCapturePin? = null)
+
 private data class Inference(
-    val key: StreamFrameKey, val received: Instant, val started: Instant, val size: Int,
+    val key: StreamFrameKey, val received: Instant, val started: Instant, val size: Long, val original: StreamFrameEnvelope?,
     val future: CompletableFuture<StreamFrameReply>
 )
 // Keep constant memory even if a slow control channel delays a window.
@@ -109,6 +113,9 @@ class StreamPreview internal constructor(
     private var bytes = 0L
     private var queueBytes = 0L
     private var latest: StreamResultEnvelope? = null
+    private var latestOriginal: StreamFrameEnvelope? = null
+    private val retained = linkedMapOf<StreamFrameKey,Retained>()
+    private var retainedBytes = 0L
     private var accepted = 0L
     private var submitted: Long? = null
     private var processed = 0L
@@ -144,11 +151,18 @@ class StreamPreview internal constructor(
 
     // BLOCK is a non-consuming retry signal. The producer retains ownership until ACCEPTED.
     @Synchronized
-    fun offer(frame: StreamFrameEnvelope): FrameAdmission {
+    fun offer(frame: StreamFrameEnvelope): FrameAdmission = offer(frame,null)
+
+    // Pass the same envelope twice only when the model input itself is the original frame.
+    @Synchronized
+    fun offer(frame: StreamFrameEnvelope, original: StreamFrameEnvelope?): FrameAdmission {
         if (closed) return FrameAdmission.CLOSED
         val k = frame.key
         require(k.sessionId == id && k.execution == execution && k.source == origin && frame.format == input)
         require(frame.payload.size in 1..limits.maxFrameBytes)
+        if (original != null) {
+            require(original.key == k && original.format.isNotBlank() && original.payload.size in 1..limits.maxFrameBytes)
+        }
         val control = live()
         if (k.sequence <= accepted) return FrameAdmission.OUT_OF_ORDER
         val now = clock.instant()
@@ -163,7 +177,8 @@ class StreamPreview internal constructor(
             }
             return FrameAdmission.STALE
         }
-        val size = frame.payload.size
+        val size = frame.payload.size.toLong() + (original?.payload?.size ?: 0)
+        require(size <= limits.maxPendingBytes)
         fun full() = queue.size >= policy.maxBufferedFrames || bytes + size > limits.maxPendingBytes
         if (policy.backpressurePolicy == StreamBackpressurePolicy.BLOCK && full()) return FrameAdmission.RETRY
         if (bytes - queueBytes + size > limits.maxPendingBytes) return FrameAdmission.RETRY
@@ -175,7 +190,7 @@ class StreamPreview internal constructor(
         while (queue.isNotEmpty() && (policy.backpressurePolicy == StreamBackpressurePolicy.LATEST_ONLY || full())) {
             discard()
         }
-        queue.addLast(PendingFrame(frame.copy(payload = frame.payload.copyOf()),now))
+        queue.addLast(PendingFrame(frame.copy(payload = frame.payload.copyOf()),now,original?.copy(payload = original.payload.copyOf())))
         bytes += size
         queueBytes += size
         accepted = k.sequence
@@ -185,7 +200,7 @@ class StreamPreview internal constructor(
     }
 
     private fun discard() {
-        val size = queue.removeFirst().frame.payload.size
+        val size = queue.removeFirst().size
         bytes -= size
         queueBytes -= size
         counters.dropped++
@@ -223,8 +238,10 @@ class StreamPreview internal constructor(
             live()
             nextControlCheck = now.plusMillis(100)
         }
+        expireRetained(now)
         if (latest?.let { now >= it.expiresAt } == true) {
             latest = null
+            latestOriginal = null
             counters.expired++
         }
         val iterator = pending.iterator()
@@ -259,10 +276,10 @@ class StreamPreview internal constructor(
                 if (!gap(control,seq)) return
                 counters.maxGap = maxOf(counters.maxGap,seq - requireNotNull(submitted) - 1)
                 queue.removeFirst()
-                queueBytes -= head.frame.payload.size
+                queueBytes -= head.size
                 val start = clock.instant()
                 val future = channel.submit(head.frame)
-                pending.add(Inference(head.frame.key,head.received,start,head.frame.payload.size,future))
+                pending.add(Inference(head.frame.key,head.received,start,head.size,head.original,future))
                 submitted = seq
                 nextDispatch = start.plusNanos((999_999_999L + policy.targetFramesPerSecond) / policy.targetFramesPerSecond)
             }
@@ -292,6 +309,7 @@ class StreamPreview internal constructor(
             return
         }
         if (latest != null) counters.rejected++
+        latestOriginal = job.original
         latest = StreamResultEnvelope(reply.copy(payload = reply.payload.copyOf()),binding,route,schema,
             job.received,job.started,now,expires)
         lastResult = now
@@ -318,9 +336,87 @@ class StreamPreview internal constructor(
         if (!result.visibleFor(displayed,now)) return null
         counters.delivery.record(Duration.between(displayed.capturedAt,now).toMillis())
         latest = null
+        val original = latestOriginal
+        latestOriginal = null
+        if (original != null) retain(StreamCapturePair(original,result),now)
         delivered = displayed.sequence
         counters.delivered++
-        return result
+        return if (original == null) result else result.copy(reply = result.reply.copy(payload = result.reply.payload.copyOf()))
+    }
+
+    private fun expireRetained(now: Instant) {
+        val it = retained.values.iterator()
+        while (it.hasNext()) {
+            val item = it.next()
+            if (now >= (item.pin?.expiresAt ?: item.until)) {
+                retainedBytes -= item.pair.size
+                it.remove()
+            }
+        }
+    }
+
+    private fun retain(pair: StreamCapturePair, now: Instant) {
+        if (pair.size > limits.maxRetainedBytes) return
+        expireRetained(now)
+        val it = retained.values.iterator()
+        while (retained.size >= limits.maxRetainedFrames || retainedBytes > limits.maxRetainedBytes - pair.size) {
+            if (!it.hasNext()) return // Do not evict a pin or block preview for a slow consumer.
+            val item = it.next()
+            if (item.pin != null) continue
+            retainedBytes -= item.pair.size
+            it.remove()
+        }
+        retained[pair.original.key] = Retained(pair,now.plusMillis(limits.selectionWindowMs))
+        retainedBytes += pair.size
+    }
+
+    // Pin only a delivered pair. Neither a retry nor a read extends the deadline.
+    @Synchronized
+    fun pin(viewer: UUID, displayed: StreamFrameKey): StreamCapturePin? {
+        require(viewer == caller)
+        if (closed) return null
+        live()
+        val now = clock.instant()
+        expireRetained(now)
+        val item = retained[displayed] ?: return null
+        return item.pin ?: StreamCapturePin(UUID.randomUUID(),displayed,now.plusMillis(limits.pinLifetimeMs))
+            .also { item.pin = it }
+    }
+
+    @Synchronized
+    fun readPinned(viewer: UUID, pin: StreamCapturePin): StreamCapturePair? {
+        require(viewer == caller)
+        if (closed) return null
+        live()
+        expireRetained(clock.instant())
+        return retained[pin.key]?.takeIf { it.pin == pin }?.pair?.detached()
+    }
+
+    // Hashing and storage run outside the preview monitor. A rejected stage must remain private.
+    fun stagePinned(viewer: UUID, pin: StreamCapturePin, sink: StreamCaptureSink): StreamStageReceipt {
+        val pair = requireNotNull(readPinned(viewer,pin)) { "Expired or missing selection" }
+        fun digest(bytes: ByteArray) = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+        val sourceHash = digest(pair.original.payload)
+        val resultHash = digest(pair.result.reply.payload)
+        val receipt = sink.stage(pin.selectionId,pair)
+        require(receipt.selectionId == pin.selectionId && receipt.key == pin.key &&
+            receipt.sourceDigest == sourceHash && receipt.resultDigest == resultHash) { "Staged pair mismatch" }
+        synchronized(this) {
+            live()
+            expireRetained(clock.instant())
+            check(retained[pin.key]?.pin == pin) { "Selection expired while staging" }
+        }
+        return receipt
+    }
+
+    @Synchronized
+    fun release(viewer: UUID, pin: StreamCapturePin) {
+        require(viewer == caller)
+        val item = retained[pin.key] ?: return
+        if (item.pin != pin) return
+        retained.remove(pin.key)
+        retainedBytes -= item.pair.size
     }
 
     private fun report(now: Instant) {
@@ -368,6 +464,9 @@ class StreamPreview internal constructor(
         closed = true
         queue.clear()
         latest = null
+        latestOriginal = null
+        retained.clear()
+        retainedBytes = 0L
         pending.forEach { it.future.cancel(true) }
         pending.clear()
         try { channel.close() } finally { detached(this) }

@@ -68,11 +68,32 @@ interface StreamFrameProvider {
     fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel
 }
 
+// Only the trusted acquisition adapter may supply original bytes. Never infer them from model input.
+data class StreamCapturePin(val selectionId: UUID, val key: StreamFrameKey, val expiresAt: Instant)
+// A trusted sink returns hashes from reading both staged objects, not from the incoming buffers.
+data class StreamStageReceipt(
+    val selectionId: UUID, val stagingId: UUID, val key: StreamFrameKey,
+    val sourceDigest: String, val resultDigest: String
+)
+fun interface StreamCaptureSink {
+    fun stage(selectionId: UUID, pair: StreamCapturePair): StreamStageReceipt
+}
+
+data class StreamCapturePair(val original: StreamFrameEnvelope, val result: StreamResultEnvelope) {
+    init { require(original.key == result.reply.key) }
+    internal val size get() = original.payload.size.toLong() + result.reply.payload.size
+    internal fun detached() = StreamCapturePair(original.copy(payload = original.payload.copyOf()),
+        result.copy(reply = result.reply.copy(payload = result.reply.payload.copyOf())))
+}
+
 data class StreamBufferLimits(
     val maxFrameBytes: Int = 8 * 1024 * 1024, val maxResultBytes: Int = 8 * 1024 * 1024,
-    val maxPendingBytes: Long = 64L * 1024 * 1024, val providerTimeoutMs: Long = 5000
+    val maxPendingBytes: Long = 64L * 1024 * 1024, val providerTimeoutMs: Long = 5000,
+    val maxRetainedFrames: Int = 32, val maxRetainedBytes: Long = 64L * 1024 * 1024,
+    val selectionWindowMs: Long = 2000, val pinLifetimeMs: Long = 30000
 ) {
     init {
+        require(maxRetainedFrames > 0 && maxRetainedBytes > 0 && selectionWindowMs > 0 && pinLifetimeMs > 0)
         require(maxFrameBytes > 0 && maxResultBytes > 0 && maxPendingBytes >= maxFrameBytes && providerTimeoutMs > 0)
     }
 }

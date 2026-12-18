@@ -74,6 +74,99 @@ class StreamDataPlaneTest {
         }
         override fun close() { closes++ }
     }
+    private val proof = StreamExecutionEvidence("v1","schema","route",true,null)
+    private fun plane(probe: () -> StreamExecutionEvidence): StreamDataPlane {
+        val provider = object : StreamFrameProvider {
+            override fun supports(providerKey: String, mode: StreamingExecutionMode) = providerKey == "local"
+            override fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits) =
+                error("Must reuse prepared channel")
+            override fun prepare(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits) =
+                PreparedStreamChannel(channel,probe())
+        }
+        return StreamDataPlane(rules,StreamTelemetry(emptyList()),listOf(provider),
+            org.mockito.Mockito.mock(org.axonframework.messaging.commandhandling.gateway.CommandGateway::class.java))
+    }
+
+    @Test fun prepareBeforeConfirmationAndTransferOnce() {
+        val plane = plane { proof }
+        session.currentState = Starting
+        session.controlRevision = 4
+        session.warmupRequired = true
+        val ready = plane.prepare(id,execution,caller,StreamControlSource { control })
+        assertEquals(4L,ready.expectedRevision)
+        assertEquals(proof,ready.evidence)
+        assertTrue(inputs.isEmpty())
+        session.currentState = Running
+        session.controlRevision = 5
+        session.evidence = proof
+        val preview = plane.open(ready)
+        ready.close()
+        assertEquals(0,closes)
+        preview.close()
+        assertThrows<IllegalStateException> { plane.open(ready) }
+        assertEquals(1,closes)
+    }
+
+    @Test fun failClosedDuringAndAfterWarmup() {
+        val source = StreamControlSource { control }
+        session.currentState = Resuming
+        session.warmupRequired = true
+        assertThrows<IllegalArgumentException> {
+            plane { proof.copy(warmupCompleted = false) }.prepare(id,execution,caller,source)
+        }
+        assertThrows<IllegalArgumentException> {
+            plane { proof.copy(actualModelVersion = "wrong") }.prepare(id,execution,caller,source)
+        }
+        assertThrows<IllegalArgumentException> {
+            plane { allowed = null; proof }.prepare(id,execution,caller,source)
+        }
+        allowed = origin
+        session.currentState = Reconnecting
+        val plane = plane { proof }
+        val ready = plane.prepare(id,execution,caller,source)
+        session.currentState = Running
+        session.controlRevision = ready.expectedRevision + 2
+        session.evidence = proof
+        assertThrows<IllegalArgumentException> { plane.open(ready) }
+        ready.close()
+        assertEquals(4,closes)
+    }
+
+    @Test fun localWindowFencesExpiredAndSupersededLoads() {
+        var now = 0L
+        var loads = 0
+        var race = false
+        lateinit var view: StreamControlWindow
+        view = StreamControlWindow(id,caller,rules,Duration.ofSeconds(1),{
+            loads++
+            if (race) view.invalidate()
+            else view.advance(requireNotNull(session.controlRevision))
+            control
+        },ticks = { now })
+        assertTrue(view.refresh())
+        repeat(50) { assertSame(control,view.current(id)) }
+        assertEquals(1,loads)
+        assertNull(view.current(worker))
+        now += 1_000_000_000L
+        assertNull(view.current(id))
+        race = true
+        assertFalse(view.refresh())
+        race = false
+        assertTrue(view.refresh())
+        allowed = null
+        assertNull(view.current(id))
+        allowed = origin
+        assertNull(view.current(id))
+        view.advance(6)
+        assertFalse(view.refresh())
+        session.controlRevision = 6
+        assertTrue(view.refresh())
+        view.revoke(requireNotNull(session.bindingId))
+        assertNull(view.current(id))
+        view.close()
+        assertFalse(view.refresh())
+    }
+
     private fun open(limits: StreamBufferLimits = StreamBufferLimits()) =
         StreamPreview(control,StreamControlSource { control },channel,rules,StreamTelemetry(emptyList()),limits,clock,
             { commands.add(it); CompletableFuture.completedFuture(Unit) },{})

@@ -89,6 +89,10 @@ class StreamingBindingFlowTest @Autowired constructor(
     private val timeouts: StreamLeaseTimeouts,
 <% } -%>
     private val gateway: CommandGateway,
+<% if (managed) { -%>
+    private val inspection: StreamingInspection,
+    private val registry: StreamControlRegistry,
+<% } -%>
     private val bindings: StreamingBindingCatalogReadModelRepository,
     private val capabilities: StreamingCapabilityCatalogReadModelRepository
 ) {
@@ -175,6 +179,17 @@ class StreamingBindingFlowTest @Autowired constructor(
                 item.bindingId == one.bindingId && item.callerScope == caller && item.streamPolicy == one.defaultPolicy
         }
         awaitSession("Allocating",2,1)
+<% if (managed) { -%>
+        owner(request.copy(sessionId = UUID.randomUUID()))
+        val created = requireNotNull(inspection.request(caller,request.requestId))
+        check(created.sessionId == id && created.bindingId == one.bindingId)
+        val outsider = UUID.randomUUID()
+        check(inspection.request(outsider,request.requestId) == null)
+        check(inspection.request(caller,UUID.randomUUID()) == null)
+        check(inspection.session(outsider,id) == null && inspection.session(caller,UUID.randomUUID()) == null)
+        check(inspection.session(caller,id)?.latest?.controlRevision == 2L)
+        check(inspection.revision(outsider,id,1) == null)
+<% } -%>
         assertThrows<CompletionException> { owner(request.copy(streamId = UUID.randomUUID())) }
         val grant = requireNotNull(sessions.findById(id)?.allocationId)
 <% if (supervised) { -%>
@@ -237,7 +252,19 @@ class StreamingBindingFlowTest @Autowired constructor(
         assertThrows<CompletionException> {
             send(FailStreamingSessionCommand(id,4,StreamingFailureReason.PROVIDER_FAILURE,identity(1).copy(workerId = UUID.randomUUID())))
         }
+<% if (managed) { -%>
+        val view = registry.watch(caller,id)
+        check(view.refresh() && view.current(id)?.session?.controlRevision == 4L)
+<% } -%>
         send(start)
+<% if (managed) { -%>
+        check(view.refresh() && view.current(id)?.session?.execution == identity(1))
+        check(inspection.revision(caller,id,3)?.transition == StreamTransition.StreamingSessionReady)
+        check(requireNotNull(inspection.revision(caller,id,4)).evidence == null)
+        val started = requireNotNull(inspection.revision(caller,id,5))
+        check(started.execution == identity(1) && started.evidence == evidence)
+        check(inspection.revision(caller,id,6) == null)
+<% } -%>
 <% } else { -%>
         send(ConfirmStreamingSessionStartedCommand(id,4))
 <% } -%>
@@ -266,6 +293,15 @@ class StreamingBindingFlowTest @Autowired constructor(
         owner(ResumeStreamingSessionCommand(id,7))
         send(ConfirmStreamingSessionResumedCommand(id,8<% if (supervised) { %>,identity(2),evidence<% } %>))
         awaitSession("Running",9,2)
+<% if (managed) { -%>
+        awaitProjection { view.current(id) == null }
+        check(view.refresh() && view.current(id)?.session?.execution == identity(2))
+        registry.invalidate(id)
+        check(view.current(id) == null)
+        view.close()
+        check(!view.refresh())
+        check(inspection.revision(caller,id,5) == started)
+<% } -%>
 <% if (allocations) { -%>
         assertThrows<CompletionException> { send(RecordStreamCheckpointCommand(grant,id,worker,1,cp.copy(checkpointAt = LocalDateTime.now(ZoneOffset.UTC)))) }
 <% } -%>
@@ -284,6 +320,13 @@ class StreamingBindingFlowTest @Autowired constructor(
 <% } -%>
         send(ConfirmSessionReleasedCommand(id,14))
         awaitSession("Released",15,4)
+<% if (managed) { -%>
+        val final = requireNotNull(inspection.session(caller,id))
+        check(final.latest.transition == StreamTransition.StreamingSessionReleased && final.reconnectCount == 2L)
+        check(final.latest.evidence == null && final.latest.execution == null)
+        check(final.lastConfirmation?.execution == identity(3) && final.lastConfirmation.controlRevision == 11L)
+        check(inspection.request(caller,request.requestId) == created)
+<% } -%>
         assertThrows<CompletionException> { owner(StartStreamingSessionCommand(id,15)) }
         val failed = request.copy(sessionId = UUID.randomUUID(),requestId = UUID.randomUUID())
         owner(failed)
@@ -315,6 +358,14 @@ class StreamingBindingFlowTest @Autowired constructor(
         send(ReclaimStreamAllocationCommand(orphan,lost.sessionId,worker,2))
         assertThrows<CompletionException> { send(ReclaimStreamAllocationCommand(orphan,lost.sessionId,worker,2)) }
         send(ConfirmSessionReleasedCommand(lost.sessionId,3))
+<% if (managed) { -%>
+        val failure = requireNotNull(inspection.revision(caller,lost.sessionId,3))
+        check(failure.transition == StreamTransition.StreamingSessionFailed)
+        check(failure.failure == StreamingFailureReason.LEASE_EXPIRED && failure.evidence == null)
+        val released = requireNotNull(inspection.session(caller,lost.sessionId))
+        check(released.latest.failure == null && released.failureReason == failure.failure)
+        check(released.lastConfirmation == null)
+<% } -%>
 <% } else { -%>
         send(FailStreamingSessionCommand(failed.sessionId,2,StreamingFailureReason.ALLOCATION_REJECTED))
 <% } -%>

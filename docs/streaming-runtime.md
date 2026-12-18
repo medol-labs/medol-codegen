@@ -1,0 +1,27 @@
+# Managed streaming runtime for Axon 5
+
+The generator emits these in-process contracts for managed ModelStreamingInference deployments. ModelIntegration is optional. Keep worker orchestration, source authorization and model-specific readiness probes in handwritten adapters. Derive the caller UUID from an authenticated principal or a trusted ownership record. Never accept a viewer-supplied caller ID as proof of ownership.
+
+## Recovering control decisions
+
+Use StreamingInspection outside a command handler, after the command transaction has completed. It reads tagged entities through the local command gateway without appending events or invoking the timeout supervisor. No HTTP routes are added.
+
+| Read | Result |
+| --- | --- |
+| `request(caller, requestId)` | Original creation event for that caller, including the assigned session ID and frozen binding. Compare stream and capability before accepting a retry. |
+| `session(caller, sessionId)` | Creation event, latest transition, reconnect count, last successful running confirmation and retained failure reason. |
+| `revision(caller, sessionId, revision)` | Exact committed transition at a positive control revision. Execution identity, evidence and failure describe only fields recorded by that event. |
+
+Missing records and foreign ownership both return null. A failed read propagates an error. Do not create a replacement session on a transient lookup failure. During reconnection, the new stream epoch and the previous execution's epoch can differ. A historical confirmation never authorizes new frame delivery.
+
+## Worker lifecycle
+
+1. Claim the allocation and activate the lease through normal platform commands. After the start, resume or reconnect request commits, call `registry.watch(caller, sessionId)` once per local session and call `refresh()` off the frame thread.
+2. Keep refreshing on a separate control task, including during long warmup. A successful refresh loads a detached session, lease, revocation status and, when integrated, only the frozen service and model revisions. The default lifetime is two seconds, configurable up to five seconds, measured from the start of the read. Choose a refresh interval shorter than both the lifetime and the lease renewal margin.
+3. Call `plane.prepare(sessionId, execution, caller, window)`. The provider opens one channel and supplies observed evidence. Integrated providers require exactly one matching ModelStreamReadiness bean. Its probe must check the actual deployment, perform required warmup and verify restoration on the same channel. Bound network calls by the remaining control timeout. A missing or ambiguous probe fails preparation. Custom providers own cleanup until they return PreparedStreamChannel.
+4. Inside `prepared.use { ... }`, submit the matching confirmation command with its session ID, expected revision, execution and evidence. On an uncertain reply, read the next revision and compare the transition, execution and evidence before proceeding. Do not treat a later Running state as this confirmation.
+5. Refresh after confirmation. Call `plane.open(prepared)` only for the matching Running revision. The preview takes ownership of the channel exactly once. The existing ID-based open overload is for workers attaching to an already confirmed execution. Close the preview, stop refreshing and close the window on handoff or shutdown.
+
+A false refresh or a null current view means no delivery. A thrown refresh error also clears the affected view. Discard stale work and reconcile with the authoritative session. Control events fence lower revisions. Binding revocation, loss of a lease and explicit invalidation discard in-flight reads. The registry is process-local and event delivery is asynchronous. For immediate suspension, invalidate the worker window directly and revoke the local source identity before acknowledging the change. Propagate invalidation to each worker that can serve the session. Close a window to prevent any future refresh.
+
+Frame admission and delivery perform local checks. StreamingSourceAuthorizer.resolve must use a current, bounded local identity lookup on this path. Never replay a stream, query a database or call a remote authorization service per frame. Treat returned controls as read-only. Frames, model payloads and channel handles stay out of control events.

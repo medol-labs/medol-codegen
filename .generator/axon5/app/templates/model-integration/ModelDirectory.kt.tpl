@@ -32,6 +32,17 @@ class ModelDirectory @EntityCreator constructor() {
     @EventSourcingHandler fun evolve(e: RemoteModelRevisionPublishedEvent) = apply { publishedModels.add(e.modelRevisionId) }
     @EventSourcingHandler fun evolve(e: RemoteModelRevisionRetiredEvent) = apply { publishedModels.remove(e.modelRevisionId) }
 
+<% if (streaming) { -%>
+    internal fun streamSnapshot(route: ModelStreamingRouteSnapshot) = ModelDirectory().also {
+        val model = model(route.modelRevisionId, false)
+        require(model.serviceRevisionId == route.serviceRevisionId)
+        it.services[route.serviceRevisionId] = service(route.serviceRevisionId, false)
+        it.models[route.modelRevisionId] = model
+        if (route.serviceRevisionId in publishedServices) it.publishedServices.add(route.serviceRevisionId)
+        if (route.modelRevisionId in publishedModels) it.publishedModels.add(route.modelRevisionId)
+    }
+
+<% } -%>
     fun publishedIds() = publishedModels.toList()
     fun newService(id: UUID) = require(id !in services) { "Service revision ID already used" }
     fun newModel(id: UUID) = require(id !in models) { "Model revision ID already used" }

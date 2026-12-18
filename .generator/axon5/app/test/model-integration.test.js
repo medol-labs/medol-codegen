@@ -183,12 +183,19 @@ test('stream frame runtime is local to managed sessions and does not generate pe
             events:[{name:'StreamingInferenceSessionCreated',fields:[{name:'sourceIdentity'}]}]});
     const plane = 'modelstreaminginference/runtime/StreamDataPlane.kt';
     const types = 'modelstreaminginference/runtime/StreamFrames.kt';
+    const contracts = ['StreamingInspection','StreamControlRegistry','StreamPreparation']
+        .map(name => 'modelstreaminginference/runtime/' + name + '.kt');
     const integrated = 'modelintegration/runtime/IntegratedStreamFrames.kt';
     writer.writeRuntime(g);
     assert.equal(g.files.has(plane),false);
+    for (const file of contracts) assert.equal(g.files.has(file), false);
     g.model.slices.push({context,name:'SwitchStreamingBinding'});
     writer.writeRuntime(g);
     assert.match(g.files.get(plane),/rules.requireDelivery/);
+    for (const file of contracts) assert.doesNotMatch(g.files.get(file), /modelintegration|modelRoute|RestController/);
+    assert.match(g.files.get(contracts[0]), /class StreamHistory/);
+    assert.match(g.files.get(contracts[1]), /class StreamControlWindow/);
+    assert.match(g.files.get(contracts[2]), /class PreparedStream/);
     assert.doesNotMatch(g.files.get(types),/modelintegration|@Command|@Event/);
     assert.doesNotMatch(g.files.get(plane),/SubmitFrameCommand|FrameProcessedEvent/);
     g.model.slices[0].events = [{name:'ModelServiceRevisionDefined',fields:[{name:'streamingTransport'}]}];
@@ -198,6 +205,8 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     directory.writeRuntime(g);
     writer.writeRuntime(g);
     assert.match(g.files.get(integrated),/routes.frozen/);
+    assert.match(g.files.get(integrated), /ModelStreamReadiness/);
+    assert.match(g.files.get(contracts[0]), /directory::streamSnapshot/);
     assert.match(g.files.get(types),/modelintegration.runtime.ModelDirectory/);
     delete g.model.modelIntegration.deployments[0].streaming;
     directory.writeRuntime(g);
@@ -205,5 +214,6 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     g.model.capabilityImports = [];
     writer.writeRuntime(g);
     assert.equal(g.files.has(plane),false);
+    for (const file of contracts) assert.equal(g.files.has(file), false);
     assert.equal(g.files.has(types),false);
 });

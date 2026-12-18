@@ -64,6 +64,8 @@ interface StreamFrameChannel : AutoCloseable {
 }
 
 interface StreamFrameProvider {
+    fun prepare(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): PreparedStreamChannel =
+        error("Provider has no verified preparation support")
     fun supports(providerKey: String, mode: StreamingExecutionMode): Boolean
     fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel
 }

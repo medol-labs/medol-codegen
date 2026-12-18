@@ -74,6 +74,17 @@ class SessionLease @EntityCreator constructor() {
             deadline = null
         }
     }
+<% if (managed) { -%>
+    internal fun snapshot() = SessionLease().also {
+        it.worker = worker
+        it.epoch = epoch
+        it.allocation = allocation
+        it.active = active
+        it.deadline = deadline
+        it.activity = activity
+        it.recovery = recovery
+    }
+<% } -%>
     fun requireActive(id: UUID?) {
         require(active && id != null && allocation == id && now() < requireNotNull(deadline)) { "No live stream allocation" }
     }

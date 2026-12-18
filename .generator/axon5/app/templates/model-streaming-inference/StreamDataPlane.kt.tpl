@@ -18,7 +18,36 @@ class StreamDataPlane(
     private val providers: List<StreamFrameProvider>, private val gateway: CommandGateway
 ) {
     private val active = ConcurrentHashMap<UUID, StreamPreview>()
-    private var stopping = false
+    @Volatile private var stopping = false
+
+    fun prepare(sessionId: UUID, execution: StreamExecutionIdentity, caller: UUID, source: StreamControlSource,
+                limits: StreamBufferLimits = StreamBufferLimits()): PreparedStream {
+        check(!stopping)
+        val control = requireNotNull(source.current(sessionId))
+        val s = control.session
+        require(s.sessionId == sessionId)
+        val target = PreparationTarget(control, execution, caller, source, limits)
+        target.verify(control, rules, null)
+        val provider = providers.single { it.supports(requireNotNull(s.providerKey), requireNotNull(s.executionMode)) }
+        val prepared = provider.prepare(control, execution, limits)
+        try {
+            check(!stopping)
+            target.verify(requireNotNull(source.current(sessionId)), rules, prepared.evidence)
+            return PreparedStream(target, prepared)
+        } catch (ex: Throwable) {
+            prepared.channel.close()
+            throw ex
+        }
+    }
+
+    @Synchronized
+    fun open(prepared: PreparedStream): StreamPreview = prepared.use {
+        val t = it.target
+        check(!stopping && !active.containsKey(t.sessionId))
+        val control = requireNotNull(t.source.current(t.sessionId))
+        t.verify(control, rules, it.evidence, running = true)
+        launch(t.sessionId, control, t.source, t.limits, it.take())
+    }
 
     // Only the trusted worker can open a channel. No frame command, projection or REST endpoint.
     @Synchronized
@@ -30,7 +59,11 @@ class StreamDataPlane(
         require(s.sessionId == sessionId && s.execution == execution && s.correlationMode == StreamCorrelationMode.PER_FRAME)
         rules.requireDelivery(s,control.lease,execution,caller,control.catalog)
         val provider = providers.single { it.supports(requireNotNull(s.providerKey),requireNotNull(s.executionMode)) }
-        val channel = provider.open(control,execution,limits)
+        return launch(sessionId, control, source, limits, provider.open(control,execution,limits))
+    }
+
+    private fun launch(sessionId: UUID, control: StreamControl, source: StreamControlSource,
+                       limits: StreamBufferLimits, channel: StreamFrameChannel): StreamPreview {
         try {
             val preview = StreamPreview(control,source,channel,rules,telemetry,limits,Clock.systemUTC(),
                 { gateway.send(it).resultMessage }, { active.remove(sessionId,it) })

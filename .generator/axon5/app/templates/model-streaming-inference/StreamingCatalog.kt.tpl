@@ -62,6 +62,11 @@ class StreamingCatalog @EntityCreator constructor() {
         removeActive(e.capabilityId,e.bindingId)
     }
 
+    // A worker needs only the revocation status of its pinned binding.
+    internal fun forDelivery(binding: UUID) = StreamingCatalog().also {
+        if (isRevoked(binding)) it.revoked.add(binding)
+    }
+
     fun isRevoked(id: UUID?) = id in revoked
     fun requireAllowed(id: UUID?) = require(id != null && !isRevoked(id)) { "Streaming revision revoked" }
 

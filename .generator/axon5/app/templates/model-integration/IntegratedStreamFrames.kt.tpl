@@ -16,18 +16,48 @@ interface NativeModelStreamAdapter : ModelServiceAdapter {
     fun openStream(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel
 }
 
+interface ModelStreamReadiness {
+    fun supports(route: ModelRoute): Boolean
+    fun prepare(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity,
+                channel: StreamFrameChannel): StreamExecutionEvidence
+}
+
 // One invocation per sampled frame. Directory credentials and target validation stay in ModelTransport.
 @Component
-class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val mapper: ObjectMapper) : StreamFrameProvider {
+class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val mapper: ObjectMapper,
+    private val readiness: List<ModelStreamReadiness> = emptyList()) : StreamFrameProvider {
     override fun supports(providerKey: String, mode: StreamingExecutionMode) =
         providerKey.startsWith("mi_stream_")
 
     override fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel {
+        require(control.session.execution == execution)
+        return connect(resolve(control),control,execution,limits)
+    }
+
+    override fun prepare(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): PreparedStreamChannel {
+        val route = resolve(control)
+        val probe = readiness.single { it.supports(route) }
+        val channel = connect(route,control,execution,limits)
+        try {
+            return PreparedStreamChannel(channel,probe.prepare(route,control,execution,channel))
+        } catch (ex: Throwable) {
+            channel.close()
+            throw ex
+        }
+    }
+
+    private fun resolve(control: StreamControl): ModelRoute {
         val s = control.session
         val snapshot = requireNotNull(s.modelRoute)
         val route = routes.frozen(requireNotNull(control.directory),snapshot)
         require(snapshot.routeDigest == s.routeDigest && snapshot.modelVersion == s.modelVersion)
-        require(s.execution == execution && s.providerKey == "mi_stream_" + snapshot.modelRevisionId.toString().replace("-",""))
+        require(s.providerKey == "mi_stream_" + snapshot.modelRevisionId.toString().replace("-",""))
+        return route
+    }
+
+    private fun connect(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel {
+        val s = control.session
+        val snapshot = requireNotNull(s.modelRoute)
         if (s.executionMode == StreamingExecutionMode.NATIVE_STREAM) {
             require(snapshot.submissionAction == STREAM)
             val adapter = requireNotNull(route.adapter as? NativeModelStreamAdapter) { "Missing native streaming adapter" }

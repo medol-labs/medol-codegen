@@ -15,6 +15,14 @@ function supervised(model) {
         e.name === 'StreamingInferenceSessionCreated' && e.fields?.some(f => f.name === 'sourceIdentity')));
 }
 
+const changes = [
+    'StreamingInferenceSessionCreated','SessionAllocationRequested','StreamingSessionReady',
+    'StreamingSessionStartRequested','StreamingSessionStarted','StreamingSessionPauseRequested',
+    'StreamingSessionPaused','StreamingSessionResumeRequested','StreamingSessionResumed',
+    'StreamReconnectionStarted','StreamReconnected','StreamingSessionStopRequested',
+    'StreamingSessionStopped','StreamingSessionFailed','StreamingSessionReleased'
+];
+
 function managed(model) {
     return supervised(model) && model.slices.some(s => s.context === context && s.name === 'SwitchStreamingBinding');
 }
@@ -22,11 +30,12 @@ function managed(model) {
 function writeRuntime(g) {
     const catalog = enabled(g.model);
     const sessions = catalog && g.model.slices.some(s => s.context === context && s.name === 'CreateStreamingInferenceSession');
-    const options = {managed:managed(g.model), supervised:supervised(g.model), sessions, allocations:allocations(g.model), rootPackage:g.model.rootPackage, integrated:!!require('./model-integration-writer').local(g.model)?.streaming};
+    const options = {changes, managed:managed(g.model), supervised:supervised(g.model), sessions, allocations:allocations(g.model), rootPackage:g.model.rootPackage, integrated:!!require('./model-integration-writer').local(g.model)?.streaming};
     const flow = options.integrated && g.model.slices.every(s => [context,'ModelIntegration'].includes(s.context));
     for (const [name, emit] of Object.entries({
         StreamingCatalog:catalog, StreamingCatalogTest:catalog, StreamingBindingFlowTest:catalog && flow,
-        StreamFrames:options.managed, StreamDataPlane:options.managed, StreamDataPlaneTest:options.managed,
+        StreamingInspection:options.managed, StreamControlRegistry:options.managed,
+        StreamPreparation:options.managed, StreamFrames:options.managed, StreamDataPlane:options.managed, StreamDataPlaneTest:options.managed,
         StreamResources:options.managed, StreamSupervision:options.supervised, StreamSupervisionTest:options.supervised,
         StreamingSessions:sessions, StreamLeases:options.allocations, StreamLeasesTest:options.allocations
     })) {

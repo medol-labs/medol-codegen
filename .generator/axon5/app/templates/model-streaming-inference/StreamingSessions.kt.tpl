@@ -51,6 +51,12 @@ class StreamingRequests @EntityCreator constructor() {
 
     @EventSourcingHandler fun evolve(e: StreamingInferenceSessionCreatedEvent) = apply { byCaller[e.callerScope] = e }
 
+<% if (managed) { -%>
+    internal fun creation(caller: UUID, requestId: UUID) = byCaller[caller]?.also {
+        check(it.requestId == requestId && it.callerScope == caller)
+    }
+
+<% } -%>
     fun previous(caller: UUID, command: CreateStreamingInferenceSessionCommand): CreateStreamingInferenceSessionCommand? {
         val previous = byCaller[caller] ?: return null
         require(previous.streamId == command.streamId && previous.capabilityId == command.capabilityId) {

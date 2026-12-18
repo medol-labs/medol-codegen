@@ -237,11 +237,32 @@ class ModelStreamingRoutesTest {
                 .evolve(StreamAllocationActivatedEvent(who.allocationId,id,caller,who.workerId,1))
             val current = StreamControlSource { StreamControl(state,lease,StreamingCatalog(),directory=directory) }
             val supervisor = StreamSupervision(listOf(StreamingSourceAuthorizer { _,_,_,_ -> source }),emptyList())
-            val provider = IntegratedStreamFrames(routes,mapper)
+            val probe = object : ModelStreamReadiness {
+                override fun supports(route: ModelRoute) = route.model.modelRevisionId == mid
+                override fun prepare(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity,
+                                     channel: StreamFrameChannel): StreamExecutionEvidence {
+                    assertEquals(who, execution)
+                    assertEquals(0, calls.get())
+                    return StreamExecutionEvidence(route.model.modelVersion,"contract",snapshot.routeDigest,true,null)
+                }
+            }
+            val provider = IntegratedStreamFrames(routes,mapper,listOf(probe))
             val gateway = Mockito.mock(org.axonframework.messaging.commandhandling.gateway.CommandGateway::class.java)
             val plane = StreamDataPlane(supervisor,StreamTelemetry(emptyList()),listOf(provider),gateway)
             val key = StreamFrameKey(id,source,who,1,"sample",java.time.Instant.now(),32,32)
-            plane.open(id,who,caller,current).use { preview ->
+            state.currentState = StreamingInferenceSessionStateEnum.Starting
+            state.controlRevision = 4
+            state.execution = null
+            state.warmupRequired = true
+            assertThrows<NoSuchElementException> {
+                IntegratedStreamFrames(routes,mapper).prepare(requireNotNull(current.current(id)),who,StreamBufferLimits())
+            }
+            val ready = plane.prepare(id,who,caller,current)
+            state.currentState = StreamingInferenceSessionStateEnum.Running
+            state.controlRevision = 5
+            state.execution = who
+            state.evidence = ready.evidence
+            plane.open(ready).use { preview ->
                 assertThrows<IllegalStateException> { plane.open(id,who,caller,current) }
                 assertEquals(FrameAdmission.ACCEPTED,preview.offer(StreamFrameEnvelope(key,json,"""{"intensity":73}""".toByteArray())))
                 val deadline = System.nanoTime() + 4_000_000_000L

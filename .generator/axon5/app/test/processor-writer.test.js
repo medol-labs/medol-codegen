@@ -92,10 +92,12 @@ test('scheduled processors filter candidates and advance beyond the first page',
         {name: 'itemId', type: 'UUID', cardinality: 'Single', idAttribute: true},
         {name: 'status', type: 'String', cardinality: 'Single'},
         {name: 'retryCount', type: 'Int', cardinality: 'Single'},
+        {name: 'attemptId', type: 'UUID', cardinality: 'Single', optional: true},
     ];
     const slice = {
         name: 'ProcessItem', title: 'Process Item', context: 'Operations',
-        commands: [{id: 'process-command', name: 'ProcessItem', title: 'Process Item', fields: [fields[0]]}],
+        commands: [{id: 'process-command', name: 'ProcessItem', title: 'Process Item', fields: [fields[0],
+            {name: 'attemptId', type: 'UUID', cardinality: 'Single', generated: true}]}],
         events: [],
         readmodels: [{id: 'items', name: 'Items', title: 'Items', fields}],
     };
@@ -116,6 +118,8 @@ test('scheduled processors filter candidates and advance beyond the first page',
         name: 'ProcessReadyItems', dependencies, metadata: {condition: 'status == READY && retryCount < 3'},
     });
 
+    assert.doesNotMatch(writes[0], /attemptId/, 'Never filter on or reuse the last generated ID');
+    slice.commands[0].fields[1].source = {from: ['Items.attemptId']};
     assert.match(writes[0], /Sort\.by\("itemId"\)/);
     assert.match(writes[0], /equals = "READY"/);
     assert.match(writes[0], /lessThan = 3/);
@@ -126,6 +130,7 @@ test('scheduled processors filter candidates and advance beyond the first page',
     writer._writeTodoProcessor(slice, {
         name: 'ProcessWaitingItems', dependencies, metadata: {condition: 'status == READY || status == WAITING'},
     });
+    assert.match(writes[1], /attemptId = todo\.attemptId!!/, 'Keep explicit source mappings');
     assert.doesNotMatch(writes[1], /equals = "(READY|WAITING)"/);
     assert.match(writes[1], /todo\.status == "READY" \|\| todo\.status == "WAITING"/);
 });

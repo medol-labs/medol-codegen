@@ -97,6 +97,9 @@ function dependency(processor, direction, elementType) {
 }
 
 function sourceFieldMatch(field, sourceFields, element, readModelSource = false) {
+    // A scheduled command generates its own value unless the model explicitly maps it.
+    // A same-named projection field may still be null or refer to a previous attempt.
+    if (readModelSource && field.generated && !field.source?.from?.length) return null;
     const elementName = element.name;
     const bound = readModelSource ? undefined : eventPaths(field.source, element);
     if (bound && !bound.length) return null;

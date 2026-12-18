@@ -6,7 +6,7 @@
 const YeomanGenerator = require('yeoman-generator');
 const Generator = YeomanGenerator.default ?? YeomanGenerator;
 const { loadGeneratorModel } = require('../../common/core/config-loader');
-const { generatorOutputRoot, loadMedolWorkspace } = require('../../common/core/medol-workspace');
+const { generatorConfig, generatorOutputRoot, loadMedolWorkspace } = require('../../common/core/medol-workspace');
 const { buildSimulationModel } = require('./simulation-model-builder');
 const { loadSimulationConfig } = require('./simulation-config');
 const { generateSimulationFiles, targets } = require('./simulation-generator');
@@ -56,7 +56,21 @@ module.exports = class extends Generator {
             this.log('Skipped simulation generation.');
             return;
         }
-        const simulationModel = buildSimulationModel(this.codegenModel, this.simulationConfig);
+        const mode = generatorConfig(this.workspace, 'simulation').mode ?? 'runtime';
+        if (!['drafts', 'runtime', 'all'].includes(mode)) throw new Error('Invalid simulation mode: ' + mode);
+        const includeAllSpecs = mode !== 'runtime';
+        const source = includeAllSpecs ? this.rawCodegenModel ?? this.codegenModel : this.codegenModel;
+        const simulationModel = buildSimulationModel(source, this.simulationConfig, {includeAllSpecs});
+        if (mode === 'drafts' || (mode === 'all' && this.answers.target === 'all')) {
+            const {draftCases, checkCases} = await import('./case-design.mjs');
+            const drafts = draftCases(simulationModel);
+            if (drafts.cases.length) checkCases(drafts, {draft: true, model: simulationModel});
+            this.fs.write(this.destinationPath('cases/generated/model-drafts.json'), JSON.stringify(drafts, null, 2) + '\n');
+            if (mode === 'drafts') {
+                this.fs.write(this.destinationPath('cases/generated/model-scenarios.json'), JSON.stringify(simulationModel, null, 2) + '\n');
+                return;
+            }
+        }
         const files = generateSimulationFiles(simulationModel, {
             target: this.answers.target,
             root: '.'

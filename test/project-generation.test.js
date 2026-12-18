@@ -7,6 +7,25 @@ const {plan, run, apply} = require('../.generator/common/core/project-generation
 const {spawnSync} = require('node:child_process');
 const {sha256} = require('../.generator/common/core/generation-provenance');
 
+test('workspace launcher uses pinned tools until explicit upgrade and mounts previews read-only', t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-'));
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    require('../.generator/common/core/workspace-templates').writeInitialWorkspaceFiles(root);
+    fs.writeFileSync(path.join(root, 'docker'), '#!/bin/sh\necho "$@"\n', {mode: 0o755});
+    fs.writeFileSync(path.join(root, '.medol/medol.lock'), JSON.stringify({
+        tools: {images: {generatorImage: 'generator:old', exporterImage: 'exporter:old'}}
+    }, null, 2));
+    const launch = (...args) => {
+        const result = spawnSync('./medol', args, {cwd: root, env: {...process.env, PATH: root + ':' + process.env.PATH}, encoding: 'utf8'});
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout;
+    };
+    assert.match(launch('doctor'), /workspace:ro generator:old gen doctor/);
+    assert.match(launch('export'), /workspace:rw exporter:old export/);
+    assert.match(launch('export', '--upgrade'), /medol-export:p1 export/);
+    assert.match(launch('upgrade', '--dry-run'), /workspace:ro medol-codegen:p1 gen upgrade --dry-run/);
+});
+
 function temp(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-test-'));
     t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
@@ -18,6 +37,42 @@ function write(dir, name, text) {
     fs.mkdirSync(path.dirname(file), {recursive: true});
     fs.writeFileSync(file, text);
 }
+
+test('requirements and simulation drafts share spec IDs and preserve authored cases', async t => {
+    const root = temp(t);
+    const cli = path.resolve(__dirname, '../gen.sh');
+    const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+    write(root, '.medol/medol.yml', 'generators:\n  docs:\n    mode: requirements\n  simulation:\n    mode: drafts\n');
+    write(root, '.medol/source.medol', 'source');
+    write(root, 'simulation.config.json', '{"maxScenarios":1}');
+    write(root, 'simulation/cases/approved/manual.json', 'unchanged');
+    const command = {id: 'command-1', title: 'Place Order', name: 'PlaceOrder', type: 'COMMAND', fields: []};
+    const specs = ['a', 'b'].map(id => ({id, title: 'Invalid order', when: [command],
+        then: {title: 'Rejected', outcome: 'REJECT', description: 'Invalid quantity'}}));
+    const model = {
+        domain: 'Orders', contexts: [{name: 'Sales'}], slices: [{id: 'slice-1', context: 'Sales', name: 'PlaceOrder',
+            title: 'Place Order', commands: [command], specifications: specs}],
+        metadata: {schemaVersion: 1, medolVersion: '1.0.0', exporterSha256: sha256('tool'),
+            source: {sha256: sha256('source')}, dependencies: {'.medol/source.medol': sha256('source')}}
+    };
+    write(root, '.medol/codegen-model.json', JSON.stringify(model));
+    run(root, 'generate', false, cli);
+    const file = 'simulation/cases/generated/model-drafts.json';
+    const drafts = JSON.parse(read(file));
+    const scenarios = JSON.parse(read('simulation/cases/generated/model-scenarios.json'));
+    const {checkCases} = await import('../.generator/simulation/app/case-design.mjs');
+    checkCases(drafts, {draft: true, model: scenarios});
+    assert.throws(() => checkCases(drafts), /approval/);
+    const explicit = drafts.cases.filter(item => item.sourceSpecificationId);
+    assert.deepEqual(explicit.map(item => item.sourceSpecificationId), ['a', 'b']);
+    assert.equal(explicit[0].assertions[0].reason, 'Invalid quantity');
+    assert.match(read('docs/generated/requirements.md'), /Invalid order \(b\)/);
+    assert.equal(read('simulation/cases/approved/manual.json'), 'unchanged');
+    assert.equal(fs.existsSync(path.join(root, 'simulation/src')), false);
+    run(root, 'doctor', false, cli);
+    write(root, file, '{}');
+    assert.throws(() => run(root, 'doctor', false, cli), /Drift/);
+});
 
 test('protect extensions, detect drift and stale generated files', t => {
     const root = temp(t);

@@ -20,7 +20,7 @@ const DEFAULT_MAX_DEPTH = 8;
 const DEFAULT_MAX_SCENARIOS = 80;
 const DEFAULT_SEED = 1001;
 
-function buildSimulationModel(source = {}, config = {}) {
+function buildSimulationModel(source = {}, config = {}, {includeAllSpecs = false} = {}) {
     const simulationConfig = config.simulation ?? config ?? {};
     const graph = buildSimulationGraph(source);
     const maxDepth = positiveNumber(simulationConfig.maxDepth, DEFAULT_MAX_DEPTH);
@@ -31,9 +31,10 @@ function buildSimulationModel(source = {}, config = {}) {
         maxScenarios,
         defaultSeed
     });
-    const specificationScenarios = buildSpecificationScenarios(source, graph, defaultSeed);
-    const scenarios = withUniqueScenarioClasses([...flowScenarios, ...specificationScenarios])
-        .slice(0, maxScenarios);
+    const specificationScenarios = buildSpecificationScenarios(source, graph, defaultSeed, includeAllSpecs);
+    const scenarios = includeAllSpecs
+        ? withUniqueScenarioClasses([...flowScenarios.slice(0, maxScenarios), ...specificationScenarios])
+        : withUniqueScenarioClasses([...flowScenarios, ...specificationScenarios]).slice(0, maxScenarios);
 
     return {
         version: 'medol.simulation/v1',
@@ -364,7 +365,7 @@ function constantSource(value, reason) {
     };
 }
 
-function buildSpecificationScenarios(source, graph, defaultSeed) {
+function buildSpecificationScenarios(source, graph, defaultSeed, includeAllSpecs) {
     const scenarios = [];
     (source.slices ?? []).forEach((slice) => {
         (slice.specifications ?? []).forEach((specification, index) => {
@@ -420,10 +421,12 @@ function buildSpecificationScenarios(source, graph, defaultSeed) {
             });
 
             scenarios.push({
-                id: kebab(specification.title ?? specification.specification ?? `${slice.title}-specification-${index + 1}`),
+                id: includeAllSpecs && specification.id ? 'spec-' + kebab(specification.id)
+                    : kebab(specification.title ?? specification.specification ?? `${slice.title}-specification-${index + 1}`),
                 className: `${pascal(specification.title ?? specification.specification ?? `${slice.title}Specification${index + 1}`)}Scenario`,
                 name: cleanTitle(specification.title ?? specification.specification ?? `${slice.title} Specification`),
                 kind: 'SPECIFICATION',
+                ...(includeAllSpecs ? {sourceSliceId: slice.id, sourceSpecificationId: specification.id} : {}),
                 context: slice.context ?? slice.chapter ?? 'EventModel',
                 given,
                 steps,

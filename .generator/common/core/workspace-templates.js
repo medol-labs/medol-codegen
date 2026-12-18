@@ -9,6 +9,7 @@ const path = require('path');
 const TEMPLATE_ROOT = path.join(__dirname, '..', 'templates', 'workspace');
 
 const INITIAL_WORKSPACE_FILES = [
+    ['medol', 'medol.tpl'],
     ['.medol/medol.yml', 'medol.yml.tpl'],
     ['operations/config/dev.private.example.yml', 'operations.private.example.yml.tpl'],
     ['README.md', 'README.md.tpl'],
@@ -36,6 +37,7 @@ function writeInitialWorkspaceFiles(root, options = {}) {
             }
             fs.mkdirSync(path.dirname(destination), { recursive: true });
             fs.writeFileSync(destination, content);
+            if (file === 'medol') fs.chmodSync(destination, 0o755);
             console.error(`Wrote ${destination}`);
         }
     });

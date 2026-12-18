@@ -79,6 +79,7 @@ export function draftCases(model) {
   return {schemaVersion: 2, cases: (model.scenarios || []).map(scenario => ({
     ...newCase(scenario.id, 'model'), title: scenario.name || scenario.id,
     sourceScenarioId: scenario.id, sourceFingerprint: hash(scenario),
+    ...(scenario.sourceSpecificationId ? {sourceSliceId: scenario.sourceSliceId, sourceSpecificationId: scenario.sourceSpecificationId} : {}),
     prerequisites: scenario.given || [],
     steps: (scenario.steps || []).map((s, i) => ({...s, id: s.id || `step-${i + 1}`,
       type: s.execution === 'AUTOMATIC' ? 'await-event' : 'command'})),

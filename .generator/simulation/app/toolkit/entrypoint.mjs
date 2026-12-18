@@ -9,7 +9,10 @@ export function initializeWorkspace(source, destination, manifest) {
     for (const [file, digest] of Object.entries(manifest.files)) {
         if (createHash('sha256').update(readFileSync(resolve(source, file))).digest('hex') !== digest) throw new Error('Embedded project checksum mismatch: ' + file);
     }
-    cpSync(source, destination, {recursive: true, errorOnExist: true, force: false});
+    // The empty mount point already exists; only its children must be new.
+    for (const name of readdirSync(source)) {
+        cpSync(resolve(source, name), resolve(destination, name), {recursive: true, errorOnExist: true, force: false});
+    }
     writeFileSync(resolve(destination, '.simulation-toolkit.json'), JSON.stringify(manifest, null, 2) + '\n', {flag: 'wx', mode: 0o600});
 }
 

@@ -30,6 +30,7 @@ function ownership(name, overrides) {
         if (name === prefix || name.startsWith(prefix + '/')) return kind;
     }
     if (/(^|\/)(domain|infrastructure)\//.test(name) && name.includes('/kotlin/') && !name.includes('/context/') && !name.includes('shared-kernel/')) return 'scaffold';
+    if (/(^|\/)cases\/generated\/model-(drafts|scenarios)\.json$/.test(name)) return 'generated';
     if (/(^|\/)(AGENTS\.md|application-infrastructure\.ya?ml|\.gitkeep)$/.test(name) || /(^|\/)simulation\/(cases|data|pipelines)\//.test(name)) return 'scaffold';
     if (/(^|\/)(pom\.xml|package\.json|.*\.ya?ml|README\.md)$/.test(name)) return 'managed';
     return 'generated';
@@ -183,14 +184,24 @@ function run(root, action, dry, cli, only) {
     const raw = JSON.parse(fs.readFileSync(model));
     const meta = validateModelSource(raw, model);
     if (!meta || !/^[a-f0-9]{64}$/.test(raw.metadata.exporterSha256)) throw new Error('Run MEDOL project export first');
+    const workspace = loadMedolWorkspace(root, {medolConfig: inputs[0]});
+    const images = workspace.config.toolchain;
+    if (images) {
+        for (const key of ['editorImage', 'exporterImage', 'generatorImage']) {
+            const image = images[key];
+            if (typeof image !== 'string' || !/^[a-z0-9][\w./:-]*(?:@sha256:[a-f0-9]{64}|:[\w.-]+)$/.test(image) || image.endsWith(':latest')) {
+                throw new Error('Expected an explicit non-latest image tag or digest for toolchain.' + key);
+            }
+        }
+    }
     const tools = {medol: meta.medolVersion, exporter: raw.metadata.exporterSha256,
+        ...(images ? {images: {editorImage: images.editorImage, exporterImage: images.exporterImage, generatorImage: images.generatorImage}} : {}),
         schema: meta.schemaVersion, generator: require('../../package.json').version,
         sha256: sha256(generatorHash() + sha256(fs.readFileSync(cli)))};
     const changed = old && JSON.stringify(old.tools) !== JSON.stringify(tools);
     const review = adopting ? adoption(root, action, tools, safe) : null;
     console.log(JSON.stringify({tools, previous: old?.tools, locked: !!old, changed: !!changed}));
     if (changed && action !== 'upgrade') throw new Error('Toolchain changed. Preview gen upgrade --dry-run first.');
-    const workspace = loadMedolWorkspace(root, {medolConfig: inputs[0]});
     const overrides = Object.entries(workspace.config.ownership ?? {}).sort(([a], [b]) => b.length - a.length);
     for (const [prefix, kind] of overrides) {
         safe(root, prefix);

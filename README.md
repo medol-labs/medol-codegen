@@ -2,6 +2,70 @@
 
 ## Locked project workflow
 
+New workspaces include an executable `./medol`. For an existing project copy
+`.generator/common/templates/workspace/medol.tpl` to `medol` at its root,
+run `chmod +x medol` and add the toolchain block below. Build the local
+generator with `docker build -f Dockerfile.codegen -t medol-codegen:p1 .`
+and build the MEDOL project and exporter images as documented in MEDOL.
+Use plain, unquoted image references, preferably registry digests for CI.
+Local development tags are mutable and cannot reproduce an overwritten image.
+
+```yaml
+toolchain:
+  editorImage: medol-project:p1
+  exporterImage: medol-export:p1
+  generatorImage: medol-codegen:p1
+```
+
+From the trusted project root run `./medol validate` then `./medol export`.
+Use `./medol adopt` for existing files (review below), or `./medol generate`
+for new projects. The launcher accepts the same generator arguments as
+`gen` below. Normal commands prefer the lock. To upgrade on a clean branch,
+edit the configured references, run `./medol export --upgrade` (writes the
+candidate export), `./medol upgrade --dry-run`, then `./medol upgrade` and
+`./medol doctor`. The preview does not roll back a prior export.
+
+### Optional project deliverables
+
+Enable either target under the existing `generators` key in `.medol/medol.yml`.
+The launcher and the generator use the same exported model; neither needs a
+running studio or a SQLite workspace. Keep reviewed artifacts with the project.
+
+```yaml
+generators:
+  docs:
+    enabled: true
+    mode: requirements
+    language: zh-CN
+    output: .
+  simulation:
+    enabled: true
+    mode: drafts
+    output: simulation
+```
+
+When adding targets to an existing lock, follow the full upgrade procedure
+above. Review all proposed changes, especially when narrowing a previous
+full target. After that, refresh independently with
+`./medol generate --target docs` or `./medol generate --target simulation`.
+
+- Docs: `requirements` generates `docs/generated/requirements.md` and JSON
+  with slice IDs, actors, commands, event alternatives, queries, automation
+  and explicit acceptance specifications. `engineering` (legacy default)
+  generates the engineering design. `all` generates both. Write additional
+  content outside the generated directory.
+- Simulation: `drafts` writes only `cases/generated/model-drafts.json` and
+  `cases/generated/model-scenarios.json` under the output directory. `runtime`
+  retains the previous generator behavior. `all` also generates drafts and
+  uses the runtime's `simulation-model.json` as their scenario source.
+  In draft-enabled modes the flow limit does not truncate explicit specs.
+  Check sourceSpecificationId against the requirements. Flow candidates are
+  inferred, not acceptance criteria. Copy candidates for review; never edit
+  the generated files. Resolve review issues and approve separately before
+  adding cases to the project's approved catalog. Generation does not run tests.
+
+### Application targets
+
 Export the project's `.medol/source.medol` using MEDOL project export. Set up
 `.medol/medol.yml` in the business repository, for example:
 

@@ -93,6 +93,8 @@ function main() {
   }
 
   const root = process.cwd();
+  if (fs.existsSync(path.join(root, '.medol/adoption/review.json'))) throw new Error('Adoption review in progress');
+  if (fs.existsSync(path.join(root, '.medol/medol.lock'))) throw new Error('Locked project: init is disabled');
   const medolDirectory = path.join(root, ".medol");
   fs.mkdirSync(medolDirectory, { recursive: true });
 

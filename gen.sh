@@ -57,6 +57,31 @@ function resolveGeneratorPath(value) {
 
 async function main() {
   const input = process.argv.slice(2);
+  if (input[0] === 'adopt') {
+    const flags = input.slice(1);
+    if (flags.some(flag => !['--apply', '--dry-run', '--refresh'].includes(flag))
+        || (flags.includes('--refresh') && flags.includes('--apply'))) {
+      throw new Error('Expected gen adopt [--refresh | --apply] [--dry-run]');
+    }
+    const action = flags.includes('--apply') ? 'adopt-apply' : flags.includes('--refresh') ? 'adopt-refresh' : 'adopt';
+    return require(path.join(generatorRoot, 'common/core/project-generation')).run(
+      process.cwd(), action, flags.includes('--dry-run'), __filename
+    );
+  }
+  if (['generate', 'upgrade', 'doctor'].includes(input[0])) {
+    const action = input.shift();
+    const { options, positionals } = parseArgs(input);
+    if (positionals.length || Object.keys(options).some(key => !['dryRun', 'target'].includes(key))
+        || (options.dryRun !== undefined && options.dryRun !== true)
+        || (options.target !== undefined && !/^[a-z][a-z0-9]*$/.test(options.target))) {
+      throw new Error('Expected [--dry-run] [--target name]');
+    }
+    return require(path.join(generatorRoot, 'common/core/project-generation')).run(
+      process.cwd(), action, !!options.dryRun, __filename, options.target
+    );
+  }
+  if (fs.existsSync('.medol/medol.lock')) throw new Error('Locked project: use gen generate or gen upgrade');
+  if (fs.existsSync('.medol/adoption/review.json')) throw new Error('Adoption review in progress');
   const target = input[0] && isPathLike(input[0])
     ? resolveGeneratorPath(input.shift())
     : path.join(generatorRoot, "app", "index.js");

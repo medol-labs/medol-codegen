@@ -1,5 +1,111 @@
 # medol-codegen
 
+## Locked project workflow
+
+Export the project's `.medol/source.medol` using MEDOL project export. Set up
+`.medol/medol.yml` in the business repository, for example:
+
+```yaml
+generators:
+  axon5:
+    output: backend
+  refine:
+    output: console
+  simulation:
+    output: simulation
+ownership:
+  console/src/extensions: custom
+  simulation/pipelines: scaffold
+  backend/pom.xml: managed
+```
+
+Run in the generator container with the trusted project mounted at /workspace:
+
+```sh
+gen generate --dry-run
+gen generate
+gen doctor
+# After initial generation, refresh one configured target:
+gen generate --target refine
+gen doctor --target refine
+# After intentionally changing exporter or generator builds:
+gen upgrade --dry-run
+gen upgrade
+gen doctor
+```
+
+Use a clean Git branch. Commit the source, configuration, export, generated changes,
+`.medol/medol.lock` (v2) and `.medol/baselines/<target>.json` together.
+Legacy v1 locks have no target attribution: archive them outside the project and review
+a first-generation preview. Existing release provenance under `.medol/generation/` is separate.
+The lock detects tool changes by version and content digest;
+it does not download tooling. Keep the matching images available.
+Each selected target renders in its own temporary directory. Tool upgrades and
+target-set changes require a full run. A partial refresh does not advance other
+baselines: run full doctor before release. Use Node 24 locally or the codegen image.
+Project export must include the import graph. Re-export after editing imported files.
+Each generator can declare additional required and optional files in
+`app/project-inputs.js`. Input paths are relative to the project root.
+Set `environment` under operations or docs (default dev) and `frontendApp` under
+refine (default all). Stale translation bundles are rejected unless you explicitly
+opt out of translations with top-level `skipTranslations: true`.
+
+### Adopting an existing project
+
+Start on a clean branch without a lock. Export the current local model first. Use
+the same generator build and settings throughout the review. All configured targets
+are reviewed together; this is not a partial update.
+
+```sh
+gen adopt --dry-run       # counts only, writes nothing
+gen adopt                 # create the local review, or check an existing review
+# Inspect .medol/adoption/review.json and its relative diff/*.patch files.
+# Edit only the decision field on each conflict.
+gen adopt --apply --dry-run
+gen adopt --apply
+gen doctor
+```
+
+Identical outputs join the baseline without a rewrite. Missing outputs appear in
+each target's create list. Existing scaffolds, configured custom paths and unrelated
+project files are left alone. No existing file is deleted during adoption. A patch
+shows local content on the left and the proposed generator output on the right.
+Review binary changes in a separate clean generation. Do not commit or distribute
+the local review directory: patches may contain private source. It has its own
+ignore file.
+
+| Decision | At adoption | Subsequent generation |
+| --- | --- | --- |
+| `null` | Blocks application | No baseline written |
+| `replace` | Install the reviewed output | Normal generated or managed file |
+| `keep` | Preserve the local file and track both hashes | Block if either side changes; matching versions rejoin normal tracking |
+| `custom` | Preserve the local file | Project owns it, no overwrite or drift check |
+
+Use `keep` for a reviewed divergence, not as an automatic choice for all files.
+To resolve a later keep conflict, align the versions through the model or template,
+move custom logic into an extension, or assign the specific path to custom ownership
+in medol.yml. There is no implicit merge or bulk force option.
+
+Application re-renders every target and checks the toolchain, inputs, candidate
+snapshot, current files and conflict list. A stale plan blocks writes. After
+intentional changes, run `gen adopt --refresh` to start a fresh review; this resets
+decisions. Commit the audit receipt `.medol/adoption.json`, lock, baselines and
+reviewed project changes together. The receipt records choices and hashes, not
+full source. It is a local decision log, not a signed approval.
+
+### Ownership
+
+Equal files are adopted on first generation. Different existing files block writing.
+Longest matching project-relative ownership prefix wins. Custom paths are untouched,
+scaffolds are created once, managed files update only from an unchanged baseline and
+require review for removal. Other generated files are removed when obsolete and unmodified.
+No automatic three-way merges. Conflicts stop the plan before applying it. Writes are
+atomic per file; caught write errors restore prior file contents in reverse order.
+The in-memory rollback does not survive process termination. Avoid concurrent edits.
+If a process crashes, inspect Git status and verify no writer is active before removing
+the empty `.medol/generating` directory. Legacy init, update writes and partial gen
+invocations are blocked in locked projects.
+
 `medol-codegen` is the custom Yeoman-based generator used by the MEDOL
 pipeline. It generates Axon/Axon 5 Kotlin/Spring Boot backends, Refine
 frontends, operations assets, and simulation artifacts from MEDOL's

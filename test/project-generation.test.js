@@ -1,0 +1,210 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const {plan, run, apply} = require('../.generator/common/core/project-generation');
+const {spawnSync} = require('node:child_process');
+const {sha256} = require('../.generator/common/core/generation-provenance');
+
+function temp(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-test-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    return dir;
+}
+
+function write(dir, name, text) {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, text);
+}
+
+test('protect extensions, detect drift and stale generated files', t => {
+    const root = temp(t);
+    const stage = temp(t);
+    const component = 'src/main/kotlin/org/domain/Override.kt';
+    for (const name of [component, 'pom.xml', 'context/A.kt', 'custom/index.ts']) {
+        write(root, name, 'local');
+        write(stage, name, 'new');
+    }
+    const prior = {'context/A.kt': {sha256: sha256('old')}};
+    assert.deepEqual(plan(root, stage, prior).changes.map(c => c.action), ['conflict', 'conflict']);
+    fs.unlinkSync(path.join(stage, 'context/A.kt'));
+    assert.equal(plan(root, stage, prior).changes[0].action, 'conflict');
+    write(root, 'context/A.kt', 'old');
+    assert.equal(plan(root, stage, prior).changes[0].action, 'delete');
+    assert.throws(() => plan(root, stage, {'../unsafe': {}}), /Invalid project path/);
+    fs.symlinkSync(stage, path.join(root, 'linked'));
+    assert.throws(() => plan(root, stage, {'linked/file': {}}), /Symlink/);
+});
+
+function legacyProject(t) {
+    const root = temp(t);
+    const cli = path.join(temp(t), 'writer.js');
+    const execute = (action, dry = false) => run(root, action, dry, cli);
+    write(root, '.medol/source.medol', 'source');
+    write(root, '.medol/medol.yml', 'generators:\n  simulation:\n    output: simulation\n');
+    write(root, '.medol/codegen-model.json', JSON.stringify({metadata: {
+        schemaVersion: 1, medolVersion: '1.0.0', exporterSha256: sha256('tool'), source: {sha256: sha256('source')},
+        dependencies: {'.medol/source.medol': sha256('source')}
+    }}));
+    for (const name of ['keep.txt', 'replace.txt', 'custom.txt']) write(root, name, 'local');
+    write(root, 'same.txt', 'same');
+    write(root, 'manual.txt', 'manual');
+    fs.writeFileSync(cli, `
+        const fs = require('node:fs');
+        const output = fs.existsSync('simulation.config.json') ? 'updated' : 'next';
+        for (const name of ['keep.txt', 'replace.txt', 'custom.txt', 'created.txt']) fs.writeFileSync(name, output);
+        fs.writeFileSync('same.txt', 'same');
+        fs.mkdirSync('.medol/generation');
+        fs.writeFileSync('.medol/generation/test.json', JSON.stringify({generatedAt: new Date().toISOString()}));
+    `);
+    const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+    const file = '.medol/adoption/review.json';
+    const review = () => JSON.parse(read(file));
+    const approve = () => {
+        const draft = review();
+        for (const item of draft.conflicts) item.decision = item.name.split('.')[0];
+        write(root, file, JSON.stringify(draft));
+    };
+    return {root, execute, read, file, review, approve};
+}
+
+test('adoption requires explicit decisions, preserves ownership and does not touch unrelated files', t => {
+    const {root, execute, read, file, review, approve} = legacyProject(t);
+    execute('adopt', true);
+    assert.ok(!fs.existsSync(path.join(root, file)));
+    execute('adopt');
+    assert.equal(review().targets.simulation.identical, 1);
+    assert.equal(review().conflicts.length, 3);
+    assert.match(read('.medol/adoption/' + review().conflicts[0].diff), /-local/);
+    assert.throws(() => execute('adopt-apply'), /Unresolved/);
+    assert.throws(() => execute('generate'), /review in progress/);
+    approve();
+    execute('adopt');
+    execute('adopt-apply', true);
+    assert.equal(read('replace.txt'), 'local');
+    assert.ok(!fs.existsSync(path.join(root, 'created.txt')));
+    assert.ok(!fs.existsSync(path.join(root, '.medol/medol.lock')));
+    execute('adopt-apply');
+    assert.equal(read('replace.txt'), 'next');
+    assert.equal(read('created.txt'), 'next');
+    assert.equal(read('keep.txt'), 'local');
+    assert.equal(read('manual.txt'), 'manual');
+    assert.equal(JSON.parse(read('.medol/adoption.json')).decisions.length, 3);
+    assert.throws(() => execute('adopt'), /unlocked/);
+    write(root, 'custom.txt', 'mine');
+    execute('generate');
+    execute('doctor');
+    assert.equal(read('custom.txt'), 'mine');
+    write(root, 'simulation.config.json', '{}');
+    assert.throws(() => execute('generate'), /Conflicts/);
+    assert.equal(read('keep.txt'), 'local');
+    assert.equal(read('replace.txt'), 'next');
+});
+
+test('stale or edited review never authorizes a write; refresh resets decisions', t => {
+    const {root, execute, read, file, review, approve} = legacyProject(t);
+    execute('adopt');
+    approve();
+    write(root, file, JSON.stringify({...review(), conflicts: []}));
+    assert.throws(() => execute('adopt-apply'), /Stale/);
+    execute('adopt-refresh');
+    assert.ok(review().conflicts.every(item => item.decision === null));
+    approve();
+    write(root, 'replace.txt', 'later');
+    assert.throws(() => execute('adopt-apply'), /Stale/);
+    assert.equal(read('replace.txt'), 'later');
+    execute('adopt-refresh');
+    approve();
+    write(root, 'simulation.config.json', '{}');
+    assert.throws(() => execute('adopt-apply'), /Stale/);
+    assert.ok(!fs.existsSync(path.join(root, '.medol/medol.lock')));
+});
+
+test('per-target inputs and independent regeneration', t => {
+    const root = temp(t);
+    const cli = path.join(temp(t), 'writer.js');
+    write(root, '.medol/source.medol', 'source');
+    write(root, '.medol/codegen-model.json', JSON.stringify({metadata: {
+        schemaVersion: 1, medolVersion: '1.0.0', exporterSha256: sha256('tool'), source: {sha256: sha256('source')},
+        dependencies: {'.medol/source.medol': sha256('source')}
+    }}));
+    write(root, '.medol/medol.yml', 'generators:\n  axon5:\n    dictionarySeed: seeds/data.json\n  simulation:\n    output: simulation\n');
+    write(root, 'seeds/data.json', 'one');
+    write(root, 'simulation.config.json', 'two');
+    fs.writeFileSync(cli, `
+        const fs = require('node:fs');
+        const target = process.argv[3];
+        fs.writeFileSync(target + '.out', fs.readFileSync(target === 'axon5' ? 'seeds/data.json' : 'simulation.config.json'));
+    `);
+    run(root, 'generate', false, cli);
+    const before = fs.readFileSync(path.join(root, '.medol/baselines/axon5.json'));
+    write(root, 'simulation.config.json', 'three');
+    assert.throws(() => run(root, 'doctor', false, cli), /Inputs changed: simulation/);
+    run(root, 'generate', false, cli, 'simulation');
+    assert.deepEqual(fs.readFileSync(path.join(root, '.medol/baselines/axon5.json')), before);
+    assert.equal(fs.readFileSync(path.join(root, 'simulation.out'), 'utf8'), 'three');
+    run(root, 'doctor', false, cli);
+});
+
+test('generation, drift, pinned upgrades and previews', t => {
+    const root = temp(t);
+    const cli = path.join(temp(t), 'writer.js');
+    const execute = (action, dry = false) => run(root, action, dry, cli);
+    write(root, '.medol/source.medol', 'source');
+    write(root, '.medol/medol.yml', 'generators:\n  simulation:\n    output: simulation\n');
+    write(root, '.medol/codegen-model.json', JSON.stringify({metadata: {
+        schemaVersion: 1, medolVersion: '1.0.0', exporterSha256: sha256('exporter'), source: {sha256: sha256('source')},
+        dependencies: {'.medol/source.medol': sha256('source'), '.medol/part.medol': sha256('part')}
+    }}));
+    write(root, '.medol/part.medol', 'part');
+    const lock = path.join(root, '.medol/medol.lock');
+    const writer = value => fs.writeFileSync(cli, "require('node:fs').writeFileSync('result', '" + value + "')");
+    writer('one');
+    execute('generate', true);
+    assert.deepEqual(fs.readdirSync(root), ['.medol']);
+    execute('generate');
+    execute('doctor');
+    const initial = fs.readFileSync(lock, 'utf8');
+    assert.equal(JSON.parse(initial).files, undefined);
+    assert.ok(fs.existsSync(path.join(root, '.medol/baselines/simulation.json')));
+    write(root, '.medol/part.medol', 'changed');
+    assert.throws(() => execute('doctor'), /dependency/);
+    assert.throws(() => execute('generate', true), /dependency/);
+    write(root, '.medol/part.medol', 'part');
+    execute('generate');
+    assert.equal(fs.readFileSync(lock, 'utf8'), initial);
+    writer('two');
+    assert.throws(() => execute('generate'), /Toolchain changed/);
+    execute('upgrade', true);
+    assert.equal(fs.readFileSync(lock, 'utf8'), initial);
+    execute('upgrade');
+    assert.equal(fs.readFileSync(path.join(root, 'result'), 'utf8'), 'two');
+    write(root, 'result', 'manual');
+    assert.throws(() => execute('doctor'), /Drift/);
+    assert.throws(() => execute('generate'), /Conflicts/);
+    write(root, '.medol/source.medol', 'edited');
+    assert.throws(() => execute('generate'), /SHA-256/);
+});
+
+test('late failures restore updates, creates and deletes', t => {
+    const root = temp(t);
+    write(root, '.medol/medol.lock', 'locked');
+    write(root, 'updated', 'one');
+    write(root, 'deleted', 'two');
+    assert.throws(() => apply(root, [
+        {name: 'updated', current: sha256('one'), content: 'changed'},
+        {name: 'deleted', current: sha256('two')},
+        {name: 'created', current: null, content: 'created'},
+        {name: '.medol/medol.lock', current: null, content: 'new'}
+    ]), /Concurrent/);
+    assert.equal(fs.readFileSync(path.join(root, 'updated'), 'utf8'), 'one');
+    assert.equal(fs.readFileSync(path.join(root, 'deleted'), 'utf8'), 'two');
+    assert.deepEqual(fs.readdirSync(root).sort(), ['.medol', 'deleted', 'updated']);
+    for (const [script, ...args] of [['init-workspace.js', '--force', '--skip-update'], ['gen.sh', '--generator', 'refine'], ['update-codegen-model.js']]) {
+        const result = spawnSync(process.execPath, [path.resolve(__dirname, '..', script), ...args], {cwd: root, encoding: 'utf8'});
+        assert.match(result.stderr, /Locked project/);
+    }
+    assert.deepEqual(fs.readdirSync(path.join(root, '.medol')), ['medol.lock']);
+});

@@ -31,6 +31,11 @@ import { cn } from "@/lib/utils";
 
 type UseSelectParams = NonNullable<Parameters<typeof useSelect>[0]>;
 
+type OptionFilter = (resource: string, prefix?: string) => ((record: BaseRecord) => boolean) | undefined;
+const useOptionFilter = import.meta.glob<{ default: OptionFilter }>(
+  "/src/domain/*-option-filter.ts", { eager: true },
+)["/src/domain/resource-option-filter.ts"]?.default ?? (() => undefined);
+
 type ResourceSelectOption = {
   value: string | number;
   label: React.ReactNode;
@@ -263,7 +268,7 @@ export const ResourceSelect = React.forwardRef<
       meta,
       queryOptions,
     });
-    const options = select.options ?? [];
+    const accept = useOptionFilter(resource, optionI18nPrefix);
     const loading = isLoadingSelect(select);
     const records = (
       (select as { query?: { data?: { data?: BaseRecord[] } } }).query?.data
@@ -282,6 +287,11 @@ export const ResourceSelect = React.forwardRef<
       });
       return next;
     }, [records, optionValue]);
+    const options = (select.options ?? []).filter(option => {
+      if (!accept) return true;
+      const record = recordsByValue.get(String(option.value));
+      return !!record && accept(record);
+    });
     const trigger = (
       <SelectTrigger
         {...triggerProps}

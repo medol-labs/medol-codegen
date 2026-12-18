@@ -36,7 +36,7 @@ if (command === 'dependencies' && !options.kubeconfig) throw new Error('dependen
 if (options['dry-run']) {
     console.log(JSON.stringify({command, mode: config.mode, version: config.version,
         context: options.context, kubeconfig: options.kubeconfig,
-        endpoint: `https://${config.hostname}${config.mode === 'docker' ? ':' + config.httpsPort : ''}`,
+        endpoint: `https://${config.hostname}${config.httpsPort === 443 ? '' : ':' + config.httpsPort}`,
         namespace: 'cattle-system', managementSite: config.site,
         ...(command === 'install' ? {chart: 'rancher', chartVersion: config.version.slice(1), values: 'values.yaml',
             caFile: options['ca-file'], certFile: options['cert-file'], keyFile: options['key-file']} : {}),
@@ -177,9 +177,9 @@ async function checkHttps() {
     for (const resource of ['/healthz', '/']) {
         await new Promise((resolve, reject) => {
             const req = https.get({hostname: config.mode === 'docker' ? '127.0.0.1' : config.hostname,
-                port: config.mode === 'docker' ? config.httpsPort : 443, servername: config.hostname,
+                port: config.httpsPort, servername: config.hostname,
                 ...(caFile ? {ca: fs.readFileSync(caFile)} : {}), path: resource,
-                headers: {Host: config.hostname + (config.mode === 'docker' ? ':' + config.httpsPort : '')}}, response => {
+                headers: {Host: config.hostname + (config.httpsPort === 443 ? '' : ':' + config.httpsPort)}}, response => {
                 response.resume();
                 if (response.statusCode !== 200) reject(new Error(`HTTPS ${resource} returned ${response.statusCode}`));
                 else { console.log('[rancher] CA and hostname verified: ' + resource + ' HTTP 200'); resolve(); }

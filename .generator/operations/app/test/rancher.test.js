@@ -25,6 +25,39 @@ function fixture(t, model = make({...base, mode: 'docker'}), environment = 'loca
     return directory;
 }
 
+test('optional Traefik selects the Helm entrypoint without changing Docker or removing APISIX', () => {
+    const cfg = {rancher: {...base, tlsTermination: 'external', httpsPort: 9443}, traefik: {enabled: false},
+        environments: {prod: {traefik: {enabled: true, httpsPort: 18443}}}};
+    const model = buildOperationsModel(source, cfg);
+    for (const env of ['test', 'prod']) {
+        const enabled = env === 'prod';
+        const files = generateOperationsFiles(model, {target: 'k3s', environment: env});
+        const path = 'operations/rancher/' + env + '/';
+        const config = JSON.parse(files[path + 'configuration.json']);
+        assert.equal(config.httpsPort, enabled ? 18443 : 9443);
+        assert.equal(config.ingressClassName, enabled ? 'traefik' : undefined);
+        assert.equal(YAML.parse(files[path + 'values.yaml']).ingress.enabled, enabled);
+        if (!enabled) assert.match(files[path + 'nginx.conf.example'], /listen 9443 ssl/);
+        assert.match(files['operations/k3s/base/apisix.yaml'], /apisix/);
+    }
+    for (const traefik of [{enabled: 'false'}, {httpsPort: 0}, {httpsPort: 65536}, {typo: true}]) {
+        assert.throws(() => buildOperationsModel(source, {traefik}), /traefik/);
+    }
+});
+
+test('Helm ingress uses the public HTTPS port without binding the node', t => {
+    const model = make({...base, httpsPort: 8443, ingressClassName: 'traefik'});
+    const dir = fixture(t, model, 'prod');
+    const values = YAML.parse(fs.readFileSync(path.join(dir, 'values.yaml'), 'utf8'));
+    assert.equal(values.ingress.ingressClassName, 'traefik');
+    assert.equal(values.hostname, base.hostname);
+    assert(!fs.existsSync(path.join(dir, 'service.nodeport.yaml')));
+    const dry = execFileSync(process.execPath, [path.join(dir, 'rancher.mjs'), 'check', '--ca-file', 'ca.crt', '--dry-run']);
+    assert.equal(JSON.parse(dry).endpoint, 'https://rancher.example.test:8443');
+    const files = generateOperationsFiles(model, {target: 'k3s', environment: 'prod'});
+    assert.match(files['operations/k3s/scripts/site-ingress.mjs'], /HelmChartConfig/);
+});
+
 test('Rancher is opt-in and is an explicit operations target', () => {
     assert(targets.includes('rancher'));
     for (const model of [buildOperationsModel(source), make({enabled: false})]) {

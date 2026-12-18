@@ -1,6 +1,6 @@
 const {createHash} = require('node:crypto');
 const keys = new Set(['enabled', 'mode', 'site', 'version', 'hostname', 'privateCA', 'tlsTermination',
-    'replicas', 'image', 'systemDefaultRegistry', 'httpsPort', 'apiPort', 'k3sImage', 'clusterName', 'nodePort']);
+    'replicas', 'image', 'systemDefaultRegistry', 'httpsPort', 'apiPort', 'k3sImage', 'clusterName', 'nodePort', 'ingressClassName']);
 
 function rancherConfig(raw) {
     if (raw === undefined) return undefined;
@@ -16,6 +16,15 @@ function resolveRancher(model, environmentName) {
     if (!raw.enabled) return undefined;
     if (!/^v2\.\d+\.\d+$/.test(raw.version ?? '')) throw new Error('rancher.version requires a pinned version such as v2.13.1');
     const mode = raw.mode ?? 'helm';
+    // Only opt-in environments delegate Rancher routing to the shared controller.
+    if (mode === 'helm' && environment?.traefik) {
+        if (environment.traefik.enabled) {
+            Object.assign(raw, {tlsTermination: 'ingress', ingressClassName: 'traefik', httpsPort: environment.traefik.httpsPort});
+        } else if (raw.ingressClassName === 'traefik' || !raw.tlsTermination) {
+            raw.tlsTermination = 'external';
+            delete raw.ingressClassName;
+        }
+    }
     if (!['helm', 'docker'].includes(mode)) throw new Error('rancher.mode must be helm or docker');
     if (mode === 'docker' && !['local', 'dev', 'test'].includes(environmentName)) throw new Error('Rancher Docker mode is limited to local/dev/test');
     const hostname = raw.hostname ?? (mode === 'docker' ? 'rancher.k3d.test' : undefined);
@@ -35,7 +44,8 @@ function resolveRancher(model, environmentName) {
         return value;
     };
     const httpsPort = port('httpsPort', mode === 'docker' ? 24443 : 443), apiPort = port('apiPort', 26443), nodePort = port('nodePort', 30090);
-    if (mode === 'helm' && httpsPort !== 443) throw new Error('Helm Rancher HTTPS uses port 443; configure custom proxy ports outside this profile');
+    if (raw.ingressClassName !== undefined && (typeof raw.ingressClassName !== 'string' ||
+        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(raw.ingressClassName))) throw new Error('Invalid rancher.ingressClassName');
     if (mode === 'docker' && httpsPort === apiPort) throw new Error('Rancher HTTPS and k3d API ports must differ');
     if (nodePort < 30000 || nodePort > 32767) throw new Error('rancher.nodePort must be in 30000..32767');
     const replicas = raw.replicas ?? 1;
@@ -50,6 +60,7 @@ function resolveRancher(model, environmentName) {
     const name = raw.clusterName ?? (defaultName.length <= 46 ? defaultName : defaultName.slice(0, 37) + '-' + createHash('sha256').update(defaultName).digest('hex').slice(0, 8));
     if (!/^[a-z][a-z0-9-]{0,45}$/.test(name)) throw new Error('rancher.clusterName must be a DNS name of at most 46 characters');
     return {enabled: true, mode, site, version: raw.version, hostname, privateCA, tlsTermination, replicas,
+        ...(mode === 'helm' && tlsTermination === 'ingress' && raw.ingressClassName ? {ingressClassName: raw.ingressClassName} : {}),
         image, systemDefaultRegistry: registry, httpsPort, apiPort, k3sImage, name, nodePort};
 }
 module.exports = {rancherConfig, resolveRancher};

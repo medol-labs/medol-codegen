@@ -151,12 +151,18 @@ object StreamLeaseRules {
                 it.processedSequence == next.lastProcessedSequence && it.stateRef.isNotBlank() && it.stateDigest.isNotBlank())
         }
 <% } -%>
-        state.checkpoint?.let { prev ->
-            require(next.checkpointAt > prev.checkpointAt && next.streamEpoch >= prev.streamEpoch)
-            if (next.streamEpoch == prev.streamEpoch) {
-                require(next.lastAcceptedSequence >= prev.lastAcceptedSequence &&
-                    next.lastProcessedSequence >= prev.lastProcessedSequence && next.lastDeliveredSequence >= prev.lastDeliveredSequence)
-            }
+        state.checkpoint?.let { progress(it, next) }
+    }
+
+    internal fun progress(prev: StreamCheckpoint, next: StreamCheckpoint) {
+        require(next.checkpointAt > prev.checkpointAt && next.streamEpoch >= prev.streamEpoch)
+        if (next.streamEpoch == prev.streamEpoch) {
+            require(next.lastAcceptedSequence >= prev.lastAcceptedSequence &&
+                next.lastProcessedSequence >= prev.lastProcessedSequence && next.lastDeliveredSequence >= prev.lastDeliveredSequence)
+<% if (supervised) { -%>
+            if (prev.recovery != null && next.lastProcessedSequence == prev.lastProcessedSequence &&
+                next.lastDeliveredSequence == prev.lastDeliveredSequence) require(next.recovery == prev.recovery)
+<% } -%>
         }
     }
 

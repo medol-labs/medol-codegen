@@ -4,6 +4,8 @@ import <%= rootPackage %>.modelstreaminginference.domain.types.*
 import <%= rootPackage %>.modelstreaminginference.failstreamingsession.FailStreamingSessionCommand
 import <%= rootPackage %>.modelstreaminginference.recordstreamcheckpoint.RecordStreamCheckpointCommand
 import <%= rootPackage %>.modelstreaminginference.recordstreamingmetrics.RecordStreamingMetricsCommand
+import <%= rootPackage %>.modelstreaminginference.renewstreamlease.RenewStreamLeaseCommand
+import <%= rootPackage %>.modelstreaminginference.streamallocation.StreamAllocationState
 import jakarta.annotation.PreDestroy
 import org.axonframework.messaging.commandhandling.gateway.CommandGateway
 import org.springframework.stereotype.Component
@@ -17,6 +19,12 @@ class StreamDataPlane(
     private val rules: StreamSupervision, private val telemetry: StreamTelemetry,
     private val providers: List<StreamFrameProvider>, private val gateway: CommandGateway
 ) {
+    private val progress = StreamProgress({ gateway.send(it).resultMessage }) {
+        gateway.send(it).resultMessage.get(5, java.util.concurrent.TimeUnit.SECONDS).payload() as StreamAllocationState
+    }
+
+    fun renew(command: RenewStreamLeaseCommand) { progress.publish(command).join() }
+
     private val active = ConcurrentHashMap<UUID, StreamPreview>()
     @Volatile private var stopping = false
 
@@ -82,7 +90,7 @@ class StreamDataPlane(
                        limits: StreamBufferLimits, channel: StreamFrameChannel): StreamPreview {
         try {
             val preview = StreamPreview(control,source,channel,rules,telemetry,limits,Clock.systemUTC(),
-                { gateway.send(it).resultMessage }, { active.remove(sessionId,it) })
+                progress::publish, { active.remove(sessionId,it) })
             active[sessionId] = preview
             Thread.startVirtualThread { preview.runLoop() }
             return preview
@@ -186,6 +194,11 @@ class StreamPreview internal constructor(
         sealing = true
     }
 
+    // Do not invalidate a state object while its event append is unresolved.
+    private fun pendingSnapshot() = recovery != null && checkpointAck?.let {
+        !it.isDone || it.isCompletedExceptionally
+    } == true
+
     private fun invalidate() {
         val previous = boundary ?: return
         try {
@@ -253,7 +266,9 @@ class StreamPreview internal constructor(
             }
             return FrameAdmission.STALE
         }
-        if (recovery != null && processed > 0 && (queue.isNotEmpty() || pending.isNotEmpty()) && checkpointDue(now)) return FrameAdmission.RETRY
+        if (pendingSnapshot()) return FrameAdmission.RETRY
+        if (recovery != null && processed > 0 && checkpointDue(now) &&
+            (queue.isNotEmpty() || pending.isNotEmpty() || latest != null)) return FrameAdmission.RETRY
         val size = frame.payload.size.toLong() + (original?.payload?.size ?: 0)
         require(size <= limits.maxPendingBytes)
         fun full() = queue.size >= policy.maxBufferedFrames || bytes + size > limits.maxPendingBytes
@@ -429,7 +444,7 @@ class StreamPreview internal constructor(
         require(viewer == caller)
         if (closed) return null
         live()
-        if (sealing) return null
+        if (sealing || pendingSnapshot()) return null
         val result = latest ?: return null
         val now = clock.instant()
         if (!result.visibleFor(displayed,now)) return null
@@ -546,6 +561,8 @@ class StreamPreview internal constructor(
         }
         if (recovery != null) {
             if (queue.isNotEmpty() || pending.isNotEmpty()) return
+            // Let a visible result advance the delivery cursor before freezing the snapshot.
+            if (!sealing && latest != null) return
             if (accepted != processed) {
                 if (sealing) fail(StreamingFailureReason.RECOVERY_FAILED)
                 return

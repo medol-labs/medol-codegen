@@ -7,7 +7,13 @@ import <%= rootPackage %>.modelstreaminginference.streaminginferencesession.Stre
 import <%= rootPackage %>.modelstreaminginference.failstreamingsession.FailStreamingSessionCommand
 import <%= rootPackage %>.modelstreaminginference.recordstreamcheckpoint.RecordStreamCheckpointCommand
 import <%= rootPackage %>.modelstreaminginference.recordstreamingmetrics.RecordStreamingMetricsCommand
+import <%= rootPackage %>.modelstreaminginference.domain.states.StreamAllocationStateEnum
+import <%= rootPackage %>.modelstreaminginference.renewstreamlease.RenewStreamLeaseCommand
+import <%= rootPackage %>.modelstreaminginference.streamallocation.StreamAllocationState
+import org.axonframework.eventsourcing.eventstore.AppendEventsTransactionRejectedException
 import org.junit.jupiter.api.Assertions.*
+import java.util.concurrent.CompletionException
+import java.util.concurrent.TimeUnit
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.time.*
@@ -492,6 +498,147 @@ class StreamDataPlaneTest {
         tick(p,50)
         assertTrue(jobs.single().isCancelled)
         assertTrue(p.closed)
+    }
+
+    private val allocation = StreamAllocationState().apply {
+        currentState = StreamAllocationStateEnum.Active
+        allocationId = this@StreamDataPlaneTest.grant
+        sessionId = id
+        workerId = worker
+        allocationEpoch = 1
+        leaseRevision = 1
+        leaseExpiresAt = LocalDateTime.now(ZoneOffset.UTC).plusMinutes(1)
+    }
+    private val saved = StreamRecoveryCheckpoint("ref","digest","v1",1,7)
+    private val cp = StreamCheckpoint(1,7,7,6,LocalDateTime.now(ZoneOffset.UTC),saved)
+    private val write = RecordStreamCheckpointCommand(grant,id,worker,1,cp)
+    private val renewal = RenewStreamLeaseCommand(grant,id,worker,1,1,requireNotNull(allocation.leaseExpiresAt).plusMinutes(1))
+    private fun conflict() = CompletableFuture.failedFuture<Unit>(AppendEventsTransactionRejectedException("race"))
+
+    @Test fun serializeRenewalAndCheckpointUntilReadBack() {
+        val sent = CompletableFuture<Unit>()
+        val release = CompletableFuture<Unit>()
+        val progress = StreamProgress({ command ->
+            commands.add(command)
+            if (command == write) {
+                allocation.checkpoint = cp
+                sent.complete(Unit)
+                release
+            } else CompletableFuture.completedFuture(Unit)
+        }) { assertEquals(listOf(write),commands); allocation }
+        val pending = progress.publish(write)
+        sent.get(2,TimeUnit.SECONDS)
+        val next = progress.publish(renewal)
+        assertFalse(next.isDone)
+        release.complete(Unit)
+        pending.get(2,TimeUnit.SECONDS)
+        next.get(2,TimeUnit.SECONDS)
+        assertEquals(listOf(write,renewal),commands)
+    }
+
+    @Test fun retryOnlyRejectedAppendsAndUseSameSnapshot() {
+        val progress = StreamProgress({
+            commands.add(it)
+            if (commands.size == 1) conflict() else {
+                allocation.checkpoint = cp
+                CompletableFuture.completedFuture(Unit)
+            }
+        }) { allocation }
+        progress.publish(write).join()
+        assertEquals(2,commands.size)
+        commands.forEach { assertSame(write,it) }
+        allocation.checkpoint = null
+        commands.clear()
+        val busy = StreamProgress({ commands.add(it); conflict() }) { allocation }
+        assertThrows<CompletionException> { busy.publish(write).join() }
+        assertEquals(3,commands.size)
+    }
+
+    @Test fun lostReplyNeedsExactProofAndNeverBlindlyReplays() {
+        val progress = StreamProgress({
+            commands.add(it)
+            CompletableFuture.failedFuture<Unit>(java.util.concurrent.TimeoutException())
+        }) { allocation }
+        allocation.checkpoint = cp
+        progress.publish(write).join()
+        for (other in listOf(null,cp.copy(lastDeliveredSequence = 7),cp.copy(recovery = saved.copy(stateDigest = "changed")))) {
+            allocation.checkpoint = other
+            assertThrows<CompletionException> { progress.publish(write).join() }
+        }
+        assertEquals(4,commands.size)
+        val missing = StreamProgress({ CompletableFuture.completedFuture(Unit) }) { allocation }
+        allocation.checkpoint = null
+        assertThrows<CompletionException> { missing.publish(write).join() }
+    }
+
+    @Test fun delayedProofAndTransientReadFailureDoNotResubmit() {
+        var reads = 0
+        val progress = StreamProgress({
+            commands.add(it)
+            CompletableFuture.failedFuture<Unit>(java.util.concurrent.TimeoutException())
+        }) {
+            when (++reads) {
+                1 -> throw java.io.IOException("read unavailable")
+                3 -> allocation.checkpoint = cp
+            }
+            allocation
+        }
+        progress.publish(write).join()
+        assertEquals(3,reads)
+        assertEquals(listOf(write),commands)
+    }
+
+    @Test fun rejectStaleWorkerRevisionOrCursorBeforeRetry() {
+        val progress = StreamProgress({ commands.add(it); conflict() }) { allocation }
+        fun refused(c: Any) {
+            val before = commands.size
+            assertThrows<CompletionException> { progress.publish(c).join() }
+            assertEquals(before+1,commands.size)
+        }
+        allocation.leaseRevision = 2
+        refused(renewal)
+        allocation.leaseExpiresAt = renewal.leaseExpiresAt
+        progress.publish(renewal).join()
+        allocation.checkpoint = cp.copy(checkpointAt = cp.checkpointAt.minusSeconds(1),lastDeliveredSequence = 7)
+        refused(write)
+        allocation.checkpoint = cp.copy(checkpointAt = cp.checkpointAt.minusSeconds(1),recovery = saved.copy(stateRef = "different"))
+        refused(write)
+        allocation.checkpoint = cp
+        allocation.workerId = UUID.randomUUID()
+        refused(write)
+        allocation.workerId = worker
+        allocation.allocationEpoch = 2
+        refused(write)
+        allocation.allocationEpoch = 1
+        allocation.leaseExpiresAt = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)
+        refused(write)
+    }
+
+    @Test fun unconfirmedSnapshotCannotBeInvalidatedOrUsedToReconnect() {
+        session.streamPolicy = base.copy(recoveryMode = StreamRecoveryMode.RESUME, checkpointIntervalSeconds = 1)
+        val ack = CompletableFuture<Unit>()
+        val provider = object : RecoverableStreamChannel, StreamFrameChannel by channel {
+            override fun snapshot(progress: StreamCheckpoint) = saved.copy(processedSequence = progress.lastProcessedSequence)
+            override fun restore(progress: StreamCheckpoint) = error("Unexpected restore")
+            override fun invalidate(previous: StreamRecoveryCheckpoint) = error("Snapshot still pending")
+        }
+        val p = StreamPreview(control,StreamControlSource { control },provider,rules,StreamTelemetry(emptyList()),StreamBufferLimits(),clock,
+            { commands.add(it); ack },{})
+        p.offer(frame(1))
+        tick(p)
+        jobs.single().complete(reply(0))
+        tick(p,5)
+        assertNotNull(p.take(caller,inputs.single().key))
+        tick(p,1000)
+        assertEquals(FrameAdmission.RETRY,p.offer(frame(2)))
+        p.sealForReconnect()
+        tick(p)
+        assertFalse(p.closed)
+        ack.completeExceptionally(IllegalStateException("unconfirmed"))
+        tick(p)
+        assertTrue(p.closed)
+        assertEquals(1,commands.filterIsInstance<RecordStreamCheckpointCommand>().size)
+        assertEquals(1,commands.filterIsInstance<FailStreamingSessionCommand>().size)
     }
 
     @Test fun pendingFeedbackDoesNotQueueWindowsOrViolateTheCommitInterval() {

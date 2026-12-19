@@ -38,7 +38,7 @@ function writeRuntime(g) {
     for (const [name, emit] of Object.entries({
         StreamingCatalog:catalog, StreamingCatalogTest:catalog, StreamingBindingFlowTest:catalog && flow,
         StreamingInspection:options.managed, StreamControlRegistry:options.managed,
-        StreamExecution:options.managed, StreamPreparation:options.managed, StreamFrames:options.managed, StreamDataPlane:options.managed, StreamDataPlaneTest:options.managed,
+        StreamExecution:options.managed, StreamPreparation:options.managed, StreamFrames:options.managed, StreamProgress:options.managed, StreamDataPlane:options.managed, StreamDataPlaneTest:options.managed,
         StreamResources:options.managed, StreamSupervision:options.supervised, StreamSupervisionTest:options.supervised,
         StreamingSessions:sessions, StreamLeases:options.allocations, StreamLeasesTest:options.allocations
     })) {

@@ -4,7 +4,7 @@ The generator emits these in-process contracts for managed ModelStreamingInferen
 
 ## Runtime dependency and upgrade
 
-The generated module depends on `tech.medo:medol-ai-runtime-core:0.2.0` even when it only imports ModelStreamingInference. Run `./scripts/verify.sh` in medol-ai-runtime before building locally. CI and container builds also need that Maven version and its parent and API artifacts. Regenerate the application POM, modelstreaminginference/runtime, shared InferenceJson alias and any ModelIntegration adapters together. Keep existing MEDOL events and snapshots.
+The generated module depends on `tech.medo:medol-ai-runtime-core:0.2.1` even when it only imports ModelStreamingInference. Run `./scripts/verify.sh` in medol-ai-runtime before building locally. CI and container builds also need that Maven version and its parent and API artifacts. Regenerate the application POM, modelstreaminginference/runtime, shared InferenceJson alias and any ModelIntegration adapters together. Keep existing MEDOL events and snapshots.
 
 StreamDataPlane and StreamPreview are Kotlin adapters. The runtime owns the preview loop, immutable frame buffers, bounded retention, JSON unary channel, preparation checks and serialized progress writes. The generated StreamMapping converts API types, copies bytes at mutable boundaries and propagates cancellation to the provider future. StreamGeometry, StreamBufferLimits, FrameAdmission and InferenceJson are Kotlin type aliases. Recompile extensions and update Java or reflective references to the corresponding runtime classes.
 
@@ -26,7 +26,7 @@ Missing records and foreign ownership both return null. A failed read propagates
 
 ## Worker integration
 
-Managed deployments also depend on `tech.medo:medol-ai-runtime-worker:0.2.0`. Install it alongside core. The generator emits StreamWorkerPool for reservation and release verification, StreamWorkerBridge for converting authoritative allocation snapshots into revision-bound commands, and StreamWorkerExecution for channel preparation and handoff. It does not start a worker automatically.
+Managed deployments also depend on `tech.medo:medol-ai-runtime-worker:0.2.1`. Install it alongside core. The generator emits StreamWorkerPool for reservation and release verification, StreamWorkerBridge for converting authoritative allocation snapshots into revision-bound commands, and StreamWorkerExecution for channel preparation and handoff. It does not start a worker automatically.
 
 Construct one StreamWorkerPool with the shared DataSource and WorkerSettings. Supply WorkerHost with authorized candidates, a recovery lock, and a fresh ReadWorkerAllocation plus matching StreamingInspection session for each poll. Pass the generated bridge to StreamWorker. Use WorkerExecutions with the generated execution control to withdraw stale feeds and transfer a confirmed preview. Stop the loop and drain jobs before closing the pool. Keep application evidence, access checks, and telemetry export in the host. The worker module initializes JDBC tables on pool construction. Configure the original table prefix, worker ID, lock directory and fence authority when upgrading an existing pool.
 
@@ -75,3 +75,15 @@ The heartbeat defaults to 2000 ms and must be shorter than the 6000 ms TTL
 (`medol.ai.worker.heartbeat-ms` and `medol.ai.worker.ttl-ms`).
 Register the pool as a Spring bean so application readiness and context shutdown
 drive the runtime lifecycle. Discovery alone does not forward requests.
+
+### Execution ownership and channel readiness
+
+Managed streaming projects wire a `StreamRouteResolver` and generate
+`StreamRouteInspection.scope` in the worker adapter. The inspection reads the
+session, lease and catalog from the control plane, checks the execution and
+required warmup evidence, and calls the shared source authorization port.
+The host supplies the business request, caller and current serving fence.
+Only the executing process can confirm a live channel. Its delivery window
+continues to enforce local source authorization. A control-only node needs
+an authenticated `StreamChannelProbe` implementation to confirm remote
+channels. The generator does not supply a network transport.

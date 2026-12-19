@@ -52,6 +52,10 @@ class StreamWorkerConfiguration {
     fun workerDirectory(source: DataSource, env: Environment): WorkerDirectory =
         JdbcWorkerDirectory(source, Duration.ofMillis(env.getProperty("medol.ai.worker.ttl-ms", Long::class.java, 6000L)))
 
+    @Bean
+    fun streamRouteResolver(directory: WorkerDirectory?, process: WorkerProcess?) =
+        tech.medo.ai.runtime.worker.StreamRouteResolver(directory, process)
+
     @Bean(destroyMethod = "close")
     fun workerProcess(settings: WorkerSettings?, directory: WorkerDirectory?, env: Environment): WorkerProcess? {
         val endpoint = env.getProperty("medol.ai.worker.internal-endpoint")

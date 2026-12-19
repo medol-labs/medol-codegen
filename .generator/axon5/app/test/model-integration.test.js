@@ -207,6 +207,12 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     assert.match(g.files.get(workers[0]), /resources.process.drain\(\)/);
     assert.match(g.files.get(workers[1]), /: WorkerAllocation/);
     assert.match(g.files.get(workers[2]), /: ExecutionControl/);
+    assert.match(g.files.get(workers[0]), /StreamRouteResolver\(directory, process\)/);
+    assert.match(g.files.get(workers[2]), /class StreamRouteInspection/);
+    assert.match(g.files.get(workers[2]), /rules.authorized/);
+    assert.match(g.files.get(workers[2]), /control.lease.verify/);
+    assert.doesNotMatch(g.files.get(workers[2]), /rules.requireDelivery/);
+    assert.match(g.files.get(workers[2]), /created.warmupRequired && !latest.evidence.warmupCompleted/);
     for (const file of workers) assert.doesNotMatch(g.files.get(file), /CREATE TABLE|scheduleWithFixedDelay|FileChannel/);
     const mapping = 'modelstreaminginference/runtime/StreamMapping.kt';
     const progress = g.files.get('modelstreaminginference/runtime/StreamProgress.kt');
@@ -273,7 +279,7 @@ test('only directory deployments depend on the runtime and regeneration removes 
         rootPackage:'example.app', appName:'example', appPort:8080, hasInfra:false, hasSharedKernel:false,
         modelIntegration:true, modelInference:true, streamWorker:true
     });
-    assert.equal(managed.match(/<artifactId>medol-ai-runtime-(?:worker|core)<\/artifactId>\s*<version>0\.2\.0<\/version>/g)?.length, 2);
+    assert.equal(managed.match(/<artifactId>medol-ai-runtime-(?:worker|core)<\/artifactId>\s*<version>0\.2\.1<\/version>/g)?.length, 2);
     assert.equal(managed.match(/<artifactId>medol-ai-runtime-worker<\/artifactId>/g)?.length, 1);
     directory.writeRuntime(g);
     const runtime = name => g.files.get('modelintegration/runtime/' + name + '.kt');

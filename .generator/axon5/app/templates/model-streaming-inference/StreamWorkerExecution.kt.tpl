@@ -10,6 +10,41 @@ import <%= rootPackage %>.modelstreaminginference.failstreamingsession.FailStrea
 import tech.medo.ai.runtime.worker.ExecutionControl
 import tech.medo.ai.runtime.worker.RemoteDrain
 import tech.medo.ai.runtime.api.StreamServingIdentity as Serving
+<% if (servingIdentity) { -%>
+import <%= rootPackage %>.modelstreaminginference.domain.types.StreamServingIdentity
+<% } -%>
+import tech.medo.ai.runtime.api.StreamScope
+
+internal fun StreamServingIdentity.runtime() =
+    Serving(servingWorkerId, servingWorkerEpoch, authorizationGeneration, executionGeneration)
+
+// Re-read authoritative session, allocation and catalog together on route establishment.
+@org.springframework.stereotype.Component
+class StreamRouteInspection(private val inspection: StreamingInspection, private val rules: StreamSupervision) {
+    fun scope(snapshot: StreamSessionSnapshot, serving: StreamServingIdentity?): StreamScope? {
+        val created = snapshot.created
+        val latest = snapshot.latest
+        val execution = latest.execution ?: return null
+        if (latest.state != Running || latest.evidence == null ||
+            created.warmupRequired && !latest.evidence.warmupCompleted ||
+            latest.sessionId != created.sessionId || latest.callerScope != created.callerScope ||
+            latest.allocationId != execution.allocationId || latest.streamEpoch != execution.streamEpoch ||
+            serving != null && serving.servingWorkerId != execution.workerId) return null
+        val control = inspection.control(created.callerScope, created.sessionId) ?: return null
+        val s = control.session
+        if (s.sessionId != created.sessionId || s.requestId != created.requestId || s.sourceIdentity != created.sourceIdentity ||
+            s.controlRevision != latest.controlRevision || s.execution != execution) return null
+        try {
+            // Entry nodes can verify shared control authorization. Only the owner can verify local delivery.
+            if (s.currentState != Running || s.callerScope != created.callerScope || !rules.authorized(s) ||
+                rules.timeout(s, control.lease, java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)) != null) return null
+            control.catalog.requireAllowed(s.bindingId)
+            control.lease.verify(s.allocationId, s.streamEpoch, execution)
+        } catch (_: IllegalArgumentException) { return null }
+        return StreamScope(created.sessionId, created.callerScope, created.sourceIdentity.runtime(),
+            execution.runtime(), serving?.runtime())
+    }
+}
 
 class StreamWorkerExecution(
     private val snapshot: StreamSessionSnapshot, private val who: StreamExecutionIdentity,
@@ -22,9 +57,7 @@ class StreamWorkerExecution(
     private val id = c.sessionId
     private val latest = snapshot.latest
     private val revision = latest.controlRevision
-    override val serving = fence?.identity?.run {
-        Serving(servingWorkerId, servingWorkerEpoch, authorizationGeneration, executionGeneration)
-    }
+    override val serving = fence?.identity?.runtime()
     override fun watch() = registry.watch(c.callerScope, id, serving = fence)
     override fun refresh(window: StreamControlWindow) = window.refresh()
     override fun current(window: StreamControlWindow) = window.current(id)?.session?.let {

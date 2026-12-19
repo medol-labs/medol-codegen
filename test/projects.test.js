@@ -17,7 +17,7 @@ function workspace(t) {
     const projects = ['a', 'b'].map(id => ({id, directory: id + ' project'}));
     for (const {directory} of projects) {
         fs.mkdirSync(path.join(cwd, directory, '.medol'), {recursive: true});
-        write(directory + '/.medol/medol.lock', 'original');
+        write(directory + '/.medol/medol.lock', '{}');
         write(directory + '/.medol/medol.yml', 'toolchain:\n  generatorImage: gen:v1 # local\n  editorImage: edit:v1\n  exporterImage: export:v1\nname: sample\n');
         write(directory + '/medol', '#!/bin/sh\necho "$@" >> called\n');
     }
@@ -25,16 +25,65 @@ function workspace(t) {
     return {read, write, run, cwd};
 }
 
-test('release requires all three builds, pins pushed digests, and stages only selected projects', t => {
-    const {run, cwd, read, write} = workspace(t);
-    const release = () => run('toolchain', 'release', 'v2', 'release.json', '--registry', 'registry:5000/team', '--push', '--medol', cwd);
-    write('docker', '#!/bin/sh\nexit 1\n');
-    assert.notEqual(release().status, 0);
-    assert.ok(!fs.existsSync(path.join(cwd, 'release.json')));
-    write('docker', '#!/bin/sh\necho "$@" >> "' + cwd + '/calls"\necho \'{"containerimage.digest":"sha256:' + 'f'.repeat(64) + '"}\' > "$7"\n');
-    const result = release();
+function releaseFixture(t) {
+    const fixture = workspace(t);
+    const {cwd, write, run} = fixture;
+    const git = (...args) => {
+        const result = spawnSync('git', args, {cwd, encoding: 'utf8'});
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trim();
+    };
+    const launcher = fs.readFileSync(path.resolve(__dirname, '../.generator/common/templates/workspace/medol.tpl'));
+    for (const name of ['.generator/common/core/toolchain-release.js', '.generator/common/templates/workspace/medol.tpl',
+        'scripts/project.mjs', 'src/lib/a.ts', 'public/file', 'templates/file', 'package-lock.json', 'package.json',
+        'Dockerfile.project', 'Dockerfile.project.dockerignore', 'Dockerfile.codegen', '.dockerignore',
+        'gen.sh', 'update-codegen-model.js', 'init-workspace.js', 'sync-release-support.js', 'index.html', 'tsconfig.json', 'vite.config.ts']) {
+        fs.mkdirSync(path.dirname(path.join(cwd, name)), {recursive: true});
+        write(name, name.endsWith('medol.tpl') ? launcher : 'committed');
+    }
+    write('b project/medol', launcher);
+    git('init', '-q');
+    git('add', '-f', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'source');
+    write('gen.sh', 'dirty');
+    write('.generator/common/core/untracked', 'dirty');
+    const release = (out, ...args) => run('toolchain', 'release', 'v2', out, '--medol', cwd, '--generator', cwd, ...args);
+    const publish = (out, ...args) => release(out, '--registry', 'registry:5000/team', '--push', ...args);
+    write('docker', `#!/bin/sh
+set -eu
+if [ "$2" = imagetools ]; then
+    if [ "$4" = --raw ]; then
+        echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
+        exit 0
+    fi
+    if [ -f "${cwd}/taken" ]; then exit 0; fi
+    echo 'manifest unknown' >&2
+    exit 1
+fi
+echo "$@" >> "${cwd}/calls"
+if [ -f gen.sh ]; then
+    test "$(cat gen.sh)" = committed
+    test ! -e .generator/common/core/untracked
+fi
+if [ "$3" = --push ]; then
+    echo '{"containerimage.digest":"sha256:${'f'.repeat(64)}"}' > "$7"
+fi
+`);
+    return {...fixture, publish, release, commit: git('rev-parse', 'HEAD')};
+}
+
+test('release requires all three snapshots, pins pushed digests, and stages only selected projects', t => {
+    const {run, read, write, publish, commit} = releaseFixture(t);
+    const result = publish('release.json', '--platform', 'linux/amd64,linux/arm64');
     assert.equal(result.status, 0, result.stderr);
+    const manifest = JSON.parse(read('release.json'));
+    assert.equal(manifest.schemaVersion, 2);
+    assert.equal(manifest.sources.generator.commit, commit);
+    assert.equal(manifest.sources.medol.commit, commit);
+    assert.equal(manifest.launcher.version, 2);
     assert.equal(read('calls').trim().split('\n').length, 3);
+    assert.match(read('calls'), /--platform linux\/amd64,linux\/arm64/);
+    assert.notEqual(publish('release.json').status, 0);
     const command = ['inventory.json', 'stage', '--project', 'b', '--release', 'release.json'];
     const file = 'b project/.medol/medol.yml';
     const before = read(file);
@@ -43,7 +92,7 @@ test('release requires all three builds, pins pushed digests, and stages only se
     assert.equal(run('projects', ...command).status, 0);
     assert.equal(read('a project/.medol/medol.yml'), before);
     assert.match(read(file), /registry:5000\/team\/medol-codegen@sha256:f{64} # local/);
-    assert.equal(read('b project/.medol/medol.lock'), 'original');
+    assert.equal(read('b project/.medol/medol.lock'), '{}');
     write(file, before + 'toolchain:\n');
     assert.notEqual(run('projects', ...command).status, 0);
     assert.equal(read(file), before + 'toolchain:\n');
@@ -61,4 +110,68 @@ test('fleet separates review from apply, checks IDs first and reports partial fa
     assert.deepEqual(JSON.parse(read('report.json')).results, [{id: 'a', status: 3}, {id: 'b', status: 0}]);
     for (const action of ['export', 'review', 'apply']) assert.equal(fleet(action, '--project', 'b').status, 0);
     assert.equal(read('b project/called'), 'verify\nexport --upgrade\nupgrade --review\nupgrade --apply\n');
+});
+
+test('failed, repeated or incomplete registry builds cannot produce a usable release', t => {
+    const {publish, release, cwd, write, read} = releaseFixture(t);
+    const missing = file => assert.ok(!fs.existsSync(path.join(cwd, file)), file);
+    assert.equal(publish('preview.json', '--dry-run').status, 0);
+    missing('calls');
+    missing('preview.json');
+    assert.notEqual(release('local.json', '--platform', 'linux/amd64,linux/arm64').status, 0);
+    write('taken', '');
+    assert.match(publish('taken.json').stderr, /already exists/);
+    missing('calls');
+    missing('taken.json');
+    fs.unlinkSync(path.join(cwd, 'taken'));
+    const mock = read('docker');
+    write('docker', mock.replace('echo "$@"', 'case "$5" in *medol-project*) exit 23;; esac\necho "$@"'));
+    assert.notEqual(publish('partial.json').status, 0);
+    assert.match(read('partial.json.partial'), /exporterImage/);
+    missing('partial.json');
+    assert.match(publish('partial.json').stderr, /pending build/);
+    write('docker', mock.replace('f'.repeat(64), 'bad'));
+    assert.match(publish('bad.json').stderr, /Missing registry digest/);
+    missing('bad.json');
+    write('docker', mock.replace('arm64', 'other'));
+    assert.match(publish('index.json', '--platform', 'linux/amd64,linux/arm64').stderr, /index missing/);
+    missing('index.json');
+});
+
+test('staging validates the full release before touching the project and refuses digest downgrades', t => {
+    const {publish, release, run, read, write} = releaseFixture(t);
+    assert.equal(publish('release.json').status, 0);
+    const file = 'b project/.medol/medol.yml';
+    const before = read(file);
+    const stage = () => run('toolchain', 'stage', 'b project', 'candidate.json');
+    for (const mutate of [
+        r => { r.images.generatorImage = 'registry:5000/team/medol-codegen:v2'; },
+        r => { r.images.editorImage = r.images.generatorImage; },
+        r => { r.images.exporterImage = r.images.exporterImage.replace('f'.repeat(64), 'a'.repeat(64)); },
+        r => { r.sources.medol.commit = 'main'; },
+        r => { r.contracts.projectLockVersion = 100; },
+        r => { r.launcher.minimumCompatibleVersion = 42; },
+        r => { r.launcher.sha256 = 'invalid'; }
+    ]) {
+        const candidate = JSON.parse(read('release.json'));
+        mutate(candidate);
+        write('candidate.json', JSON.stringify(candidate));
+        assert.notEqual(stage().status, 0);
+        assert.equal(read(file), before);
+    }
+    write('candidate.json', read('release.json'));
+    const launcher = read('b project/medol');
+    write('b project/medol', launcher + '# local change\n');
+    assert.match(stage().stderr, /Local launcher changes/);
+    assert.equal(read(file), before);
+    write('b project/medol', launcher);
+    assert.equal(stage().status, 0);
+    const staged = read(file);
+    assert.equal(stage().status, 0);
+    assert.equal(read(file), staged);
+    write('b project/.medol/medol.lock', JSON.stringify({tools: {release: {distribution: 'registry'}}}));
+    assert.equal(release('local.json').status, 0);
+    write('candidate.json', read('local.json'));
+    assert.match(stage().stderr, /downgrade/);
+    assert.equal(read(file), staged);
 });

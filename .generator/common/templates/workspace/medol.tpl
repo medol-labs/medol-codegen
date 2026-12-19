@@ -1,4 +1,5 @@
 #!/bin/sh
+# MEDOL launcher v2 minimum v1
 # Local project launcher. Only the default diff baseline needs Git.
 set -eu
 usage() {
@@ -72,6 +73,7 @@ run() {
 }
 case "$action" in
     status)
+        echo "launcher: v2"
         [ "$#" -eq 0 ] || exit 2
         for file in .medol/source.medol .medol/codegen-model.json "$lock"; do
             if [ -f "$file" ]; then echo "present $file"; else echo "missing $file"; fi

@@ -544,3 +544,60 @@ test('Refine project renders a large declared selection and can narrow it to zer
     assert.deepEqual(render('Device, Operator'), []);
     run(root, 'verify', false, cli);
 });
+
+test('release upgrade reviews the launcher, checks both tool hashes and locks the executable', t => {
+    const {root, execute, read, cli, approve} = legacyProject(t);
+    const {generatorHash} = require('../.generator/common/core/generation-provenance');
+    const {builds, contracts, launcherInfo, imageHash} = require('../.generator/common/core/toolchain-release');
+    const template = fs.readFileSync(path.resolve(__dirname, '../.generator/common/templates/workspace/medol.tpl'), 'utf8');
+    const old = template.replace('# MEDOL launcher v2 minimum v1\n', '').replace('        echo "launcher: v2"\n', '');
+    write(root, 'medol', old);
+    fs.chmodSync(path.join(root, 'medol'), 0o755);
+    assert.equal(launcherInfo(Buffer.from(old)).version, 1);
+    execute('adopt');
+    approve();
+    execute('adopt-apply');
+    const lock = '.medol/medol.lock';
+    const before = read(lock);
+    const images = Object.fromEntries(Object.entries(builds).map(([key, [name]]) =>
+        [key, 'registry/team/' + name + '@sha256:' + sha256(key)]));
+    const release = {schemaVersion: 2, version: 'v2', contracts, launcher: launcherInfo(Buffer.from(template)),
+        channel: 'candidate', distribution: 'registry', registry: 'registry/team', platforms: ['linux/amd64'], imagesSha256: imageHash(images),
+        sources: {medol: {commit: 'a'.repeat(40), sha256: sha256('tool')},
+            generator: {commit: 'b'.repeat(40), sha256: sha256(generatorHash() + sha256(fs.readFileSync(cli)))}}};
+    const config = '.medol/medol.yml';
+    const base = read(config) + 'toolchain: ' + JSON.stringify(images) + '\n';
+    const configure = value => write(root, config, base + 'toolchainRelease: ' + JSON.stringify(value) + '\n');
+    for (const key of ['generator', 'medol']) {
+        const bad = structuredClone(release);
+        bad.sources[key].sha256 = sha256('wrong');
+        configure(bad);
+        assert.throws(() => execute('upgrade-review'), /source mismatch/);
+    }
+    configure(release);
+    assert.throws(() => execute('upgrade'), /Launcher replacement/);
+    execute('upgrade-review');
+    assert.equal(read('medol'), old);
+    assert.throws(() => execute('upgrade-apply'), /Unresolved/);
+    const file = '.medol/upgrade/review.json';
+    const report = JSON.parse(read(file));
+    const change = report.conflicts.find(c => c.kind === 'launcher');
+    assert.match(read('.medol/upgrade/' + change.diff), /MEDOL launcher v2/);
+    change.decision = 'keep';
+    write(root, file, JSON.stringify(report));
+    assert.throws(() => execute('upgrade-apply'), /requires replace/);
+    assert.equal(read(lock), before);
+    change.decision = 'replace';
+    write(root, file, JSON.stringify(report));
+    write(root, 'medol', old + '# manual\n');
+    assert.throws(() => execute('upgrade-apply'), /Local launcher changes/);
+    write(root, 'medol', old);
+    execute('upgrade-apply');
+    assert.equal(read('medol'), template);
+    assert.ok(fs.statSync(path.join(root, 'medol')).mode & 0o111);
+    assert.deepEqual(JSON.parse(read(lock)).tools.release, release);
+    assert.equal(JSON.parse(read('.medol/upgrade.json')).decisions[0].kind, 'launcher');
+    execute('verify');
+    write(root, 'medol', template + '# manual\n');
+    assert.throws(() => execute('doctor'), /Local launcher changes/);
+});

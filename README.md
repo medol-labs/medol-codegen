@@ -113,8 +113,8 @@ successfully; invalid or stale inputs fail the command.
 
 ### Review a locked upgrade
 
-Refresh older project launchers by reviewing the diff against
-`.generator/common/templates/workspace/medol.tpl` before replacing them.
+Use the release workflow below for launcher changes. For an already exported
+candidate, start review directly with `./medol upgrade --review`.
 Normal commands still use the previously locked images until apply.
 
 ```sh
@@ -144,22 +144,61 @@ within that project, not exports, external builds or other projects.
 
 ### Release a toolchain and coordinate upgrades
 
-Run the host scripts from this repository with Node 24. The default MEDOL
-checkout is ../medol (override with --medol PATH). Use a unique release tag:
-local builds load tags, while --push records registry digests for all three
-images. The release file is only written after all builds succeed; partial
-pushes are not rolled back. Registry credentials come from Docker.
+Use Node 24, Git, tar and Docker Buildx. The builder archives an allowlist of
+committed inputs from `../medol` and this repository. Both default to HEAD.
+Select checkouts with `--medol PATH` and `--generator PATH`, and pin commits
+with `--medol-ref REF` and `--generator-ref REF`. Commit release changes first.
+Uncommitted edits and untracked files never enter the build contexts.
+The generator revision must support release manifest v2.
 
 ```sh
-node scripts/toolchain.mjs release v2.0.1 release.json --dry-run
-node scripts/toolchain.mjs release v2.0.1 release.json --registry registry.example/team --push
-node scripts/toolchain.mjs stage ../my-app release.json --dry-run
-node scripts/toolchain.mjs stage ../my-app release.json
+node scripts/toolchain.mjs release dev-001 local.json --dry-run
+node scripts/toolchain.mjs release dev-001 local.json
+node scripts/toolchain.mjs release v2.0.1 release.json --registry registry.example/team --push --platform linux/amd64,linux/arm64
 ```
 
-Stage replaces only the three plain references in the two-space-indented
-toolchain block. It does not change the lock, export, launcher or outputs.
-Run the candidate export and review steps afterwards.
+A dry run resolves sources and prints build commands without contacting the
+registry. Local development builds load versioned tags for one platform
+(defaults to the host architecture). Use fresh tags to avoid replacing local
+images. Registry candidates require Docker credentials and a unique version.
+The builder checks all three tags before pushing, records the Buildx digest
+of each image and checks requested platforms in multi-platform indexes.
+Enforce immutable tags in the registry to prevent races between publishers.
+
+Manifest v2 records channel, distribution, platforms, source commits,
+exporter and generator fingerprints, model/lock/baseline contracts, launcher
+version, minimum compatible version and SHA-256, plus the three image
+references and their combined checksum. Checksums detect drift. They do
+not authenticate a publisher. Use trusted manifests and images only.
+
+The final file appears only after all builds and checks pass. Existing files
+block reuse. On failure inspect the adjacent `.partial` journal and registry
+before retrying with a fresh version. Already pushed images remain published.
+
+```sh
+node scripts/toolchain.mjs stage ../my-app release.json --dry-run
+node scripts/toolchain.mjs stage ../my-app release.json
+cd ../my-app
+./medol upgrade --prepare
+# Inspect .medol/upgrade/review.json and .medol/upgrade/diff/ before deciding.
+./medol upgrade --apply
+./medol doctor
+./medol check
+```
+
+Stage updates the three references in the canonical two-space-indented
+`toolchain` block and stores v2 metadata as an inline `toolchainRelease`
+mapping in `.medol/medol.yml`. The lock, launcher and outputs stay unchanged
+until apply. Projects with a v2 release reject legacy manifests. Digest-locked
+images cannot revert to tags.
+
+The first v2 upgrade recognizes the original v1 launcher by its exact hash
+or accepts an already matching candidate. Investigate local edits or version
+incompatibility before staging. A changed launcher requires an explicit
+`replace` decision in the review. Apply checks the candidate against the
+exporter, generator and launcher fingerprints, installs the executable and
+records the release in the lock and upgrade receipt. Commit the reviewed
+launcher and configuration with the resulting project changes.
 
 For multiple **trusted** workspaces, use a local inventory; directories are
 relative to the inventory, and each project's executable ./medol runs there.

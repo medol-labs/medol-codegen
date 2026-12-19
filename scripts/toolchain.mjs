@@ -1,65 +1,50 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import {fileURLToPath} from 'node:url';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const builds = {
-    exporterImage: ['medol-export', 'exporter'],
-    editorImage: ['medol-project', 'editor'],
-    generatorImage: ['medol-codegen'],
-};
+import {release} from './release-build.mjs';
+import contract from '../.generator/common/core/toolchain-release.js';
 
-function validate(version, prefix) {
-    if (!/^[a-zA-Z0-9_][\w.-]{0,127}$/.test(version) || version === 'latest') throw Error('Expected explicit version');
-    if (prefix && !/^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(\/[a-z0-9][a-z0-9._-]*)*$/.test(prefix)) throw Error('Invalid registry prefix');
-}
-
-function release(version, output, {registry = '', push, 'dry-run': dry, medol = path.resolve(root, '../medol')}) {
-    validate(version, registry);
-    if (push && !registry) throw Error('--push requires --registry');
-    if (!dry && fs.existsSync(output)) throw Error('Release file already exists: ' + output);
-    const images = {};
-    const dir = dry ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'medol-build-'));
-    try {
-        for (const [key, [name, target]] of Object.entries(builds)) {
-            const repo = registry ? registry + '/' + name : name;
-            const tag = repo + ':' + version;
-            const meta = path.join(dir ?? '<tmp>', key + '.json');
-            const args = ['buildx', 'build', push ? '--push' : '--load', '-t', tag,
-                ...(push ? ['--metadata-file', meta] : []),
-                ...(target ? ['--target', target, '-f', 'Dockerfile.project'] : ['-f', 'Dockerfile.codegen']), '.'];
-            const cwd = target ? path.resolve(medol) : root;
-            console.log(cwd, 'docker', ...args);
-            if (dry) continue;
-            execFileSync('docker', args, {cwd, stdio: 'inherit'});
-            if (push) {
-                const digest = JSON.parse(fs.readFileSync(meta))['containerimage.digest'];
-                if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw Error('Missing registry digest: ' + tag);
-                images[key] = repo + '@' + digest;
-            } else images[key] = tag;
-        }
-        if (!dry) fs.writeFileSync(output, JSON.stringify({schemaVersion: 1, version, images}, null, 2) + '\n', {flag: 'wx'});
-    } finally {
-        if (dir) fs.rmSync(dir, {recursive: true, force: true});
-    }
-}
+const {builds, validateRelease, validateVersion, checkLauncher} = contract;
 
 export function stage(project, manifest, dry) {
-    const {schemaVersion, version, images} = JSON.parse(fs.readFileSync(manifest));
-    if (schemaVersion !== 1 || typeof version !== 'string') throw Error('Invalid toolchain manifest');
-    validate(version);
+    const {images, ...release} = JSON.parse(fs.readFileSync(manifest));
+    const {schemaVersion, version} = release;
+    if (schemaVersion === 1) validateVersion(version);
+    else validateRelease({...release, images});
     const dir = path.join(project, '.medol');
     const file = path.join(dir, 'medol.yml');
     if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(file).isFile()) throw Error('Expected regular project configuration');
     const original = fs.readFileSync(file, 'utf8');
+    for (const name of ['generating', 'upgrade/review.json']) {
+        if (fs.existsSync(path.join(dir, name))) throw Error('Project change in progress: ' + name);
+    }
+    const lock = path.join(dir, 'medol.lock');
+    if (!fs.existsSync(lock) && fs.existsSync(path.join(dir, 'adoption/review.json'))) throw Error('Adoption in progress');
+    if (fs.existsSync(lock) && !fs.lstatSync(lock).isFile()) throw Error('Invalid lock path');
+    const locked = fs.existsSync(lock) ? JSON.parse(fs.readFileSync(lock)).tools : undefined;
+    const prior = locked?.release;
+    contract.protectDigests(locked, images);
+    if ((prior || /^toolchainRelease:/m.test(original)) && schemaVersion === 1) throw Error('Cannot stage legacy manifest over v2');
+    if (schemaVersion === 2) {
+        const launcher = path.join(project, 'medol');
+        if (!fs.lstatSync(launcher).isFile()) throw Error('Expected regular launcher');
+        checkLauncher(fs.readFileSync(launcher), prior?.launcher, release.launcher);
+    }
+    if (Object.keys(images ?? {}).length !== 3) throw Error('Expected three images');
     const seen = new Set();
     let inside = false;
     let blocks = 0;
-    const updated = original.split('\n').map(line => {
+    let releases = 0;
+    const metadata = 'toolchainRelease: ' + JSON.stringify(release);
+    let updated = original.split('\n').map(line => {
+        if (/^toolchainRelease\s*:/.test(line)) {
+            if (++releases > 1 || !/^toolchainRelease: \{.*\}\r?$/.test(line)) throw Error('Expected one inline toolchainRelease mapping');
+            inside = false;
+            return metadata + (line.endsWith('\r') ? '\r' : '');
+        }
         if (/^\S/.test(line) && !line.startsWith('#')) {
             inside = /^toolchain:\s*(?:#.*)?$/.test(line);
             if (!inside && /^toolchain\s*:/.test(line)) throw Error('Expected canonical toolchain block');
@@ -78,6 +63,11 @@ export function stage(project, manifest, dry) {
         return start + ref + end;
     }).join('\n');
     if (blocks !== 1 || seen.size !== Object.keys(builds).length) throw Error('Expected one canonical toolchain block');
+    if (schemaVersion === 2 && !releases) {
+        const newline = original.includes('\r\n') ? '\r\n' : '\n';
+        updated += (updated.endsWith('\n') ? '' : newline) + metadata + newline;
+    }
+    if (schemaVersion === 2) console.log('Release', version, release.channel, 'launcher v' + release.launcher.version);
     if (dry || original === updated) return;
     const tmp = file + '.' + randomUUID();
     try {
@@ -93,6 +83,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     const action = process.argv[2];
     const {values, positionals} = parseArgs({args: process.argv.slice(3), allowPositionals: true, options: {
         'dry-run': {type: 'boolean'}, ...(action === 'release' && {
+            generator: {type: 'string'}, 'medol-ref': {type: 'string'}, 'generator-ref': {type: 'string'}, platform: {type: 'string'},
             registry: {type: 'string'}, push: {type: 'boolean'}, medol: {type: 'string'},
         }),
     }});

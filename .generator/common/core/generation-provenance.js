@@ -45,8 +45,7 @@ function validateModelSource(raw, modelPath) {
     return metadata;
 }
 
-function generatorHash() {
-    const root = path.resolve(__dirname, '../..');
+function generatorHash(root = path.resolve(__dirname, '../..')) {
     const hash = createHash('sha256');
     function walk(directory) {
         for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {

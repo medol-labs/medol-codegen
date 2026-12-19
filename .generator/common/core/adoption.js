@@ -83,6 +83,7 @@ function adoption(root, action, tools, safe, prior, requested = []) {
                 continue;
             }
             if (!choices.includes(decision)) continue;
+            if (kind === 'launcher' && decision !== 'replace') throw Error('Launcher requires replace or cancel the upgrade');
             approved.push(item);
             if (decision === 'replace') {
                 change.action = !generated ? 'delete' : current ? 'update' : 'create';

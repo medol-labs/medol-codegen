@@ -328,6 +328,9 @@ function run(root, action, dry, cli, only, revisit) {
         ...(images ? {images: {editorImage: images.editorImage, exporterImage: images.exporterImage, generatorImage: images.generatorImage}} : {}),
         schema: meta.schemaVersion, generator: require('../../package.json').version,
         sha256: sha256(generatorHash() + sha256(fs.readFileSync(cli)))};
+    const launcher = require('./toolchain-release').bindRelease(root, workspace.config, old, tools, safe);
+    if (launcher && !reviewing && !adopting && !(dry && upgrading)) throw Error('Launcher replacement requires adopt or upgrade --review');
+    if (old && tools.release && action === 'upgrade' && !dry) throw Error('Use upgrade --review and --apply for releases');
     const changed = old && JSON.stringify(old.tools) !== JSON.stringify(tools);
     const review = adopting || reviewing ? adoption(root, action, tools, safe, prior, revisit) : null;
     console.log(JSON.stringify({tools, previous: old?.tools, locked: !!old, changed: !!changed}));
@@ -353,6 +356,15 @@ function run(root, action, dry, cli, only, revisit) {
     const checks = [];
     const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'medol-stage-'));
     try {
+        if (launcher && !review) console.log('review launcher medol');
+        if (launcher && review) {
+            // Include the executable in the same review, stale checks and rollback as the lock.
+            const name = 'medol';
+            const change = {name, kind: 'launcher', action: 'conflict', current: launcher.current};
+            fs.writeFileSync(path.join(stageRoot, name), launcher.candidate);
+            review.inspect('launcher', stageRoot, {}, {medol: {kind: 'launcher'}}, [change], null, true);
+            if (review.applying) writes.push({...change, content: launcher.candidate, mode: 0o755});
+        }
         for (const target of targets) {
             const existing = records.get(target);
             const record = existing?.record;
@@ -399,7 +411,7 @@ function run(root, action, dry, cli, only, revisit) {
             }
             const {manifest, changes} = plan(root, stage, record?.files ?? {}, [...inputs, ...Object.keys(hashes)], overrides, review?.revisit);
             for (const name of Object.keys(manifest)) {
-                if (/^\.medol\/(baselines\/|adoption[/.]|upgrade[/.])/.test(name) || (owners.has(name) && owners.get(name) !== target)) throw new Error('Overlapping target: ' + name);
+                if (name === 'medol' || /^\.medol\/(baselines\/|adoption[/.]|upgrade[/.])/.test(name) || (owners.has(name) && owners.get(name) !== target)) throw new Error('Overlapping target: ' + name);
                 owners.set(name, target);
             }
             review?.inspect(target, stage, hashes, manifest, changes, existing, active);

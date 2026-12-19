@@ -55,79 +55,30 @@ class StreamControlWindow internal constructor(
     private val remove: (StreamControlWindow) -> Unit = {}, private val ticks: () -> Long = System::nanoTime,
     private val serving: StreamServingFence? = null
 ) : StreamControlSource, AutoCloseable {
-    private val lifetime = ttl.toNanos().also { require(it in 1..Duration.ofSeconds(5).toNanos()) }
-    private var closed = false
-    private var generation = 0L
-    private var floor = 0L
-    private var view: StreamControl? = null
-    private var sampled = 0L
-
-    @Synchronized fun invalidate() {
-        generation++
-        view = null
-    }
-
-    @Synchronized internal fun advance(revision: Long) {
-        if (revision > floor) {
-            // A concurrent read can already contain this event. Fence by version,
-            // reserving the generation fence for unversioned invalidations.
-            floor = revision
-            view = null
-        }
-    }
-
-    @Synchronized internal fun revoke(binding: UUID) {
-        if (view == null || view?.session?.bindingId == binding) invalidate()
-    }
-
-    fun refresh(): Boolean {
-        val token = synchronized(this) {
-            if (closed) return false
-            ++generation
-        }
-        val start = ticks()
-        val next = try { load() } catch (ex: Exception) {
-            synchronized(this) { if (generation == token) invalidate() }
-            throw ex
-        }
-        return synchronized(this) {
-            if (closed || generation != token) return false
-            sampled = start
-            view = next
-            val valid = current(id) ?: return false
-            floor = requireNotNull(valid.session.controlRevision)
-            true
-        }
-    }
-
-    // Only local checks here. The source authorizer must use a local, revocable identity view.
-    @Synchronized override fun current(sessionId: UUID): StreamControl? {
-        if (closed || sessionId != id) return null
-        val v = view ?: return null
+    private val window = tech.medo.ai.runtime.core.streaming.AuthorityWindow(ttl, load, ticks,
+        { it.session.bindingId }) { v ->
         val s = v.session
-        return try {
-            require(serving == null || serving.permits(v))
-            require(ticks() - sampled < lifetime && s.sessionId == id && s.callerScope == caller)
-            require(requireNotNull(s.controlRevision) >= floor)
-            when (s.currentState) {
-                Starting, Resuming, Reconnecting -> {
-                    v.catalog.requireAllowed(s.bindingId)
-                    v.lease.requireActive(s.allocationId)
-                    rules.requireCurrent(s, v.lease)
-                }
-                Running -> rules.requireDelivery(s, v.lease, requireNotNull(s.execution), caller, v.catalog)
-                else -> error("Stream unavailable")
+        require(serving == null || serving.permits(v))
+        require(s.sessionId == id && s.callerScope == caller)
+        when (s.currentState) {
+            Starting, Resuming, Reconnecting -> {
+                v.catalog.requireAllowed(s.bindingId)
+                v.lease.requireActive(s.allocationId)
+                rules.requireCurrent(s, v.lease)
             }
-            v
-        } catch (_: Exception) {
-            view = null
-            null
+            Running -> rules.requireDelivery(s, v.lease, requireNotNull(s.execution), caller, v.catalog)
+            else -> error("Stream unavailable")
         }
+        requireNotNull(s.controlRevision)
     }
 
-    @Synchronized override fun close() {
-        closed = true
-        invalidate()
+    fun invalidate() = window.invalidate()
+    internal fun advance(revision: Long) = window.advance(revision)
+    internal fun revoke(binding: UUID) = window.revoke(binding)
+    fun refresh() = window.refresh()
+    override fun current(sessionId: UUID) = if (sessionId == id) window.current() else null
+    override fun close() {
+        window.close()
         remove(this)
     }
 }

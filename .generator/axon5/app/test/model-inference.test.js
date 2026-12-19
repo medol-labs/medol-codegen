@@ -184,9 +184,9 @@ test('allocation lifecycle is internal and generated only for models with stream
 test('standalone inference shares one runtime dependency with an optional directory', () => {
     const g = fixture();
     const pom = fs.readFileSync(g.templatePath('pom.xml.tpl'), 'utf8');
-    const render = modelIntegration => ejs.render(pom, {
+    const render = (modelIntegration, streaming = false) => ejs.render(pom, {
         rootPackage: 'example', appName: 'test', appPort: 8080, hasInfra: false, hasSharedKernel: false,
-        inferenceRuntime: inference.localInference(g), modelInference: true, modelIntegration
+        modelInference: inference.localInference(g) || streaming, modelIntegration
     });
     for (const integrated of [false, true]) {
         assert.equal(render(integrated).match(/<artifactId>medol-ai-runtime-core<\/artifactId>/g)?.length, 1);
@@ -198,4 +198,5 @@ test('standalone inference shares one runtime dependency with an optional direct
     assert.doesNotMatch(provider, /java.net.http|Authorization/);
     g.model.slices = [];
     assert.doesNotMatch(render(false), /medol-ai-runtime/);
+    assert.match(render(false, true), /medol-ai-runtime-core/);
 });

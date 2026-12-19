@@ -15,7 +15,7 @@ function writeRuntime(g) {
     // Both capability catalogs validate the same self-contained schema dialect.
     const json = path('InferenceJson');
     if (localInference(g) || require('./model-streaming-inference-writer').enabled(g.model)) {
-        g.fs.copyTpl(g.templatePath('model-inference/InferenceJson.kt.tpl'), json, {rootPackage:g.model.rootPackage, inferenceRuntime:localInference(g)});
+        g.fs.copyTpl(g.templatePath('model-inference/InferenceJson.kt.tpl'), json, {rootPackage:g.model.rootPackage});
     } else if (g.fs.exists?.(json)) g.fs.delete(json);
     if (!localInference(g)) {
         if (g.fs.exists?.(path(files[0]))) {

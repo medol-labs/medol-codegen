@@ -4,12 +4,12 @@ import <%= rootPackage %>.modelintegration.domain.types.ModelAction.INVOKE
 import <%= rootPackage %>.modelintegration.domain.types.ModelAction.STREAM
 import <%= rootPackage %>.modelstreaminginference.runtime.*
 import <%= rootPackage %>.modelstreaminginference.domain.types.*
-import com.fasterxml.jackson.databind.DeserializationFeature
+import tech.medo.ai.runtime.core.streaming.JsonUnaryChannel
+import tech.medo.ai.runtime.api.StreamScope
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.stereotype.Component
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.Executors
 
 // Construct a local handle only. Remote calls start after registration, in prepare or submit.
 interface NativeModelStreamAdapter : ModelServiceAdapter {
@@ -90,44 +90,19 @@ class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val
             return route.adapter.openUnary(route, control, execution, limits)
         }
         require(s.inputFormat == "application/json" && s.outputFormat == "application/json")
-        val timeout = ((requireNotNull(s.streamPolicy).maxResultAgeMs - 1) / 1000 + 1).coerceIn(1,3600)
-        // Allow a bounded envelope in addition to the decoded output.
-        val wireLimit = Math.addExact(limits.maxResultBytes,64 * 1024)
-        return object : RemoteStreamFrameChannel {
-            override val handle = UnaryStreamExecution(execution.allocationEpoch)
-            private val executor = Executors.newVirtualThreadPerTaskExecutor()
+        val scope = StreamScope(requireNotNull(s.sessionId), requireNotNull(s.callerScope),
+            requireNotNull(s.sourceIdentity).runtime(), execution.runtime(), null)
+        val unary = JsonUnaryChannel(mapper, scope, requireNotNull(s.operation),
+            requireNotNull(s.streamPolicy).maxResultAgeMs, limits) { route.adapter.execute(route, it.domain()) }
+        return object : RemoteStreamFrameChannel, RuntimeBackedChannel {
+            override val delegate = unary
+            override val handle = RuntimeExecutionHandle(unary.handle)
             override fun submit(frame: StreamFrameEnvelope): CompletableFuture<StreamFrameReply> =
-                CompletableFuture.supplyAsync({
-                    val k = frame.key
-                    require(k.sessionId == s.sessionId && k.execution == execution && k.source == s.sourceIdentity)
-                    val input: JsonNode = mapper.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(frame.payload)
-                    require(!input.isMissingNode && !input.isNull)
-                    val callId = "${handle.reference.remoteExecutionId}-${k.sessionId}-${execution.allocationEpoch}-${execution.streamEpoch}-${k.sequence}"
-                    val body = mapper.createObjectNode().put("callId",callId).put("operation",s.operation)
-                        .put("sequence",k.sequence).put("capturedAt",k.capturedAt.toString())
-                        .put("width",k.width).put("height",k.height)
-                    body.set<JsonNode>("input",input)
-                    val response = handle.invoke {
-                        route.adapter.execute(route,ModelCall(INVOKE,callId,payload = body,timeoutSeconds = timeout,responseLimitBytes = wireLimit))
-                            .also { require(it.path("callId").textValue() == callId) }
-                    }
-                    decode(k,callId,response)
-                },executor)
-            override fun close() { handle.drain(); executor.shutdown() }
+                unary.submit(frame.runtime()).convert { it.domain() }
+            override fun close() = unary.close()
         }
     }
 
-    internal fun decode(key: StreamFrameKey, callId: String, response: JsonNode): StreamFrameReply {
-        require(response.path("callId").textValue() == callId)
-        val version = requireNotNull(response.path("actualModelVersion").textValue())
-        val geometry = response.path("geometry")
-        fun dimension(name: String) = geometry.path(name).also { require(it.isIntegralNumber && it.canConvertToInt()) }.intValue()
-        fun coefficient(name: String) = geometry.path(name).also { require(it.isNumber) }.doubleValue()
-        val transform = StreamGeometry(dimension("width"),dimension("height"),
-            coefficient("xx"),coefficient("xy"),coefficient("dx"),coefficient("yx"),coefficient("yy"),coefficient("dy"))
-        val output = requireNotNull(response.get("output"))
-        require(!output.isNull)
-        return StreamFrameReply(key,version,"application/json",transform,mapper.writeValueAsBytes(output))
-    }
+    internal fun decode(key: StreamFrameKey, callId: String, response: JsonNode) =
+        JsonUnaryChannel.decode(mapper, key.runtime(), callId, response).domain()
 }

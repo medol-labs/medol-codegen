@@ -18,17 +18,23 @@ import java.util.UUID
 
 @Component
 class StreamingSchemaService : DefineStreamingCapabilityService {
+<% if (!managed) { -%>
     private val mapper = ObjectMapper()
+<% } -%>
     override fun execute(input: DefineStreamingCapabilityInput): DefineStreamingCapabilityResult = with(input) {
         require(operation.matches(Regex("[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*[.@]v[1-9][0-9]*")))
-        require(listOf(inputFormat, outputFormat).all { it.isNotBlank() && it == it.trim() })
 <% if (managed) { -%>
-        require(continuity != StreamContinuityRequirement.CONTIGUOUS || !allowsFrameSkipping)
-        require(continuity != StreamContinuityRequirement.GAP_TOLERANT || allowsFrameSkipping)
-<% } -%>
+        val contract = tech.medo.ai.runtime.api.StreamContract(inputFormat, outputFormat,
+            tech.medo.ai.runtime.api.StreamProcessingMode.valueOf(processingMode.name),
+            tech.medo.ai.runtime.api.StreamCorrelationMode.valueOf(correlationMode.name), allowsFrameSkipping,
+            tech.medo.ai.runtime.api.StreamContinuityRequirement.valueOf(continuity.name), allowsRestart, allowsResume)
+        DefineStreamingCapabilityResult.Succeeded(tech.medo.ai.runtime.core.StreamingSchema.digest(inputSchema, outputSchema, contract))
+<% } else { -%>
+        require(listOf(inputFormat, outputFormat).all { it.isNotBlank() && it == it.trim() })
         val schemas = InferenceJson.contract(inputSchema, outputSchema)
         val contract = listOf(schemas, inputFormat, outputFormat, processingMode.name, correlationMode.name, allowsFrameSkipping<% if (managed) { %>, continuity.name<% } %><% if (supervised) { %>, allowsRestart, allowsResume<% } %>)
         DefineStreamingCapabilityResult.Succeeded(InferenceJson.digest(mapper.writeValueAsString(contract)))
+<% } -%>
     }
 }
 

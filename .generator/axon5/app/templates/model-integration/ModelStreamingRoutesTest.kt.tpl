@@ -225,6 +225,8 @@ class ModelStreamingRoutesTest {
                 stateEnteredAt = now
                 providerKey = "mi_stream_" + mid.toString().replace("-","")
                 maxInFlightFrames = 1
+                continuity = StreamContinuityRequirement.INDEPENDENT
+                allowsFrameSkipping = true
                 inputFormat = json
                 outputFormat = json
                 streamPolicy = StreamPolicy(30,1,3000,5000,StreamBackpressurePolicy.LATEST_ONLY,StreamRecoveryMode.RESTART,

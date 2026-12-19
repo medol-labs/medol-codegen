@@ -86,9 +86,11 @@ class ExportSource(private val store: ExportStore, private val handler: ExportHa
 - claim 应原子领取到期工作并返回含租约标识的快照，无工作时返回 null。process 必须完成或重新安排工作。异常进入 defer，失败时保留到期可恢复的租约。状态更新必须核对代次和租约。
 - 不要在数据库事务中等待远端调用。需要外部副作用的模块自行保存发送意图、实现远端核对并保存回执。接入前移除同一工作的旧调度器，避免重复的消费入口。
 
-## ModelInference 和 ModelIntegration 运行时依赖
+## AI 运行时依赖
 
-Axon5 为本部署启用模型目录或任务推理的应用模块生成 `tech.medo:medol-ai-runtime-core:0.1.0-SNAPSHOT` 依赖。该版本在本地联调阶段，首次构建前在 medol-ai-runtime 根目录执行 `./scripts/verify.sh`。CI 和容器使用独立 Maven 仓库时须先在对应环境安装，或从内部制品库提供父 POM、api 和 core。生成器镜像本身无需加载 JAR。
+Axon5 为本部署启用模型目录、任务推理或流式推理的应用模块生成 `tech.medo:medol-ai-runtime-core:0.1.0-SNAPSHOT` 依赖。该版本在本地联调阶段，首次构建前在 medol-ai-runtime 根目录执行 `./scripts/verify.sh`。CI 和容器使用独立 Maven 仓库时须先在对应环境安装，或从内部制品库提供父 POM、api 和 core。生成器镜像本身无需加载 JAR。
+
+R4 流式部署的升级及验证见 [Streaming runtime](streaming-runtime.md)。
 
 R3 升级同时更新应用 POM 和 modelinference/runtime。原 Flyway 脚本、事件命名空间、业务等级策略和自定义 InferenceProvider 接口保留。SpringInferenceSql 桥接 JdbcTemplate、事务和数据库时钟选择。InferenceWorker 将 Axon 状态转换为运行时快照，并将结果转为领域命令。独立 HTTP Provider 的响应上限为 16 MiB。手写代码若引用队列内部类型，应改用 tech.medo.ai.runtime.core.inference 包，队列工作项的等级使用 tech.medo.ai.runtime.api.InferenceServiceClass。领域事件仍使用生成枚举。
 

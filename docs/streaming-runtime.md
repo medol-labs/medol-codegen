@@ -2,6 +2,16 @@
 
 The generator emits these in-process contracts for managed ModelStreamingInference deployments. ModelIntegration is optional. Keep worker orchestration, source authorization and model-specific readiness probes in handwritten adapters. Derive the caller UUID from an authenticated principal or a trusted ownership record. Never accept a viewer-supplied caller ID as proof of ownership.
 
+## Runtime dependency and upgrade
+
+The generated module depends on `tech.medo:medol-ai-runtime-core:0.1.0-SNAPSHOT` even when it only imports ModelStreamingInference. Run `./scripts/verify.sh` in medol-ai-runtime before building locally. CI and container builds also need that Maven version and its parent and API artifacts. Regenerate the application POM, modelstreaminginference/runtime, shared InferenceJson alias and any ModelIntegration adapters together. Keep existing MEDOL events and snapshots.
+
+StreamDataPlane and StreamPreview are Kotlin adapters. The runtime owns the preview loop, immutable frame buffers, bounded retention, JSON unary channel, preparation checks and serialized progress writes. The generated StreamMapping converts API types, copies bytes at mutable boundaries and propagates cancellation to the provider future. StreamGeometry, StreamBufferLimits, FrameAdmission and InferenceJson are Kotlin type aliases. Recompile extensions and update Java or reflective references to the corresponding runtime classes.
+
+Closing a channel can fail. A failed preview close leaves the session slot occupied and subsequent close attempts report failure. Quarantine the worker resources and reconcile remote termination independently. Never acknowledge release based on the local closed flag alone.
+
+Run `./mvnw -Dtest=StreamDataPlaneTest,StreamLeasesTest,StreamSupervisionTest,StreamingCatalogTest test` in a managed deployment. Add ModelStreamingRoutesTest and StreamingBindingFlowTest when generated for a directory deployment.
+
 ## Recovering control decisions
 
 Use StreamingInspection outside a command handler, after the command transaction has completed. It reads tagged entities through the local command gateway without appending events or invoking the timeout supervisor. No HTTP routes are added.

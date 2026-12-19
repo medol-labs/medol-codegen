@@ -18,19 +18,9 @@ data class StreamFrameKey(
     }
 }
 
-// Pixel coordinates in the output raster -> original source pixels, including rotation and padding.
-data class StreamGeometry(
-    val width: Int, val height: Int,
-    val xx: Double, val xy: Double, val dx: Double,
-    val yx: Double, val yy: Double, val dy: Double
-) {
-    init {
-        require(width > 0 && height > 0)
-        val det = xx * yy - xy * yx
-        require(listOf(xx,xy,dx,yx,yy,dy,det).all { it.isFinite() } && det != 0.0)
-    }
-    fun sourcePixel(x: Double, y: Double): Pair<Double,Double> = (xx*x + xy*y + dx) to (yx*x + yy*y + dy)
-}
+typealias StreamGeometry = tech.medo.ai.runtime.api.StreamGeometry
+typealias StreamBufferLimits = tech.medo.ai.runtime.api.StreamBufferLimits
+typealias FrameAdmission = tech.medo.ai.runtime.api.FrameAdmission
 
 data class StreamFrameEnvelope(val key: StreamFrameKey, val format: String, val payload: ByteArray)
 data class StreamFrameReply(
@@ -44,8 +34,6 @@ data class StreamResultEnvelope(
     fun visibleFor(displayed: StreamFrameKey, now: Instant) =
         displayed == reply.key && !now.isBefore(completedAt) && now < expiresAt
 }
-
-enum class FrameAdmission { ACCEPTED, RETRY, STALE, OUT_OF_ORDER, CLOSED }
 
 data class StreamControl(
     val session: StreamingInferenceSessionState, val lease: SessionLease, val catalog: StreamingCatalog, val reconnectCount: Long = 0<% if (integrated) { %>,
@@ -93,19 +81,4 @@ fun interface StreamCaptureSink {
 
 data class StreamCapturePair(val original: StreamFrameEnvelope, val result: StreamResultEnvelope) {
     init { require(original.key == result.reply.key) }
-    internal val size get() = original.payload.size.toLong() + result.reply.payload.size
-    internal fun detached() = StreamCapturePair(original.copy(payload = original.payload.copyOf()),
-        result.copy(reply = result.reply.copy(payload = result.reply.payload.copyOf())))
-}
-
-data class StreamBufferLimits(
-    val maxFrameBytes: Int = 8 * 1024 * 1024, val maxResultBytes: Int = 8 * 1024 * 1024,
-    val maxPendingBytes: Long = 64L * 1024 * 1024, val providerTimeoutMs: Long = 5000,
-    val maxRetainedFrames: Int = 32, val maxRetainedBytes: Long = 64L * 1024 * 1024,
-    val selectionWindowMs: Long = 2000, val pinLifetimeMs: Long = 30000
-) {
-    init {
-        require(maxRetainedFrames > 0 && maxRetainedBytes > 0 && selectionWindowMs > 0 && pinLifetimeMs > 0)
-        require(maxFrameBytes > 0 && maxResultBytes > 0 && maxPendingBytes >= maxFrameBytes && providerTimeoutMs > 0)
-    }
 }

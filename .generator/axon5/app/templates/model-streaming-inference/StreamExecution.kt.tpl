@@ -20,41 +20,20 @@ interface RemoteStreamFrameChannel : StreamFrameChannel {
     val handle: StreamExecutionHandle
 }
 
-// For synchronous unary providers only. Cancellation of a local future is not a remote acknowledgement.
+internal class RuntimeExecutionHandle(private val delegate: tech.medo.ai.runtime.api.StreamExecutionHandle) :
+    StreamExecutionHandle {
+    override val reference = delegate.reference.run { StreamExecutionReference(executionId, remoteExecutionId, allocationEpoch) }
+    override fun drain() = StreamTerminationStatus.valueOf(delegate.drain().name)
+    override fun terminate() = StreamTerminationStatus.valueOf(delegate.terminate().name)
+    override fun inspectTermination() = StreamTerminationStatus.valueOf(delegate.inspectTermination().name)
+}
+
 class UnaryStreamExecution(epoch: Long) : StreamExecutionHandle {
-    override val reference = StreamExecutionReference(UUID.randomUUID(), UUID.randomUUID().toString(), epoch)
-    private var accepting = true
-    private var unresolved = false
-    private var active = 0
-
-    fun <T> invoke(send: () -> T): T {
-        synchronized(this) {
-            check(accepting && !unresolved)
-            active++
-        }
-        var replied = false
-        try {
-            return send().also { replied = true }
-        } finally {
-            synchronized(this) {
-                if (!replied) unresolved = true
-                active--
-            }
-        }
-    }
-
-    @Synchronized override fun drain(): StreamTerminationStatus {
-        accepting = false
-        return inspectTermination()
-    }
-
-    // No cancellation protocol exists for a plain unary call.
-    override fun terminate() = drain()
-
-    @Synchronized override fun inspectTermination() = when {
-        active != 0 -> StreamTerminationStatus.PENDING
-        unresolved -> StreamTerminationStatus.UNKNOWN
-        accepting -> StreamTerminationStatus.PENDING
-        else -> StreamTerminationStatus.DRAINED
-    }
+    private val delegate = tech.medo.ai.runtime.core.UnaryStreamExecution(epoch)
+    private val handle = RuntimeExecutionHandle(delegate)
+    override val reference = handle.reference
+    override fun drain() = handle.drain()
+    override fun terminate() = handle.terminate()
+    override fun inspectTermination() = handle.inspectTermination()
+    fun <T> invoke(send: () -> T) = delegate.invoke(send)
 }

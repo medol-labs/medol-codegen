@@ -3,7 +3,8 @@ package <%= rootPackage %>.modelstreaminginference.runtime
 import <%= rootPackage %>.modelstreaminginference.domain.states.StreamingInferenceSessionStateEnum.*
 import <%= rootPackage %>.modelstreaminginference.domain.types.*
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
+import tech.medo.ai.runtime.core.streaming.PreparedChannel
+import tech.medo.ai.runtime.core.streaming.StreamWarmup
 
 // The provider must observe the loaded model, perform required warmup and restore state
 // on this channel. Never construct evidence by copying the requested binding.
@@ -19,14 +20,10 @@ internal class PreparationTarget(
     private val binding = control.session.bindingId
     private val origin = control.session.sourceIdentity
     private val policy = control.session.streamPolicy
-    val resumable = policy?.recoveryMode == StreamRecoveryMode.RESUME
-    val restore = if (resumable && state != Starting) requireNotNull(control.lease.checkpoint).also {
-        val state = requireNotNull(it.recovery)
-        require(it.streamEpoch == execution.streamEpoch - 1 && state.streamEpoch == it.streamEpoch &&
-            state.modelVersion == control.session.modelVersion && state.processedSequence == it.lastProcessedSequence &&
-            it.lastProcessedSequence == it.lastAcceptedSequence && it.lastProcessedSequence > 0 &&
-            it.lastDeliveredSequence in 0..it.lastProcessedSequence)
-    } else null
+    private val checkpoint = control.lease.checkpoint
+    val warmup = StreamWarmup(requireNotNull(control.session.modelVersion), requireNotNull(control.session.schemaDigest),
+        requireNotNull(control.session.routeDigest), control.session.warmupRequired != false,
+        policy?.recoveryMode == StreamRecoveryMode.RESUME, execution.runtime(), state != Starting, checkpoint?.runtime())
     private val key = control.session.providerKey
     private val mode = control.session.executionMode
 <% if (integrated) { -%>
@@ -48,7 +45,7 @@ internal class PreparationTarget(
             s.sourceIdentity == origin && s.streamPolicy == policy && s.providerKey == key &&
             s.modelVersion == version && s.schemaDigest == schema && s.routeDigest == digest &&
             s.executionMode == mode && <% if (integrated) { %>s.modelRoute == route && <% } %>s.correlationMode == StreamCorrelationMode.PER_FRAME)
-        if (restore != null) require(v.lease.checkpoint == restore)
+        if (warmup.restore != null) require(v.lease.checkpoint == checkpoint)
         v.catalog.requireAllowed(binding)
         if (running) {
             require(s.controlRevision == revision + 1 && s.execution == execution && s.evidence == evidence)
@@ -61,12 +58,11 @@ internal class PreparationTarget(
 }
 
 // Owned by the worker until open transfers the channel to StreamPreview. Use with use { ... }.
-class PreparedStream internal constructor(internal val target: PreparationTarget, prepared: PreparedStreamChannel) : AutoCloseable {
+class PreparedStream internal constructor(internal val target: PreparationTarget, private val prepared: PreparedChannel) : AutoCloseable {
     val sessionId = target.sessionId
     val expectedRevision = target.revision
     val execution = target.execution
-    val evidence = prepared.evidence
-    private val channel = AtomicReference<StreamFrameChannel?>(prepared.channel)
-    internal fun take() = checkNotNull(channel.getAndSet(null)) { "Preparation already consumed" }
-    override fun close() { channel.getAndSet(null)?.close() }
+    val evidence = prepared.evidence.domain()
+    internal fun take() = prepared.take()
+    override fun close() = prepared.close()
 }

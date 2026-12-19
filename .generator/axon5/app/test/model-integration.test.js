@@ -196,6 +196,15 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     g.model.slices.push({context,name:'SwitchStreamingBinding'});
     writer.writeRuntime(g);
     assert.match(g.files.get(plane),/rules.requireDelivery/);
+    assert.match(g.files.get(plane),/RuntimePreview\(frozen/);
+    assert.doesNotMatch(g.files.get(plane),/class PendingFrame|Thread.startVirtualThread|fun checkpointDue/);
+    const mapping = 'modelstreaminginference/runtime/StreamMapping.kt';
+    const progress = g.files.get('modelstreaminginference/runtime/StreamProgress.kt');
+    assert.match(progress, /StreamProgressCoordinator/);
+    assert.doesNotMatch(progress, /Thread.sleep|ConcurrentHashMap/);
+    assert.match(g.files.get(mapping), /RecoverableStreamChannel/);
+    assert.match(g.files.get(contracts[1]), /AuthorityWindow/);
+    assert.match(g.files.get(contracts[2]), /StreamWarmup/);
     for (const file of contracts) assert.doesNotMatch(g.files.get(file), /modelintegration|modelRoute|RestController/);
     assert.match(g.files.get(contracts[0]), /class StreamHistory/);
     assert.match(g.files.get(contracts[1]), /class StreamControlWindow/);
@@ -219,6 +228,8 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     assert.match(g.files.get(integrated), /registerExecution/);
     assert.match(g.files.get('modelstreaminginference/runtime/StreamExecution.kt'), /interface StreamExecutionHandle/);
     assert.match(g.files.get(integrated), /route.adapter.openUnary/);
+    assert.match(g.files.get(integrated), /JsonUnaryChannel/);
+    assert.doesNotMatch(g.files.get(integrated), /newVirtualThreadPerTaskExecutor/);
     assert.match(g.files.get(integrated), /require\(s.inputFormat == "application\/json"/);
     const binary = g.files.get('modelintegration/runtime/ModelTransport.kt');
     assert.match(binary, /fun sendBinary/);
@@ -234,6 +245,7 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     assert.equal(g.files.has(plane),false);
     for (const file of contracts) assert.equal(g.files.has(file), false);
     assert.equal(g.files.has(types),false);
+    assert.equal(g.files.has(mapping),false);
 });
 
 test('only directory deployments depend on the runtime and regeneration removes it cleanly', () => {
@@ -242,7 +254,7 @@ test('only directory deployments depend on the runtime and regeneration removes 
     const template = fs.readFileSync(g.templatePath('pom.xml.tpl'), 'utf8');
     const render = () => ejs.render(template, {
         rootPackage:'example.app', appName:'example', appPort:8080, hasInfra:false, hasSharedKernel:false,
-        modelIntegration:!!directory.local(g.model), modelInference:true
+        modelIntegration:!!directory.local(g.model), modelInference:false
     });
     const pom = render();
     assert.equal(pom.match(/<artifactId>medol-ai-runtime-core<\/artifactId>/g)?.length, 1);
@@ -257,5 +269,5 @@ test('only directory deployments depend on the runtime and regeneration removes 
     g.model.deployment = 'Elsewhere';
     const next = preserveBusinessMavenDependencies(render(), pom, 'example');
     assert.doesNotMatch(next, /medol-ai-runtime/);
-    assert.match(next, /json-schema-validator/);
+    assert.doesNotMatch(next, /json-schema-validator/);
 });

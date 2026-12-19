@@ -347,8 +347,28 @@ class StreamPreview internal constructor(
         latestOriginal = job.original
         latest = StreamResultEnvelope(reply.copy(payload = reply.payload.copyOf()),binding,route,schema,
             job.received,job.started,now,expires)
+        signalResultChange()
         lastResult = now
         telemetry.sample(c.session,c.lease,c.catalog,execution,Duration.between(job.started,now).toMillis(),queue.size)
+    }
+
+    // Coalesced wake-up only. No payloads or callbacks on the inference thread.
+    private val resultSignal = Object()
+    private var resultRevision = 0L
+
+    private fun signalResultChange() = synchronized(resultSignal) {
+        resultRevision++
+        resultSignal.notifyAll()
+    }
+
+    // Sample before reading. All viewers can observe the same change, even after take().
+    // The caller must recheck authorization and visibility before publishing any bytes.
+    fun awaitResultChange(viewer: UUID, observed: Long, timeoutMs: Long): Long {
+        require(viewer == caller && timeoutMs in 0..1000)
+        return synchronized(resultSignal) {
+            if (!closed && timeoutMs > 0 && observed == resultRevision) resultSignal.wait(timeoutMs)
+            resultRevision
+        }
     }
 
     // Lets a viewer locate the matching frame in its own bounded display buffer.
@@ -497,6 +517,7 @@ class StreamPreview internal constructor(
     override fun close() {
         if (closed) return
         closed = true
+        signalResultChange()
         queue.clear()
         latest = null
         latestOriginal = null

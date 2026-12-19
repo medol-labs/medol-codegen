@@ -330,6 +330,24 @@ class StreamDataPlaneTest {
         assertNull(p.readPinned(caller,pin))
     }
 
+    @Test fun deliverySignalCoalescesAndSurvivesConsumption() {
+        val p = open()
+        val initial = p.awaitResultChange(caller,-1,0)
+        assertThrows<IllegalArgumentException> { p.awaitResultChange(worker,initial,1) }
+        assertThrows<IllegalArgumentException> { p.awaitResultChange(caller,initial,1001) }
+        val a = frame(1)
+        p.offer(a)
+        tick(p)
+        jobs.single().complete(reply(0))
+        tick(p,10)
+        assertNotNull(p.take(caller,a.key))
+        val changed = p.awaitResultChange(caller,initial,100)
+        assertNotEquals(initial,changed)
+        assertEquals(changed,p.awaitResultChange(caller,changed,1))
+        p.close()
+        assertNotEquals(changed,p.awaitResultChange(caller,changed,100))
+    }
+
     @Test fun latestOnlyCopiesInputAndAlignsByAcquisition() {
         val p = open()
         val a = frame(1)

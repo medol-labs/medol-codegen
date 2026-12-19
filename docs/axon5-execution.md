@@ -88,7 +88,7 @@ class ExportSource(private val store: ExportStore, private val handler: ExportHa
 
 ## AI 运行时依赖
 
-Axon5 为本部署启用模型目录、任务推理或流式推理的应用模块生成 `tech.medo:medol-ai-runtime-core:0.1.0` 依赖。可直接使用固定版 Maven 发行包。从源码联调时在 medol-ai-runtime 根目录执行 `./scripts/verify.sh`。CI 和容器使用独立 Maven 仓库时须先在对应环境安装，或从内部制品库提供父 POM、api 和 core，托管流式推理还需要同版 worker。生成器镜像本身无需加载 JAR。
+Axon5 为本部署启用模型目录、任务推理或流式推理的应用模块生成 `tech.medo:medol-ai-runtime-core:0.2.0` 依赖。可直接使用固定版 Maven 发行包。从源码联调时在 medol-ai-runtime 根目录执行 `./scripts/verify.sh`。CI 和容器使用独立 Maven 仓库时须先在对应环境安装，或从内部制品库提供父 POM、api 和 core，托管流式推理还需要同版 worker。生成器镜像本身无需加载 JAR。
 
 R4 流式部署的升级及验证见 [Streaming runtime](streaming-runtime.md)。
 

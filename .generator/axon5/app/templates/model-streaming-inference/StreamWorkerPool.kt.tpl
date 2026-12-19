@@ -1,7 +1,22 @@
 package <%= rootPackage %>.modelstreaminginference.runtime
 
 import <%= rootPackage %>.modelstreaminginference.domain.types.*
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.context.event.ApplicationReadyEvent
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.context.event.ContextClosedEvent
+import org.springframework.context.event.EventListener
+import org.springframework.core.Ordered
+import org.springframework.core.annotation.Order
+import org.springframework.core.env.Environment
+import tech.medo.ai.runtime.api.WorkerDirectory
+import tech.medo.ai.runtime.worker.JdbcWorkerDirectory
+import tech.medo.ai.runtime.worker.WorkerProcess
 import tech.medo.ai.runtime.worker.WorkerPool
+import java.net.URI
+import java.time.Duration
 import tech.medo.ai.runtime.worker.WorkerSettings
 import tech.medo.ai.runtime.worker.StreamResourceRequirement as Demand
 import tech.medo.ai.runtime.worker.StreamResourceGrant as Grant
@@ -28,10 +43,41 @@ class StreamRegistration(private val pool: WorkerPool) {
         }, mode?.let { tech.medo.ai.runtime.api.StreamProcessingMode.valueOf(it.name) })
 }
 
+// Entry-only applications enable discovery without supplying a local WorkerSettings bean.
+@Configuration(proxyBeanMethods = false)
+class StreamWorkerConfiguration {
+    @Bean
+    @DependsOnDatabaseInitialization
+    @ConditionalOnProperty(name = ["medol.ai.worker.directory-enabled"], havingValue = "true")
+    fun workerDirectory(source: DataSource, env: Environment): WorkerDirectory =
+        JdbcWorkerDirectory(source, Duration.ofMillis(env.getProperty("medol.ai.worker.ttl-ms", Long::class.java, 6000L)))
+
+    @Bean(destroyMethod = "close")
+    fun workerProcess(settings: WorkerSettings?, directory: WorkerDirectory?, env: Environment): WorkerProcess? {
+        val endpoint = env.getProperty("medol.ai.worker.internal-endpoint")
+        if (settings == null) {
+            require(endpoint.isNullOrBlank()) { "An entry-only node cannot advertise an endpoint" }
+            return null
+        }
+        return WorkerProcess(requireNotNull(settings.workerId), directory, endpoint?.let(URI::create),
+            Duration.ofMillis(env.getProperty("medol.ai.worker.heartbeat-ms", Long::class.java, 2000L)))
+    }
+}
+
 // Explicitly constructed by the application after its database and worker policy are ready.
-open class StreamWorkerPool(source: DataSource, config: WorkerSettings) :
+open class StreamWorkerPool(source: DataSource, config: WorkerSettings,
+    process: WorkerProcess = WorkerProcess(requireNotNull(config.workerId))) :
     StreamReservationVerifier, StreamReleaseVerifier, AutoCloseable {
-    val resources = WorkerPool(source, config)
+    val resources = WorkerPool(source, config, process)
+
+    @EventListener(ApplicationReadyEvent::class)
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    fun readyWorker() = resources.process.ready()
+
+    @EventListener(ContextClosedEvent::class)
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    fun drainWorker() = resources.process.drain()
+
     val remote = StreamRegistration(resources)
     val worker get() = resources.worker
 

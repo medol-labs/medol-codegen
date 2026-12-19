@@ -59,7 +59,9 @@ class StreamSupervision(
 
     fun requireCurrent(s: StreamingInferenceSessionState, lease: SessionLease) {
         require(timeout(s, lease, LocalDateTime.now(ZoneOffset.UTC)) == null) { "Streaming operation expired" }
-        require(authorized(s)) { "Streaming source authorization changed" }
+        val pinned = requireNotNull(s.sourceIdentity)
+        require(sources.singleOrNull()?.resolveServing(requireNotNull(s.callerScope), requireNotNull(s.streamId),
+            requireNotNull(s.capabilityId), requireNotNull(s.inputFormat)) == pinned) { "Streaming worker authorization changed" }
     }
 
     // Called with current authoritative state for subscription and each result handoff.

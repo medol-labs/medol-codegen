@@ -5,9 +5,22 @@ import <%= rootPackage %>.modelstreaminginference.events.*
 import org.axonframework.messaging.eventhandling.annotation.EventHandler
 import org.axonframework.messaging.eventhandling.replay.annotation.DisallowReplay
 import org.springframework.stereotype.Component
+<% if (servingIdentity) { -%>
+import <%= rootPackage %>.modelstreaminginference.domain.types.StreamServingIdentity
+<% } -%>
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+<% if (!servingIdentity) { -%>
+data class StreamServingIdentity(val servingWorkerId: UUID, val servingWorkerEpoch: UUID,
+    val authorizationGeneration: UUID, val executionGeneration: UUID)
+
+<% } -%>
+// Pin one immutable authority to a window, including provider work already queued.
+class StreamServingFence(val identity: StreamServingIdentity, private val current: (StreamServingIdentity) -> Boolean) {
+    internal fun permits(control: StreamControl) = control.lease.servedBy(identity.servingWorkerId) && current(identity)
+}
 
 // One local worker per session. The worker refreshes off the frame path and closes on handoff.
 @Component
@@ -15,9 +28,10 @@ import java.util.concurrent.ConcurrentHashMap
 class StreamControlRegistry(private val inspection: StreamingInspection, private val rules: StreamSupervision) {
     private val windows = ConcurrentHashMap<UUID, StreamControlWindow>()
 
-    fun watch(caller: UUID, sessionId: UUID, ttl: Duration = Duration.ofSeconds(2)): StreamControlWindow {
+    fun watch(caller: UUID, sessionId: UUID, ttl: Duration = Duration.ofSeconds(2),
+              serving: StreamServingFence? = null): StreamControlWindow {
         val window = StreamControlWindow(sessionId, caller, rules, ttl, { inspection.control(caller, sessionId) },
-            { windows.remove(sessionId, it) })
+            { windows.remove(sessionId, it) }, serving = serving)
         check(windows.putIfAbsent(sessionId, window) == null) { "Session already watched" }
         return window
     }
@@ -38,7 +52,8 @@ class StreamControlRegistry(private val inspection: StreamingInspection, private
 class StreamControlWindow internal constructor(
     private val id: UUID, private val caller: UUID, private val rules: StreamSupervision,
     ttl: Duration, private val load: () -> StreamControl?,
-    private val remove: (StreamControlWindow) -> Unit = {}, private val ticks: () -> Long = System::nanoTime
+    private val remove: (StreamControlWindow) -> Unit = {}, private val ticks: () -> Long = System::nanoTime,
+    private val serving: StreamServingFence? = null
 ) : StreamControlSource, AutoCloseable {
     private val lifetime = ttl.toNanos().also { require(it in 1..Duration.ofSeconds(5).toNanos()) }
     private var closed = false
@@ -91,6 +106,7 @@ class StreamControlWindow internal constructor(
         val v = view ?: return null
         val s = v.session
         return try {
+            require(serving == null || serving.permits(v))
             require(ticks() - sampled < lifetime && s.sessionId == id && s.callerScope == caller)
             require(requireNotNull(s.controlRevision) >= floor)
             when (s.currentState) {

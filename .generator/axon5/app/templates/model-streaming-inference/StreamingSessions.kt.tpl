@@ -14,6 +14,9 @@ import java.util.UUID
 fun interface StreamingSourceAuthorizer {
 <% if (supervised) { -%>
     fun resolve(caller: UUID, streamId: UUID, capabilityId: UUID, inputFormat: String): <%= rootPackage %>.modelstreaminginference.domain.types.StreamSourceIdentity?
+    // Worker-side checks use a local, bounded view. Control authorization can be shared.
+    fun resolveServing(caller: UUID, streamId: UUID, capabilityId: UUID, inputFormat: String) =
+        resolve(caller, streamId, capabilityId, inputFormat)
 <% } else { -%>
     fun allows(caller: UUID, streamId: UUID, capabilityId: UUID, inputFormat: String): Boolean
 <% } -%>

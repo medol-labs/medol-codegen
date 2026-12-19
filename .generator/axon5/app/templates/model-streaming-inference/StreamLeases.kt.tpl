@@ -27,6 +27,7 @@ private fun now() = LocalDateTime.now(ZoneOffset.UTC)
 class SessionLease @EntityCreator constructor() {
 <% if (supervised) { -%>
     private var worker: UUID? = null
+    internal fun servedBy(id: UUID) = worker == id
     private var epoch: Long? = null
     final var recovery: StreamRecoveryCheckpoint? = null
         private set

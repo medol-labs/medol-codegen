@@ -132,6 +132,21 @@ class StreamDataPlaneTest {
         assertEquals(4,closes)
     }
 
+    @Test fun servingFenceRejectsReplacementEvenOnTheSameWorker() {
+        val original = StreamServingIdentity(worker, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
+        var current = original
+        fun watch(identity: StreamServingIdentity) = StreamControlWindow(id,caller,rules,Duration.ofSeconds(1),
+            { control }, serving = StreamServingFence(identity) { it == current })
+        val old = watch(original)
+        assertTrue(old.refresh())
+        current = original.copy(executionGeneration = UUID.randomUUID())
+        assertNull(old.current(id))
+        assertFalse(old.refresh())
+        assertTrue(watch(current).refresh())
+        current = original.copy(servingWorkerId = UUID.randomUUID())
+        assertFalse(watch(current).refresh())
+    }
+
     @Test fun localWindowFencesExpiredAndSupersededLoads() {
         var now = 0L
         var loads = 0

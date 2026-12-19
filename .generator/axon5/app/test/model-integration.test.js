@@ -195,6 +195,12 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     for (const file of contracts) assert.doesNotMatch(g.files.get(file), /modelintegration|modelRoute|RestController/);
     assert.match(g.files.get(contracts[0]), /class StreamHistory/);
     assert.match(g.files.get(contracts[1]), /class StreamControlWindow/);
+    assert.doesNotMatch(g.files.get(contracts[1]), /domain.types.StreamServingIdentity/);
+    g.model.valueTypes = [...(g.model.valueTypes || []), {name:'StreamServingIdentity'}];
+    writer.writeRuntime(g);
+    assert.match(g.files.get(contracts[1]), /domain.types.StreamServingIdentity/);
+    assert.match(g.files.get(contracts[1]), /serving.permits/);
+    assert.match(g.files.get('modelstreaminginference/runtime/StreamSupervision.kt'), /resolveServing/);
     assert.match(g.files.get(contracts[2]), /class PreparedStream/);
     assert.doesNotMatch(g.files.get(types),/modelintegration|@Command|@Event/);
     assert.doesNotMatch(g.files.get(plane),/SubmitFrameCommand|FrameProcessedEvent/);

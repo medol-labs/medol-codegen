@@ -17,10 +17,11 @@ export function initializeWorkspace(source, destination, manifest) {
 }
 
 export function commandFor(action, args) {
-    const scripts = {environment: 'prepare-environment', registry: 'instance-registry', task: 'task', pipeline: 'pipeline', cases: 'cases', data: 'prepare-data'};
+    const scripts = {environment: 'prepare-environment', registry: 'instance-registry', task: 'task', pipeline: 'pipeline', cases: 'cases', data: 'prepare-data',
+        journeys: 'journey-acceptance', adoption: 'journey-adoption'};
     if (action === 'exec' && args.length) return args;
     if (scripts[action] && args.length) return ['node', `simulation/src/${scripts[action]}.mjs`, ...args];
-    throw new Error('Usage: init | info | environment <config> | registry <args> | task <tasks> <name> | pipeline plan|run <config> | cases <args> | data <args> | exec <command>');
+    throw new Error('Usage: init | info | environment <config> | registry <args> | task <tasks> <name> | pipeline plan|run <config> | cases <args> | journeys <args> | adoption <args> | data <args> | exec <command>');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

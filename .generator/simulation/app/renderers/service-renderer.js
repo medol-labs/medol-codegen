@@ -30,6 +30,7 @@ function simulationFiles(model, options = {}) {
 
 function serviceFiles(root, model) {
     return {
+        [outputPath(root, 'JOURNEYS.md')]: readFileSync(path.join(__dirname, '../JOURNEYS.md'), 'utf8'),
         ...Object.fromEntries(['Dockerfile', 'entrypoint.mjs', 'run.sh', 'package.mjs', 'README.md'].map(name =>
             [outputPath(root, `toolkit/${name}`), readFileSync(path.join(__dirname, '../toolkit', name), 'utf8')])),
         [outputPath(root, 'toolkit/config.json-example')]: JSON.stringify({image: 'medol/simulation-tool:1.0.0', platform: 'linux/arm64', inputs: ['simulation/', 'operations/'], publicPolicies: []}, null, 2) + '\n',
@@ -46,7 +47,7 @@ function serviceFiles(root, model) {
         [outputPath(root, 'src/runtime/kubernetes-access.mjs')]: readFileSync(path.join(__dirname, '../kubernetes-access.mjs'), 'utf8').replace("'./readiness-runtime.mjs'", "'./readiness.mjs'"),
         [outputPath(root, 'src/worker.mjs')]: readFileSync(path.join(__dirname, '../worker-transfer.mjs'), 'utf8').replace("'./task-entry.mjs'", "'./task.mjs'"),
         [outputPath(root, 'EXTENSIONS.md')]: readFileSync(path.join(__dirname, '../extension-guide.md'), 'utf8'),
-        ...Object.fromEntries(['journey-compiler.mjs', 'journey-adoption.mjs', 'journey-run-record.mjs'].map(name =>
+        ...Object.fromEntries(['journey-acceptance.mjs', 'journey-compiler.mjs', 'journey-adoption.mjs', 'journey-run-record.mjs'].map(name =>
             [outputPath(root, 'src/' + name), readFileSync(path.join(__dirname, '../' + name), 'utf8')
                 .replace("'./case-design.mjs'", "'./cases.mjs'").replace("'./data-plan-runtime.mjs'", "'./data-plan.mjs'")])),
         [outputPath(root, 'src/journey-case-bundle.mjs')]: readFileSync(path.join(__dirname, '../journey-case-bundle.mjs'), 'utf8'),
@@ -969,6 +970,9 @@ See [WORKFLOW.md](WORKFLOW.md) for the seven-step workflow: environment preparat
 build and publish, service deployment, case design, data preparation, test execution,
 and result collection. Build and publish are separate CLI stages. The existing
 scenario service below is not a substitute for reviewing candidate test cases.
+
+See [JOURNEYS.md](JOURNEYS.md) for project-owned acceptance drafts, review,
+adoption and execution.
 
 ## Start
 

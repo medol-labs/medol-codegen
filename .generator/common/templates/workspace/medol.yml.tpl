@@ -1,9 +1,9 @@
 name: Medol Generated System
 
 toolchain:
-  editorImage: medol-project:p1
-  exporterImage: medol-export:p1
-  generatorImage: medol-codegen:p1
+  editorImage: medol-project:p1.2
+  exporterImage: medol-export:p1.2
+  generatorImage: medol-codegen:p1.2
 
 generators:
   axon5:
@@ -15,7 +15,8 @@ generators:
   docs:
     enabled: false
     output: .
-    mode: requirements
+    mode: documentation
+    # kinds: [prd, software-design, test-outline]
   simulation:
     enabled: false
     output: simulation

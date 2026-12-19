@@ -115,9 +115,10 @@ function validateRows(rows, phase, context, at) {
     }
 }
 
-function validateCase(item, model, at) {
-    jsonObject(item, at, ['id', 'version', 'title', 'intent', 'parameters', 'given', 'when', 'then', 'approval'],
-        ['id', 'version', 'title', 'parameters', 'given', 'when', 'then', 'approval']);
+function validateCase(item, model, at, draft) {
+    const approval = draft ? [] : ['approval'];
+    jsonObject(item, at, ['id', 'version', 'title', 'intent', 'parameters', 'given', 'when', 'then', ...approval],
+        ['id', 'version', 'title', 'parameters', 'given', 'when', 'then', ...approval]);
     requireValue(isId(item.id) && isVersion(item.version) && isText(item.title), at, 'invalid case identity');
     requireValue(!Object.hasOwn(item, 'intent') || typeof item.intent === 'string', at, 'invalid intent');
     requireValue(isObject(item.parameters), at, 'expected parameter declarations');
@@ -132,6 +133,7 @@ function validateCase(item, model, at) {
     const context = {parameters: new Set(Object.keys(item.parameters)), ids: new Set(), outputs: new Set()};
     for (const phase of ['given', 'when', 'then']) validateRows(item[phase], phase, context, `${at}.${phase}`);
     requireValue(item.when.length && item.then.length, at, 'an approved journey requires actions and expectations');
+    if (draft) return;
     jsonObject(item.approval, `${at}.approval`, ['reviewer', 'reviewedAt', 'fingerprint']);
     requireValue(isText(item.approval.reviewer) && isText(item.approval.reviewedAt) && Number.isFinite(Date.parse(item.approval.reviewedAt))
         && item.approval.fingerprint === journeyCaseFingerprint(model, item), at, 'missing or stale approval');
@@ -145,6 +147,10 @@ function matchesParameter(value, type) {
 }
 
 export function validateJourneyBundle(bundle) {
+    return validateBundle(bundle, false);
+}
+
+function validateBundle(bundle, draft) {
     jsonObject(bundle, 'bundle', ['schemaVersion', 'model', 'cases', 'parameterSets'], ['schemaVersion', 'model', 'cases']);
     requireValue(bundle.schemaVersion === 1, 'bundle', 'unsupported schemaVersion');
     jsonObject(bundle.model, 'model', ['sourceSha256', 'workspaceId', 'versionId']);
@@ -152,7 +158,7 @@ export function validateJourneyBundle(bundle) {
     requireValue(Array.isArray(bundle.cases) && bundle.cases.length > 0, 'bundle', 'expected approved cases');
     const unique = new Map();
     for (const [index, item] of bundle.cases.entries()) {
-        validateCase(item, bundle.model, `cases[${index}]`);
+        validateCase(item, bundle.model, `cases[${index}]`, draft);
         const key = `${item.id}@${item.version}`;
         requireValue(!unique.has(key), 'cases', `duplicate ${key}`);
         unique.set(key, item);
@@ -179,8 +185,18 @@ export function validateJourneyBundle(bundle) {
     return bundle;
 }
 
+export function projectJourneyModel(codegenModel) {
+    const {source, dependencies = {}} = codegenModel.metadata ?? {};
+    requireValue(isHash(source?.sha256), 'model', 'missing model source SHA-256');
+    const digest = createHash('sha256').update(canonicalJson({sourceSha256: source.sha256, dependencies})).digest('hex');
+    return {workspaceId: 'project:' + codegenModel.domain, versionId: 'project:' + digest, sourceSha256: source.sha256};
+}
+
 export function verifyJourneyModelPair(bundle, codegenModel) {
     validateJourneyBundle(bundle);
+    if (bundle.model.versionId.startsWith('project:')) {
+        requireValue(canonicalJson(bundle.model) === canonicalJson(projectJourneyModel(codegenModel)), 'model', 'project model or dependencies changed');
+    }
     const source = codegenModel?.metadata?.source;
     requireValue(isHash(source?.sha256) && source.sha256 === bundle.model.sourceSha256, 'model', 'source SHA-256 missing or does not match');
     if (source.workspaceId === bundle.model.workspaceId && source.versionId !== undefined) {
@@ -193,6 +209,31 @@ export function verifyJourneyModelPair(bundle, codegenModel) {
 // compiler will additionally resolve types, output paths and deployment roles.
 export function verifyJourneyInterfaces(bundle, contracts) {
     validateJourneyBundle(bundle);
+    return checkInterfaces(bundle, contracts);
+}
+
+export function verifyJourneyDraft(bundle, codegenModel, contracts) {
+    validateBundle(bundle, true);
+    requireValue(canonicalJson(bundle.model) === canonicalJson(projectJourneyModel(codegenModel)), 'model', 'project model or dependencies changed');
+    requireValue(bundle.cases.length === 1, 'draft', 'review one case version at a time');
+    const item = bundle.cases[0];
+    const observes = rows => rows.some(row => row.kind === 'observe' || (row.kind === 'foreach' && observes(row.rows)));
+    requireValue(observes(item.then), 'then', 'expected an observation of business state');
+    const commands = new Set(codegenModel.slices.flatMap(slice => (slice.commands ?? []).map(command => command.id)));
+    const queries = new Set(codegenModel.slices.flatMap(slice => (slice.readmodels ?? []).map(view => view.id)));
+    function check(rows) {
+        for (const row of rows) {
+            if (row.kind === 'foreach') check(row.rows);
+            if (row.kind === 'compare') requireValue([row.left, row.right].some(value => value.output || value.item),
+                row.id, 'compare a step output or collection item');
+            if (row.elementId) requireValue((row.kind === 'command' ? commands : queries).has(row.elementId), row.id, 'unknown model element ' + row.elementId);
+        }
+    }
+    check([...item.given, ...item.when, ...item.then]);
+    checkInterfaces(bundle, contracts);
+}
+
+function checkInterfaces(bundle, contracts) {
     const operations = new Map();
     for (const contract of contracts) {
         requireValue(isObject(contract), 'interface', 'invalid contract');

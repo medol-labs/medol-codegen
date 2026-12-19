@@ -22,8 +22,8 @@ test('workspace launcher uses pinned tools until explicit upgrade and mounts pre
     };
     assert.match(launch('doctor'), /workspace:ro generator:old gen doctor/);
     assert.match(launch('export'), /workspace:rw exporter:old export/);
-    assert.match(launch('export', '--upgrade'), /medol-export:p1 export/);
-    assert.match(launch('upgrade', '--dry-run'), /workspace:ro medol-codegen:p1 gen upgrade --dry-run/);
+    assert.match(launch('export', '--upgrade'), /medol-export:p1\.2 export/);
+    assert.match(launch('upgrade', '--dry-run'), /workspace:ro medol-codegen:p1\.2 gen upgrade --dry-run/);
 });
 
 function temp(t) {
@@ -38,6 +38,34 @@ function write(dir, name, text) {
     fs.writeFileSync(file, text);
 }
 
+test('documentation refresh tracks generated output but preserves authored files', t => {
+    const root = temp(t);
+    const cli = path.resolve(__dirname, '../gen.sh');
+    const execute = () => run(root, 'generate', false, cli);
+    const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+    write(root, '.medol/medol.yml', 'generators:\n  docs:\n    mode: documentation\n    kinds: [prd, test-outline]\n');
+    write(root, '.medol/source.medol', 'source');
+    write(root, '.medol/codegen-model.json', JSON.stringify({domain: 'Sales', contexts: [{name: 'Orders'}],
+        slices: [{id: 'slice-1', context: 'Orders', name: 'CreateOrder', title: 'Create Order'}],
+        metadata: {schemaVersion: 1, medolVersion: '1.0.0', exporterSha256: sha256('tool'),
+            source: {sha256: sha256('source')}, dependencies: {'.medol/source.medol': sha256('source')}}}));
+    write(root, 'docs/manual/notes.md', 'human');
+    write(root, 'operations/config/dev.private.yml', 'not: [valid');
+    execute();
+    const first = read('.medol/baselines/docs.json');
+    assert.doesNotMatch(first, /dev.private/);
+    assert.deepEqual(fs.readdirSync(path.join(root, 'docs/generated')).sort(),
+        ['documentation.json', 'prd-use-cases.json', 'prd.md', 'test-outline.md']);
+    const {parseSimpleYaml} = require('../.generator/common/core/medol-workspace');
+    assert.deepEqual(parseSimpleYaml('kinds:\n  - prd\n  - test-outline').kinds, ['prd', 'test-outline']);
+    execute();
+    assert.equal(read('.medol/baselines/docs.json'), first);
+    write(root, 'docs/generated/prd.md', 'local change');
+    assert.throws(execute, /conflict/i);
+    assert.equal(read('docs/generated/prd.md'), 'local change');
+    assert.equal(read('docs/manual/notes.md'), 'human');
+});
+
 test('requirements and simulation drafts share spec IDs and preserve authored cases', async t => {
     const root = temp(t);
     const cli = path.resolve(__dirname, '../gen.sh');
@@ -49,7 +77,10 @@ test('requirements and simulation drafts share spec IDs and preserve authored ca
     const command = {id: 'command-1', title: 'Place Order', name: 'PlaceOrder', type: 'COMMAND', fields: []};
     const specs = ['a', 'b'].map(id => ({id, title: 'Invalid order', when: [command],
         then: {title: 'Rejected', outcome: 'REJECT', description: 'Invalid quantity'}}));
+    specs[1].then = {title: 'Error', outcome: 'ERROR', description: 'Store unavailable'};
     const model = {
+        userJourneys: [{name: 'Checkout', stages: [{id: 'one', name: 'Review'}, {id: 'two', name: 'Order'}],
+            transitions: [{source: 'one', target: 'two', condition: 'Stock available'}]}],
         domain: 'Orders', contexts: [{name: 'Sales'}], slices: [{id: 'slice-1', context: 'Sales', name: 'PlaceOrder',
             title: 'Place Order', commands: [command], specifications: specs}],
         metadata: {schemaVersion: 1, medolVersion: '1.0.0', exporterSha256: sha256('tool'),
@@ -59,6 +90,9 @@ test('requirements and simulation drafts share spec IDs and preserve authored ca
     run(root, 'generate', false, cli);
     const file = 'simulation/cases/generated/model-drafts.json';
     const drafts = JSON.parse(read(file));
+    const catalog = JSON.parse(read('simulation/cases/generated/model-journeys.json'));
+    assert.deepEqual(catalog.journeys, model.userJourneys);
+    assert.equal(catalog.slices[0].commands[0].id, command.id);
     const scenarios = JSON.parse(read('simulation/cases/generated/model-scenarios.json'));
     const {checkCases} = await import('../.generator/simulation/app/case-design.mjs');
     checkCases(drafts, {draft: true, model: scenarios});
@@ -66,6 +100,11 @@ test('requirements and simulation drafts share spec IDs and preserve authored ca
     const explicit = drafts.cases.filter(item => item.sourceSpecificationId);
     assert.deepEqual(explicit.map(item => item.sourceSpecificationId), ['a', 'b']);
     assert.equal(explicit[0].assertions[0].reason, 'Invalid quantity');
+    assert.equal(explicit[1].steps[0].expectedError, 'Store unavailable');
+    assert.deepEqual(explicit[1].assertions, []);
+    assert.ok(explicit[1].reviewIssues.some(issue => issue.includes('Store unavailable')));
+    assert.match(read('docs/generated/requirements.md'), /Review -> Order: Stock available/);
+    assert.match(read('docs/generated/requirements.md'), /ERROR: Store unavailable/);
     assert.match(read('docs/generated/requirements.md'), /Invalid order \(b\)/);
     assert.equal(read('simulation/cases/approved/manual.json'), 'unchanged');
     assert.equal(fs.existsSync(path.join(root, 'simulation/src')), false);
@@ -187,7 +226,7 @@ test('per-target inputs and independent regeneration', t => {
     }}));
     write(root, '.medol/medol.yml', 'generators:\n  axon5:\n    dictionarySeed: seeds/data.json\n  simulation:\n    output: simulation\n');
     write(root, 'seeds/data.json', 'one');
-    write(root, 'simulation.config.json', 'two');
+    write(root, 'simulation.config.json', '{}');
     fs.writeFileSync(cli, `
         const fs = require('node:fs');
         const target = process.argv[3];
@@ -195,12 +234,16 @@ test('per-target inputs and independent regeneration', t => {
     `);
     run(root, 'generate', false, cli);
     const before = fs.readFileSync(path.join(root, '.medol/baselines/axon5.json'));
-    write(root, 'simulation.config.json', 'three');
+    const config = JSON.stringify({journey: {bundle: 'approved.json', contracts: ['contract.json'], preparation: 'flows.json'}});
+    write(root, 'simulation.config.json', config);
+    for (const file of ['approved.json', 'contract.json', 'flows.json']) write(root, file, '{}');
     assert.throws(() => run(root, 'doctor', false, cli), /Inputs changed: simulation/);
     run(root, 'generate', false, cli, 'simulation');
     assert.deepEqual(fs.readFileSync(path.join(root, '.medol/baselines/axon5.json')), before);
-    assert.equal(fs.readFileSync(path.join(root, 'simulation.out'), 'utf8'), 'three');
+    assert.equal(fs.readFileSync(path.join(root, 'simulation.out'), 'utf8'), config);
     run(root, 'doctor', false, cli);
+    write(root, 'contract.json', '{"schemaVersion":1}');
+    assert.throws(() => run(root, 'doctor', false, cli), /Inputs changed: simulation/);
 });
 
 test('generation, drift, pinned upgrades and previews', t => {

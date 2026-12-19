@@ -30,7 +30,7 @@ function ownership(name, overrides) {
         if (name === prefix || name.startsWith(prefix + '/')) return kind;
     }
     if (/(^|\/)(domain|infrastructure)\//.test(name) && name.includes('/kotlin/') && !name.includes('/context/') && !name.includes('shared-kernel/')) return 'scaffold';
-    if (/(^|\/)cases\/generated\/model-(drafts|scenarios)\.json$/.test(name)) return 'generated';
+    if (/(^|\/)cases\/generated\/model-(drafts|scenarios|journeys)\.json$/.test(name)) return 'generated';
     if (/(^|\/)(AGENTS\.md|application-infrastructure\.ya?ml|\.gitkeep)$/.test(name) || /(^|\/)simulation\/(cases|data|pipelines)\//.test(name)) return 'scaffold';
     if (/(^|\/)(pom\.xml|package\.json|.*\.ya?ml|README\.md)$/.test(name)) return 'managed';
     return 'generated';
@@ -118,7 +118,9 @@ function dependencies(root, workspace, target, raw) {
         paths.add(name);
     };
     const optional = name => {
-        if (fs.existsSync(safe(root, name))) required(name);
+        if (!fs.existsSync(safe(root, name))) return false;
+        required(name);
+        return true;
     };
     for (const entry of workspace.config.skipTranslations ? [] : fs.readdirSync(safe(root, '.medol'))) {
         if (/^(translations|model-translations(\..+)?)\.json$/.test(entry)) required('.medol/' + entry);
@@ -136,7 +138,11 @@ function dependencies(root, workspace, target, raw) {
     const environment = settings.environment ?? 'dev';
     if (!/^[a-z][a-z0-9-]*$/.test(environment)) throw new Error('Invalid environment');
     const declaration = path.resolve(__dirname, '../../', target, 'app/project-inputs.js');
-    if (fs.existsSync(declaration)) require(declaration)({settings, environment, required, optional});
+    const readJson = name => {
+        required(name);
+        return JSON.parse(fs.readFileSync(safe(root, name), 'utf8'));
+    };
+    if (fs.existsSync(declaration)) require(declaration)({settings, environment, required, optional, readJson});
     if (!workspace.config.skipTranslations) required(workspace.config.translations || workspace.config.translationsPath);
     const hashes = Object.fromEntries([...paths].sort().map(name => [name, snapshot(safe(root, name))]));
     return {hashes, environment};

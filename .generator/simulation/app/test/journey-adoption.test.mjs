@@ -1,12 +1,13 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {journeyAcceptance} from '../journey-acceptance.mjs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {journeyCaseFingerprint} from '../journey-case-bundle.mjs';
 import {compileJourneyCases} from '../journey-compiler.mjs';
-import {adoptJourneyUpdate, preflightJourney, prepareJourneyData, previewJourneyUpdate, readJourneyCatalog, resolveJourneyPlan} from '../journey-adoption.mjs';
+import {adoptJourneyUpdate, loadJourneyUpdate, preflightJourney, prepareJourneyData, previewJourneyUpdate, readJourneyCatalog, resolveJourneyPlan} from '../journey-adoption.mjs';
 import {executeCases} from '../case-executor.mjs';
 import {createHttpExecutor} from '../http-case-executor.mjs';
 
@@ -47,6 +48,65 @@ function compile(version = 1, title = 'Record uses the expected aggregate') {
     return compileJourneyCases({schemaVersion: 1, model, cases: [item]}, codegen, [contract],
         {select: [{id: item.id, version}], endpoints: {[role]: {alias: 'platform', repeated: false}}}, flows);
 }
+
+test('project review binds inputs, preserves versions and adopts only approved journeys', t => {
+    const root = mkdtempSync(join(tmpdir(), 'journey-author-'));
+    t.after(() => rmSync(root, {recursive: true, force: true}));
+    const read = path => JSON.parse(readFileSync(path, 'utf8'));
+    const save = (path, value) => writeFileSync(path, JSON.stringify(value));
+    const [source, config, draft, review, bundle, api, revision] =
+        ['model', 'config', 'draft', 'review', 'bundle', 'api', 'revision'].map(name => join(root, name + '.json'));
+    const project = {...codegen, domain: 'Records', valueTypes: [
+        {name: 'Category', context: 'Records', kind: 'enum', values: ['STANDARD']}
+    ], slices: [{
+        commands: [{id: 'submit-record', fields: [field], dependencies: [{id: 'created', direction: 'OUTBOUND'}]}],
+        readmodels: [{id: 'catalog', fields: [field], dependencies: [{id: 'created', direction: 'INBOUND'}]}]
+    }]};
+    save(source, project);
+    const {fingerprint, ...apiBody} = structuredClone(contract);
+    apiBody.operations[0].context = 'Records';
+    apiBody.operations[0].request.fields = [field, {name: 'category', type: 'Category', required: true}];
+    save(api, {...apiBody, fingerprint: createHash('sha256').update(JSON.stringify(apiBody)).digest('hex')});
+    save(config, {model: source, bundle, contracts: [api], select: [{id: 'create', version: 1}],
+        endpoints: {Platform: {alias: 'platform', repeated: false}}});
+    assert.deepEqual(journeyAcceptance(['catalog', source]).slices[0].commands[0].relatedObservations, ['catalog']);
+    journeyAcceptance(['draft', source, 'create', draft]);
+    const body = read(draft);
+    const item = body.cases[0];
+    const value = {literal: 'unique'};
+    item.when.push({kind: 'command', id: 'create', elementId: 'submit-record', inputs: {recordId: value}});
+    item.then.push({kind: 'compare', id: 'same', left: value, right: value, operator: 'equals', nonNull: true});
+    save(draft, body);
+    const submit = () => journeyAcceptance(['submit', config, draft, review]);
+    assert.throws(submit, /observation/);
+    item.then = [{kind: 'observe', id: 'read', elementId: 'catalog', match: [{field: 'recordId', value}], count: {literal: 1}}];
+    item.when[0].inputs.category = {literal: 'INVALID'};
+    save(draft, body);
+    assert.throws(submit, /invalid enum/);
+    item.when[0].inputs.category.literal = 'STANDARD';
+    item.then[0].count = {parameter: 'count'};
+    item.parameters.count = {type: 'Int'};
+    save(draft, body);
+    assert.throws(submit, /bounds/);
+    item.parameters.count.minimum = 0;
+    save(draft, body);
+    const {token} = submit();
+    const approve = () => journeyAcceptance(['approve', config, draft, review, token, 'reviewer']);
+    save(draft, {...body, cases: [{...item, title: 'modified'}]});
+    assert.throws(approve, /Stale review/);
+    save(draft, body);
+    save(source, {...project, metadata: {...project.metadata, dependencies: {library: 'changed'}}});
+    assert.throws(approve, /dependencies changed/);
+    save(source, project);
+    approve();
+    assert.throws(approve, /EEXIST/);
+    const entries = loadJourneyUpdate(read(config), root);
+    adoptJourneyUpdate(root, entries, previewJourneyUpdate(root, entries).token);
+    assert.equal(resolveJourneyPlan(root, 'create').cases[0].journey.approval.reviewer, 'reviewer');
+    journeyAcceptance(['draft', source, 'create', revision, bundle]);
+    assert.deepEqual(read(revision).cases, [{...item, version: 2}]);
+    assert.equal(read(bundle).cases[0].version, 1);
+});
 
 test('preview leaves the catalog unchanged and rejects stale tokens and in-place source revisions', t => {
     const root = mkdtempSync(join(tmpdir(), 'journey-adoption-'));

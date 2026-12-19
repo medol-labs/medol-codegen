@@ -66,6 +66,10 @@ module.exports = class extends Generator {
             const drafts = draftCases(simulationModel);
             if (drafts.cases.length) checkCases(drafts, {draft: true, model: simulationModel});
             this.fs.write(this.destinationPath('cases/generated/model-drafts.json'), JSON.stringify(drafts, null, 2) + '\n');
+            if (source.metadata?.source?.sha256) {
+                const {journeyCatalog} = await import('./journey-acceptance.mjs');
+                this.fs.write(this.destinationPath('cases/generated/model-journeys.json'), JSON.stringify(journeyCatalog(source), null, 2) + '\n');
+            }
             if (mode === 'drafts') {
                 this.fs.write(this.destinationPath('cases/generated/model-scenarios.json'), JSON.stringify(simulationModel, null, 2) + '\n');
                 return;

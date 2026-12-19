@@ -5,16 +5,16 @@
 New workspaces include an executable `./medol`. For an existing project copy
 `.generator/common/templates/workspace/medol.tpl` to `medol` at its root,
 run `chmod +x medol` and add the toolchain block below. Build the local
-generator with `docker build -f Dockerfile.codegen -t medol-codegen:p1 .`
+generator with `docker build -f Dockerfile.codegen -t medol-codegen:p1.2 .`
 and build the MEDOL project and exporter images as documented in MEDOL.
 Use plain, unquoted image references, preferably registry digests for CI.
 Local development tags are mutable and cannot reproduce an overwritten image.
 
 ```yaml
 toolchain:
-  editorImage: medol-project:p1
-  exporterImage: medol-export:p1
-  generatorImage: medol-codegen:p1
+  editorImage: medol-project:p1.2
+  exporterImage: medol-export:p1.2
+  generatorImage: medol-codegen:p1.2
 ```
 
 From the trusted project root run `./medol validate` then `./medol export`.
@@ -49,13 +49,15 @@ above. Review all proposed changes, especially when narrowing a previous
 full target. After that, refresh independently with
 `./medol generate --target docs` or `./medol generate --target simulation`.
 
-- Docs: `requirements` generates `docs/generated/requirements.md` and JSON
+- Docs: `documentation` generates [nine selectable Markdown documents](docs/engineering-docs.md#project-documentation)
+  and a section index. `requirements` generates `docs/generated/requirements.md` and JSON
   with slice IDs, actors, commands, event alternatives, queries, automation
   and explicit acceptance specifications. `engineering` (legacy default)
   generates the engineering design. `all` generates both. Write additional
   content outside the generated directory.
-- Simulation: `drafts` writes only `cases/generated/model-drafts.json` and
-  `cases/generated/model-scenarios.json` under the output directory. `runtime`
+- Simulation: `drafts` writes `cases/generated/model-drafts.json`,
+  `cases/generated/model-scenarios.json` and the project journey catalog
+  `cases/generated/model-journeys.json` under the output directory. `runtime`
   retains the previous generator behavior. `all` also generates drafts and
   uses the runtime's `simulation-model.json` as their scenario source.
   In draft-enabled modes the flow limit does not truncate explicit specs.
@@ -919,7 +921,9 @@ The generated files use placeholder environment references only. Real passwords,
 
 ## Generate Simulation Service
 
-See the [journey acceptance design](docs/simulation-journey-design.md) for the proposed contract between MEDOL, the generator, and the Simulation runner.
+Use [Journey Acceptance](.generator/simulation/app/JOURNEYS.md) to author,
+review and adopt versioned cases in the business repository. See the
+[design boundaries](docs/simulation-journey-design.md) for legacy imports.
 
 ### Seven-Step Workflow
 

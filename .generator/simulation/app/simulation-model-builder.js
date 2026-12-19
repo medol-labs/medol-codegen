@@ -381,6 +381,7 @@ function buildSpecificationScenarios(source, graph, defaultSeed, includeAllSpecs
             }));
             const whenCommands = normalizeArray(specification.when).filter((item) => String(item.type ?? 'COMMAND').toUpperCase() === 'COMMAND');
             const thenItems = normalizeArray(specification.then);
+            const expectedError = thenItems.find(item => item.outcome === 'ERROR');
             const expectedEvents = thenItems
                 .filter((item) => String(item.type ?? '').toUpperCase() === 'EVENT')
                 .map((item) => eventReference(source, findRef(graph.refs, item, 'EVENT') ?? pseudoEvent(source, slice, item)));
@@ -411,6 +412,7 @@ function buildSpecificationScenarios(source, graph, defaultSeed, includeAllSpecs
                     }),
                     expectedEvents,
                     expectedEventNodes: [],
+                    ...(expectedError ? {expectedError: expectedError.description} : {}),
                     expectedRejection: expectedRejection
                         ? {
                             reason: expectedRejection.description ?? expectedRejection.title ?? 'Command rejected',
@@ -430,9 +432,11 @@ function buildSpecificationScenarios(source, graph, defaultSeed, includeAllSpecs
                 context: slice.context ?? slice.chapter ?? 'EventModel',
                 given,
                 steps,
-                notes: given.some((item) => !item.supported)
-                    ? ['Specification given state is recorded as unsupported preparation in phase one.']
-                    : []
+                notes: [
+                    ...(given.some(item => !item.supported)
+                        ? ['Specification given state is recorded as unsupported preparation in phase one.'] : []),
+                    ...(expectedError ? ['Review exception assertion: ' + expectedError.description] : [])
+                ]
             });
         });
     });

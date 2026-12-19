@@ -1,5 +1,58 @@
 # Generate Engineering Documents
 
+## Project documentation
+
+Configure the project in `.medol/medol.yml`. This mode reads the standard
+export and model translations. It does not load operations private settings,
+contact a studio server, parse DSL or require a workspace database.
+
+```yaml
+generators:
+  docs:
+    enabled: true
+    output: .
+    mode: documentation
+    language: zh-CN
+    kinds: [prd, software-design, test-outline]
+```
+
+Omit `kinds` for all nine. English (`en`, `en-US`) and `zh-CN` are supported.
+Mode `all` retains its earlier meaning of engineering plus requirements.
+Use `documentation` for this set. Files are written under `<output>/docs/generated/`.
+
+| Kind | Content |
+| --- | --- |
+| prd | Context scope, actor actions, inputs, specification branches, open questions |
+| software-design | Objects, lifecycle transitions, commands, events, ports, integrations |
+| database-design | Logical projections, fields, mappings, source events, value types |
+| process | Automation triggers, conditions, fan-out and outcome views |
+| test-outline | Given/when/then, errors, rejections and specification gaps |
+| user-journey | Declared stages, conditional transitions and a separate actor action list |
+| diagrams | Mermaid journey and context event-flow diagrams |
+| installation-manual | Deployment inventory, frontend bindings, verification and recovery checklist |
+| user-manual | Modeled roles, screens, inputs, possible results and query reference |
+
+Use a project export that includes relationships and journeys. On a clean branch,
+follow the [locked upgrade procedure](../README.md#locked-project-workflow)
+when changing tools or adding the target. Once installed:
+
+```sh
+./medol export
+./medol generate --target docs --dry-run
+./medol generate --target docs
+./medol doctor --target docs
+```
+
+Review deletions when narrowing the selection. Files in `docs/generated` are
+managed; keep reviewed edits and additional text in `docs/manual`. Commit the
+selected documents, export, configuration and target baseline with the project.
+`documentation.json` maps Markdown section markers to exported IDs and records
+the source SHA-256. The PRD adds `prd-use-cases.json` (`medol.use-cases/v2`),
+not an in-place replacement for legacy SQLite workspace IDs or FNV hashes.
+No AI review, GB/T profile, Word conversion or test execution is implied.
+
+## Engineering inventory
+
 Run the standalone `docs` generator from the project root after backend and frontend generation. It writes `docs/generated/engineering-design.json` and `engineering-design.md` without running operations generation or changing any deployment files. Missing manifests and storage details are reported as unverified. For a host installation, use `node /path/to/es-code-generator/gen.sh` in place of `gen`.
 
 ```sh

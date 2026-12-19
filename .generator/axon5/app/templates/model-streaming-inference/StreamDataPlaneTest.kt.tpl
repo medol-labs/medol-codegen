@@ -87,6 +87,20 @@ class StreamDataPlaneTest {
             org.mockito.Mockito.mock(org.axonframework.messaging.commandhandling.gateway.CommandGateway::class.java))
     }
 
+    @Test fun statefulExecutionCannotBypassPreparationOrStartWithoutCheckpointSupport() {
+        session.processingMode = StreamProcessingMode.STATEFUL
+        session.streamPolicy = base.copy(recoveryMode = StreamRecoveryMode.RESUME)
+        val source = StreamControlSource { control }
+        val plane = plane { proof }
+        assertThrows<IllegalArgumentException> { plane.open(id,execution,caller,source) }
+        session.currentState = Starting
+        assertThrows<IllegalArgumentException> { plane.prepare(id,execution,caller,source) }
+        assertEquals(1,closes)
+        session.currentState = Resuming
+        assertThrows<IllegalArgumentException> { plane.prepare(id,execution,caller,source) }
+        assertEquals(1,closes)
+    }
+
     @Test fun prepareBeforeConfirmationAndTransferOnce() {
         val plane = plane { proof }
         session.currentState = Starting

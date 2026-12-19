@@ -34,8 +34,21 @@ class StreamDataPlane(
         val prepared = provider.prepare(preparing, execution, limits)
         try {
             check(!stopping)
-            target.verify(requireNotNull(source.current(sessionId)), rules, prepared.evidence)
-            return PreparedStream(target, prepared)
+            if (target.resumable) {
+                require(prepared.channel is RecoverableStreamChannel)
+                require(prepared.evidence.restoredStateDigest == null)
+                require(prepared.evidence.actualModelVersion == s.modelVersion &&
+                    prepared.evidence.actualSchemaDigest == s.schemaDigest && prepared.evidence.routeDigest == s.routeDigest &&
+                    (s.warmupRequired == false || prepared.evidence.warmupCompleted))
+                target.verify(requireNotNull(source.current(sessionId)), rules, null)
+            }
+            val evidence = target.restore?.let { progress ->
+                val actual = (prepared.channel as RecoverableStreamChannel).restore(progress)
+                require(actual == progress.recovery)
+                prepared.evidence.copy(restoredStateDigest = actual.stateDigest)
+            } ?: prepared.evidence
+            target.verify(requireNotNull(source.current(sessionId)), rules, evidence)
+            return PreparedStream(target, prepared.copy(evidence = evidence))
         } catch (ex: Throwable) {
             prepared.channel.close()
             throw ex
@@ -59,6 +72,7 @@ class StreamDataPlane(
         val control = requireNotNull(source.current(sessionId))
         val s = control.session
         require(s.sessionId == sessionId && s.execution == execution && s.correlationMode == StreamCorrelationMode.PER_FRAME)
+        require(s.processingMode != StreamProcessingMode.STATEFUL && s.streamPolicy?.recoveryMode != StreamRecoveryMode.RESUME)
         rules.requireDelivery(s,control.lease,execution,caller,control.catalog)
         val provider = providers.single { it.supports(requireNotNull(s.providerKey),requireNotNull(s.executionMode)) }
         return launch(sessionId, control, source, limits, provider.open(control,execution,limits))
@@ -151,10 +165,37 @@ class StreamPreview internal constructor(
     private var latestOriginal: StreamFrameEnvelope? = null
     private val retained = linkedMapOf<StreamFrameKey,Retained>()
     private var retainedBytes = 0L
-    private var accepted = 0L
-    private var submitted: Long? = null
-    private var processed = 0L
-    private var delivered = 0L
+    private val recovery = if (policy.recoveryMode == StreamRecoveryMode.RESUME)
+        channel as RecoverableStreamChannel else null
+    private val restored = initial.lease.checkpoint?.takeIf { recovery != null &&
+        it.streamEpoch == execution.streamEpoch - 1 && it.recovery != null &&
+        it.recovery.stateDigest == initial.session.evidence?.restoredStateDigest }
+    val resumedAfter = restored?.lastProcessedSequence
+    val resumedDelivery = restored?.lastDeliveredSequence
+    val continuity = initial.session.continuity
+    private var accepted = resumedAfter ?: 0L
+    private var submitted: Long? = resumedAfter
+    private var processed = accepted
+    private var delivered = resumedDelivery ?: 0L
+    private var boundary = restored?.recovery
+    @Volatile var sealing = false
+        private set
+
+    @Synchronized fun sealForReconnect() {
+        check(!closed && recovery != null && accepted > 0)
+        sealing = true
+    }
+
+    private fun invalidate() {
+        val previous = boundary ?: return
+        try {
+            requireNotNull(recovery).invalidate(previous)
+            boundary = null
+        } catch (ex: Exception) {
+            fail(StreamingFailureReason.RECOVERY_FAILED)
+            throw ex
+        }
+    }
     private var lastFrame: Instant? = null
     private var lastResult: Instant? = null
     private var nextDispatch = Instant.MIN
@@ -191,7 +232,7 @@ class StreamPreview internal constructor(
     // Pass the same envelope twice only when the model input itself is the original frame.
     @Synchronized
     fun offer(frame: StreamFrameEnvelope, original: StreamFrameEnvelope?): FrameAdmission {
-        if (closed) return FrameAdmission.CLOSED
+        if (closed || sealing) return FrameAdmission.CLOSED
         val k = frame.key
         require(k.sessionId == id && k.execution == execution && k.source == origin && frame.format == input)
         require(frame.payload.size in 1..limits.maxFrameBytes)
@@ -212,6 +253,7 @@ class StreamPreview internal constructor(
             }
             return FrameAdmission.STALE
         }
+        if (recovery != null && processed > 0 && (queue.isNotEmpty() || pending.isNotEmpty()) && checkpointDue(now)) return FrameAdmission.RETRY
         val size = frame.payload.size.toLong() + (original?.payload?.size ?: 0)
         require(size <= limits.maxPendingBytes)
         fun full() = queue.size >= policy.maxBufferedFrames || bytes + size > limits.maxPendingBytes
@@ -222,6 +264,7 @@ class StreamPreview internal constructor(
             fail(StreamingFailureReason.CONTINUITY_LOST)
             return FrameAdmission.CLOSED
         }
+        invalidate()
         while (queue.isNotEmpty() && (policy.backpressurePolicy == StreamBackpressurePolicy.LATEST_ONLY || full())) {
             discard()
         }
@@ -386,9 +429,11 @@ class StreamPreview internal constructor(
         require(viewer == caller)
         if (closed) return null
         live()
+        if (sealing) return null
         val result = latest ?: return null
         val now = clock.instant()
         if (!result.visibleFor(displayed,now)) return null
+        invalidate()
         counters.delivery.record(Duration.between(displayed.capturedAt,now).toMillis())
         latest = null
         val original = latestOriginal
@@ -474,7 +519,15 @@ class StreamPreview internal constructor(
         retainedBytes -= item.pair.size
     }
 
+    private fun checkpointDue(now: Instant) = checkpointAck?.isDone != false &&
+        (sealing && checkpointAck == null && restored == null ||
+            now >= maxOf(lastCheckpoint,checkpointCommitted).plusSeconds(policy.checkpointIntervalSeconds))
+
     private fun report(now: Instant) {
+        if (recovery != null && checkpointAck?.isCompletedExceptionally == true) {
+            fail(StreamingFailureReason.RECOVERY_FAILED)
+            return
+        }
         if (metricsAck?.isCompletedExceptionally == true || checkpointAck?.isCompletedExceptionally == true) {
             // A rejected control update can mean that ownership or the source has changed.
             close()
@@ -491,17 +544,31 @@ class StreamPreview internal constructor(
                 execution.allocationEpoch,metrics)).thenRun { metricsCommitted = clock.instant() }
             counters = Counters(now)
         }
-        if (processed > 0 && checkpointAck?.isDone != false &&
-            now >= maxOf(lastCheckpoint,checkpointCommitted).plusSeconds(policy.checkpointIntervalSeconds)) {
+        if (recovery != null) {
+            if (queue.isNotEmpty() || pending.isNotEmpty()) return
+            if (accepted != processed) {
+                if (sealing) fail(StreamingFailureReason.RECOVERY_FAILED)
+                return
+            }
+            if (boundary?.streamEpoch == execution.streamEpoch) {
+                if (sealing && checkpointAck?.isDone == true) close()
+                return
+            }
+        }
+        if (processed > 0 && checkpointDue(now)) {
             live()
             lastCheckpoint = now
-            val recovery = if (policy.recoveryMode == StreamRecoveryMode.RESUME)
-                channel.recoveryCheckpoint(processed) ?: return else null
-            if (recovery != null) {
-                require(recovery.streamEpoch == execution.streamEpoch && recovery.processedSequence == processed &&
-                    recovery.modelVersion == version && recovery.stateRef.isNotBlank() && recovery.stateDigest.isNotBlank())
+            val progress = StreamCheckpoint(execution.streamEpoch,accepted,processed,delivered,now.utc(),null)
+            try {
+                boundary = recovery?.snapshot(progress)?.also {
+                    require(it.streamEpoch == execution.streamEpoch && it.processedSequence == processed &&
+                        it.modelVersion == version && it.stateRef.isNotBlank() && it.stateDigest.isNotBlank())
+                }
+            } catch (_: Exception) {
+                fail(StreamingFailureReason.RECOVERY_FAILED)
+                return
             }
-            val checkpoint = StreamCheckpoint(execution.streamEpoch,accepted,processed,delivered,now.utc(),recovery)
+            val checkpoint = progress.copy(recovery = boundary)
             checkpointAck = publish(RecordStreamCheckpointCommand(execution.allocationId,id,execution.workerId,
                 execution.allocationEpoch,checkpoint)).thenRun { checkpointCommitted = clock.instant() }
         }

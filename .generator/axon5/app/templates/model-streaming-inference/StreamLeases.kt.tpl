@@ -29,11 +29,12 @@ class SessionLease @EntityCreator constructor() {
     private var worker: UUID? = null
     internal fun servedBy(id: UUID) = worker == id
     private var epoch: Long? = null
-    final var recovery: StreamRecoveryCheckpoint? = null
+    val recovery: StreamRecoveryCheckpoint? get() = checkpoint?.recovery
+    final var checkpoint: StreamCheckpoint? = null
         private set
     final var activity: Pair<Long,LocalDateTime>? = null
         private set
-    @EventSourcingHandler fun evolve(e: StreamCheckpointRecordedEvent) = apply { recovery = e.checkpoint.recovery }
+    @EventSourcingHandler fun evolve(e: StreamCheckpointRecordedEvent) = apply { checkpoint = e.checkpoint }
     @EventSourcingHandler fun evolve(e: StreamingMetricsRecordedEvent) = apply {
         e.metrics.lastFrameAt?.let { frame ->
             val previous = activity
@@ -83,7 +84,7 @@ class SessionLease @EntityCreator constructor() {
         it.active = active
         it.deadline = deadline
         it.activity = activity
-        it.recovery = recovery
+        it.checkpoint = checkpoint
     }
 <% } -%>
     fun requireActive(id: UUID?) {
@@ -138,6 +139,12 @@ object StreamLeaseRules {
             require(now() >= it.plusSeconds(requireNotNull(session.streamPolicy).checkpointIntervalSeconds))
         }
 <% } -%>
+        if (session.streamPolicy?.recoveryMode == StreamRecoveryMode.RESUME) {
+            require(next.recovery != null && next.lastProcessedSequence > 0 && next.lastAcceptedSequence == next.lastProcessedSequence)
+            state.checkpoint?.let {
+                require(next.lastProcessedSequence >= it.lastProcessedSequence && next.lastDeliveredSequence >= it.lastDeliveredSequence)
+            }
+        }
         next.recovery?.let {
             require(session.streamPolicy?.recoveryMode == StreamRecoveryMode.RESUME)
             require(it.modelVersion == session.modelVersion && it.streamEpoch == next.streamEpoch &&

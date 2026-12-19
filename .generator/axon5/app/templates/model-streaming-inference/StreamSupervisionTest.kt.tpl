@@ -84,13 +84,17 @@ class StreamSupervisionTest {
         val restored = proof.copy(restoredStateDigest = "digest")
         assertThrows<IllegalArgumentException> { confirm(restored) }
         val cp = StreamRecoveryCheckpoint("key","digest","v1",1,10)
-        lease.evolve(StreamCheckpointRecordedEvent(grant,id,caller,worker,7,StreamCheckpoint(1,11,10,9,now,cp)<% if (managed) { %>,now<% } %>))
+        lease.evolve(StreamCheckpointRecordedEvent(grant,id,caller,worker,7,StreamCheckpoint(1,10,10,9,now,cp)<% if (managed) { %>,now<% } %>))
         assertThrows<IllegalArgumentException> { confirm(restored) }
         val verified = StreamSupervision(sources,listOf(StreamRestorationVerifier { sid, who, saved ->
             sid == id && who == identity && saved == cp
         }))
         assertThrows<IllegalArgumentException> { confirm(proof,verified) }
         confirm(restored,verified)
+        verified.check(session,lease,identity,restored,"ConfirmStreamingSessionResumed")
+        assertThrows<IllegalArgumentException> {
+            verified.check(session,lease,identity,proof,"ConfirmStreamingSessionResumed")
+        }
     }
 
 <% if (managed) { -%>

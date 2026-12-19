@@ -98,11 +98,18 @@ class StreamSupervision(
             evidence.routeDigest == s.routeDigest && (s.warmupRequired == false || evidence.warmupCompleted)) {
             "Execution does not match the frozen binding"
         }
-        if (action == "ConfirmStreamReconnected" && s.streamPolicy?.recoveryMode == StreamRecoveryMode.RESUME) {
-            val cp = requireNotNull(lease.recovery)
+        val continuing = action == "ConfirmStreamReconnected" || action == "ConfirmStreamingSessionResumed"
+        if (continuing && s.processingMode == StreamProcessingMode.STATEFUL)
+            require(s.streamPolicy?.recoveryMode != StreamRecoveryMode.FAIL)
+        if (continuing && s.streamPolicy?.recoveryMode == StreamRecoveryMode.RESUME) {
+            val saved = requireNotNull(lease.checkpoint)
+            val cp = requireNotNull(saved.recovery)
+            require(saved.streamEpoch == cp.streamEpoch && saved.lastAcceptedSequence == cp.processedSequence &&
+                saved.lastProcessedSequence == cp.processedSequence && cp.processedSequence > 0 &&
+                saved.lastDeliveredSequence in 0..cp.processedSequence)
             require(cp.streamEpoch == requireNotNull(s.streamEpoch) - 1 && cp.modelVersion == s.modelVersion &&
                 evidence.restoredStateDigest == cp.stateDigest &&
-                verifiers.singleOrNull()?.restored(requireNotNull(s.sessionId), requireNotNull(execution), cp) == true)
+                verifiers.count { it.restored(requireNotNull(s.sessionId), requireNotNull(execution), cp) } == 1)
         } else require(evidence.restoredStateDigest == null)
     }
 }

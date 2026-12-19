@@ -37,3 +37,12 @@ Implement StreamReleaseVerifier for managed deployments. Seal the exact reservat
 ## Waiting for preview results
 
 A delivery adapter can sample `preview.awaitResultChange(caller, -1, 0)` before reading the latest result. If there is nothing to send, call it again with that revision and a bounded wait of up to 1000 ms. Completion and close wake all observers. Multiple completions can coalesce. Recheck ownership, visibility, closure and expiry on each wake, including timeouts. The revision is a notification only. It conveys no frame data or authority. One adapter can take the exact available key and share its bounded latest display pair among authorized readers. Keep encoding and network I/O outside the preview monitor.
+
+## Stateful preparation and recovery
+
+Use prepare followed by open(prepared) for stateful execution. A RESUME binding requires a RecoverableStreamChannel. A native remote channel also implements RemoteStreamFrameChannel and retains the usual execution registration and release obligations. Readiness observes the actual version, schema, route and warmup with a null restoredStateDigest. The runtime calls restore on that same channel after readiness on both resume and reconnect.
+
+* snapshot publishes immutable provider state before returning its opaque reference and digest. Bind the provider execution ID, session, source, binding, allocation, epoch, version and exact progress. The supplied progress has no recovery reference. No inputs may be pending. Delivery means take() by the preview consumer.
+* invalidate must durably prevent recovery before further admission or delivery. Implement bounded operations and fail on storage uncertainty. An unclean stop after invalidation cannot roll back to that snapshot.
+* restore must validate and load the exact previous epoch. Return the identity observed from the loaded state. Exactly one StreamRestorationVerifier must independently confirm that identity for the new session execution during preparation and command confirmation. Make this proof available wherever those checks run and revoke it with the channel.
+* sealForReconnect stops admission and preview delivery while accepted work drains. Wait for closure and confirm the session is still running before requesting reconnection. Unplanned disconnects and pauses require a valid committed boundary. RESUME never implicitly switches to RESTART.

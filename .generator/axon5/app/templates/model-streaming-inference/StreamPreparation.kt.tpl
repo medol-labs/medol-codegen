@@ -19,6 +19,14 @@ internal class PreparationTarget(
     private val binding = control.session.bindingId
     private val origin = control.session.sourceIdentity
     private val policy = control.session.streamPolicy
+    val resumable = policy?.recoveryMode == StreamRecoveryMode.RESUME
+    val restore = if (resumable && state != Starting) requireNotNull(control.lease.checkpoint).also {
+        val state = requireNotNull(it.recovery)
+        require(it.streamEpoch == execution.streamEpoch - 1 && state.streamEpoch == it.streamEpoch &&
+            state.modelVersion == control.session.modelVersion && state.processedSequence == it.lastProcessedSequence &&
+            it.lastProcessedSequence == it.lastAcceptedSequence && it.lastProcessedSequence > 0 &&
+            it.lastDeliveredSequence in 0..it.lastProcessedSequence)
+    } else null
     private val key = control.session.providerKey
     private val mode = control.session.executionMode
 <% if (integrated) { -%>
@@ -40,6 +48,7 @@ internal class PreparationTarget(
             s.sourceIdentity == origin && s.streamPolicy == policy && s.providerKey == key &&
             s.modelVersion == version && s.schemaDigest == schema && s.routeDigest == digest &&
             s.executionMode == mode && <% if (integrated) { %>s.modelRoute == route && <% } %>s.correlationMode == StreamCorrelationMode.PER_FRAME)
+        if (restore != null) require(v.lease.checkpoint == restore)
         v.catalog.requireAllowed(binding)
         if (running) {
             require(s.controlRevision == revision + 1 && s.execution == execution && s.evidence == evidence)

@@ -61,7 +61,16 @@ fun interface StreamControlSource {
 // One channel per epoch. submit must return promptly. close stops local admission. Remote completion requires a separate acknowledgement.
 interface StreamFrameChannel : AutoCloseable {
     fun submit(frame: StreamFrameEnvelope): CompletableFuture<StreamFrameReply>
-    fun recoveryCheckpoint(processedSequence: Long): StreamRecoveryCheckpoint? = null
+}
+
+// All operations must be bounded. A reference identifies an immutable, durably published
+// provider state bound to the source, execution, route and exact progress (including delivery).
+interface RecoverableStreamChannel : StreamFrameChannel {
+    fun snapshot(progress: StreamCheckpoint): StreamRecoveryCheckpoint
+    // Durably fence the previous snapshot BEFORE admitting or delivering more frames.
+    fun invalidate(previous: StreamRecoveryCheckpoint)
+    // Load and validate actual state. Reject stale or invalidated references, never reset.
+    fun restore(progress: StreamCheckpoint): StreamRecoveryCheckpoint
 }
 
 interface StreamFrameProvider {

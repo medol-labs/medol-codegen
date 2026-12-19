@@ -67,6 +67,13 @@ function plan(root, stage, previous, ignored = inputs, overrides = []) {
         const before = previous[name]?.sha256;
         let next = snapshot(source);
         if (previous[name]?.kind === 'keep' && current !== next) {
+            // A reviewed release record may have been copied from a separate preview.
+            // Match the candidate without its per-run timestamp before reinstating ownership.
+            if (current && next && current !== before && /(^|\/)\.medol\/generation\/[^/]+\.json$/.test(name)
+                && candidateHash(name, dest) === candidateHash(name, source)) {
+                manifest[name] = {kind, sha256: current};
+                continue;
+            }
             manifest[name] = previous[name];
             if (!next || current !== before || candidateHash(name, source) !== previous[name].generated) {
                 changes.push({name, action: 'conflict', kind: 'keep', current});

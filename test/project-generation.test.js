@@ -132,6 +132,21 @@ test('protect extensions, detect drift and stale generated files', t => {
     assert.throws(() => plan(root, stage, {'linked/file': {}}), /Symlink/);
 });
 
+test('an explicitly accepted release candidate can rejoin generation across different timestamps', t => {
+    const root = temp(t);
+    const stage = temp(t);
+    const name = 'app/.medol/generation/backend.json';
+    const previous = {[name]: {kind: 'keep', sha256: sha256('prior')}};
+    const local = JSON.stringify({generatedAt: 'preview', model: 'same'});
+    write(root, name, local);
+    write(stage, name, JSON.stringify({generatedAt: 'apply', model: 'same'}));
+    const accepted = plan(root, stage, previous);
+    assert.deepEqual(accepted.changes, []);
+    assert.deepEqual(accepted.manifest[name], {kind: 'generated', sha256: sha256(local)});
+    write(stage, name, JSON.stringify({generatedAt: 'apply', model: 'other'}));
+    assert.equal(plan(root, stage, previous).changes[0].action, 'conflict');
+});
+
 function legacyProject(t) {
     const root = temp(t);
     const cli = path.join(temp(t), 'writer.js');

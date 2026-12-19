@@ -74,6 +74,14 @@ class ExportSource(private val store: ExportStore, private val handler: ExportHa
 - claim 应原子领取到期工作并返回含租约标识的快照，无工作时返回 null。process 必须完成或重新安排工作。异常进入 defer，失败时保留到期可恢复的租约。状态更新必须核对代次和租约。
 - 不要在数据库事务中等待远端调用。需要外部副作用的模块自行保存发送意图、实现远端核对并保存回执。接入前移除同一工作的旧调度器，避免重复的消费入口。
 
+## ModelIntegration 运行时依赖
+
+Axon5 仅为本部署启用模型目录的应用模块生成 `tech.medo:medol-ai-runtime-core:0.1.0-SNAPSHOT` 依赖。该版本在本地联调阶段，首次构建前在 medol-ai-runtime 根目录执行 `./scripts/verify.sh`。CI 和容器使用独立 Maven 仓库时须先在对应环境安装，或从内部制品库提供父 POM、api 和 core。生成器镜像本身无需加载 JAR。
+
+升级时一起重新生成应用 POM 和 modelintegration/runtime。ModelDirectory 保留事件、发布状态和快照映射。ModelRouteResolver 负责选择已注册的适配器和校验历史快照。运行时负责摘要、动作与协议校验、端点覆盖、凭证解析和远端调用。构建后可执行 `./mvnw -Dtest=ModelDirectoryTest,ModelStreamingRoutesTest test`，旧版无流式目录仅运行 ModelDirectoryTest。
+
+手写 ModelServiceAdapter 通过解析后的 ModelRoute 调用。自定义 HttpModelAdapter 使用受保护的 exchange，二进制模型仍使用 ModelTransport.sendBinary。旧版直接构造 ModelRoute 并传入 endpoints 或调用 ModelTransport.send 的扩展需要改用目录解析和受控调用入口。端点覆盖应通过远端模型修订声明。普通 JSON 响应默认上限为 16 MiB。目录凭证配置保持不变，每次发送都会重新读取。
+
 ## 验证
 
 在生成器的 `.generator` 目录运行 `node --test axon5/app/test/model-inference.test.js axon5/app/test/model-integration.test.js`。生成仅导入 ModelInference，或同部署导入 ModelInference 和 ModelIntegration 的测试项目后，在生成的单模块根目录运行以下命令。

@@ -8,6 +8,8 @@ import <%= rootPackage %>.modelinference.events.BindingDefinedEvent
 import <%= rootPackage %>.modelinference.definebinding.*
 import <%= rootPackage %>.modelinference.domain.types.InferenceExecutionMode
 import <%= rootPackage %>.shared.application.metadata.MetadataFactory
+import tech.medo.ai.runtime.core.integration.ExecutionRoutes
+import tech.medo.ai.runtime.core.integration.ProviderCalls
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.http.HttpServletRequest
@@ -99,13 +101,9 @@ class IntegratedBindingHandler(private val routes: ModelRouteResolver, private v
 }
 
 fun bindingRoute(route: ModelRoute, mode: InferenceExecutionMode): ModelRouteSnapshot {
-    val m = route.model
-    require(route.adapter.inferenceJson && m.reportsActualVersion)
-    if (mode == InferenceExecutionMode.ASYNC) {
-        require(OBSERVE in m.supportedActions && m.supportsLookupByCallId)
-        return route.freeze(SUBMIT)
-    }
-    return route.freeze(if (INVOKE in m.supportedActions) INVOKE else SUBMIT)
+    val action = ExecutionRoutes.inferenceAction(route.model.runtime(), route.adapter.runtime(),
+        mode == InferenceExecutionMode.ASYNC)
+    return route.freeze(action.domain())
 }
 
 @Component
@@ -127,15 +125,9 @@ class IntegratedInferenceProvider(private val resolver: ModelRouteResolver, priv
     private fun send(c: InferenceCall, action: ModelAction): JsonNode {
         val route = verify(c)
         val snapshot = requireNotNull(c.modelRoute)
-        require(action in snapshot.supportedActions)
-        if (action == OBSERVE && c.executionId == null) require(snapshot.supportsLookupByCallId)
-        val id = c.attemptId.toString()
-        val body = mapper.createObjectNode().put("taskId", c.taskId.toString()).put("attemptId", id)
-            .put("operation", c.operation).put("executionMode", c.executionMode)
-        c.executionId?.let { body.put("executionId", it) }
-        if (action == snapshot.submissionAction) body.set<JsonNode>("input", c.input)
-        val result = route.adapter.execute(route, ModelCall(action, id, c.executionId, body, c.timeoutSeconds))
-        require(result.path("attemptId").asText() == id)
-        return result
+        return ProviderCalls.inference(mapper, route.model.runtime(), snapshot.submissionAction.runtime(), action.runtime(),
+            c.taskId, c.attemptId, c.operation, c.executionMode, c.executionId, c.input, c.timeoutSeconds) {
+            route.adapter.execute(route, it.domain())
+        }
     }
 }

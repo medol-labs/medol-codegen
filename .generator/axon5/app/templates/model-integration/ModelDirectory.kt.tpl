@@ -5,16 +5,13 @@ import <%= rootPackage %>.modelintegration.domain.types.*
 import <%= rootPackage %>.modelintegration.definemodelservicerevision.*
 import <%= rootPackage %>.modelintegration.defineremotemodelrevision.*
 import <%= rootPackage %>.modelintegration.checkmodelservicehealth.*
-import com.fasterxml.jackson.databind.MapperFeature
-import com.fasterxml.jackson.databind.json.JsonMapper
+import tech.medo.ai.runtime.core.integration.ExecutionRoutes
 import org.axonframework.eventsourcing.annotation.EventSourcingHandler
 import org.axonframework.eventsourcing.annotation.reflection.EntityCreator
 import org.axonframework.extension.spring.stereotype.EventSourced
 import org.springframework.stereotype.Component
-import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.ZoneOffset
-import java.util.HexFormat
 import java.util.UUID
 
 // Resolve from the same consistency boundary as publication and retirement, never from a projection.
@@ -58,8 +55,11 @@ class ModelDirectory @EntityCreator constructor() {
 
 data class ModelRoute(
     val service: ModelServiceRevisionDefinedEvent, val model: RemoteModelRevisionDefinedEvent,
-    val endpoints: Map<ModelAction, ModelEndpoint>, val adapter: ModelServiceAdapter
+    val adapter: ModelServiceAdapter
 ) {
+    internal val execution = ExecutionRoutes.resolve(service.runtime(), model.runtime(), adapter.runtime())
+    val endpoints = execution.endpoints.values.associate { it.action.domain() to it.domain() }
+
     fun freeze(action: ModelAction): ModelRouteSnapshot = with(model) {
 <% if (streamTypes) { -%>
         require(action != ModelAction.STREAM && action != ModelAction.WARMUP)
@@ -73,37 +73,18 @@ data class ModelRoute(
 @Component
 class ModelRouteResolver(private val adapters: List<ModelServiceAdapter>, private val transport: ModelTransport) :
     DefineModelServiceRevisionService, DefineRemoteModelRevisionService, CheckModelServiceHealthService {
-    private val canonical = JsonMapper.builder().enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY).build()
-    private fun digest(vararg values: Any?) = HexFormat.of().formatHex(
-        MessageDigest.getInstance("SHA-256").digest(canonical.writeValueAsBytes(values)))
-
-    private fun config(s: ModelServiceRevisionDefinedEvent) = with(s) {
-        digest(serviceRevisionId, serviceKey, serviceRevision, serviceName, adapterKey, baseUrl,
-            credentialRef, endpoints.sortedBy { it.action.name }<% if (streamTypes) { %>,
-            *listOfNotNull(streamingTransport).toTypedArray()<% } %>)
-    }
-
-    private fun routeDigest(m: RemoteModelRevisionDefinedEvent) = with(m) {
-        digest(configDigest, serviceRevisionId, serviceKey, serviceRevision, adapterKey, modelRevisionId,
-            modelKey, revision, remoteModelName, modelVersion, supportedActions.sortedBy { it.name },
-            supportsLookupByCallId, idempotentSubmit, reportsActualVersion, endpointOverrides.sortedBy { it.action.name }<% if (streamTypes) { %>,
-            *listOfNotNull(streamingCapabilities?.canonical()).toTypedArray()<% } %>)
-    }
-
     fun validate(s: ModelServiceRevisionDefinedEvent): ModelServiceAdapter {
-        require(config(s) == s.configDigest && s.serviceKey.isNotBlank() && s.serviceName.isNotBlank())
         val adapter = adapters.single { it.key == s.adapterKey }
-        transport.validate(s, s.endpoints, adapter)
-<% if (streamTypes) { -%>
-        transport.validateStreaming(s, adapter)
-<% } -%>
+        val service = s.runtime()
+        ExecutionRoutes.validate(service, adapter.runtime())
+        transport.http.authorize(service)
         return adapter
     }
 
     override fun execute(input: DefineModelServiceRevisionInput): DefineModelServiceRevisionResult = with(input) {
         val s = ModelServiceRevisionDefinedEvent(serviceRevisionId, serviceKey, serviceRevision, serviceName,
             adapterKey, baseUrl, credentialRef, endpoints,<% if (streamTypes) { %> streamingTransport,<% } %> "")
-        val hash = config(s)
+        val hash = ExecutionRoutes.config(s.runtime())
         validate(s.copy(configDigest = hash))
         DefineModelServiceRevisionResult.Succeeded(hash)
     }
@@ -113,29 +94,16 @@ class ModelRouteResolver(private val adapters: List<ModelServiceAdapter>, privat
         val m = RemoteModelRevisionDefinedEvent(modelRevisionId, modelKey, revision, serviceRevisionId,
             remoteModelName, modelVersion, supportedActions, supportsLookupByCallId, idempotentSubmit,
             reportsActualVersion, endpointOverrides,<% if (streamTypes) { %> streamingCapabilities,<% } %> s.serviceKey, s.serviceRevision, s.adapterKey, s.configDigest, "")
-        val hash = routeDigest(m)
+        val hash = ExecutionRoutes.routeDigest(m.runtime())
         checked(s, m.copy(routeDigest = hash))
         DefineRemoteModelRevisionResult.Succeeded(s.serviceKey, s.serviceRevision, s.adapterKey, s.configDigest, hash)
     }
 
     internal fun checked(s: ModelServiceRevisionDefinedEvent, m: RemoteModelRevisionDefinedEvent): ModelRoute {
-        val adapter = validate(s)
-        require(s.configDigest == m.configDigest && s.adapterKey == m.adapterKey && s.serviceRevision == m.serviceRevision &&
-            s.serviceKey == m.serviceKey && routeDigest(m) == m.routeDigest)
-        require(m.modelKey.isNotBlank() && m.remoteModelName.isNotBlank() && m.modelVersion.isNotBlank())
-        transport.validate(s, m.endpointOverrides, adapter)
-        val endpoints = (s.endpoints + m.endpointOverrides).associateBy { it.action }
-        val actions = m.supportedActions.toSet()
-<% if (streamTypes) { -%>
-        validateStreamingModel(s, m, endpoints, adapter)
-<% } else { -%>
-        require(actions.size == m.supportedActions.size && endpoints.keys.containsAll(actions))
-        require(ModelAction.INVOKE in actions || ModelAction.SUBMIT in actions)
-<% } -%>
-        require(!m.idempotentSubmit || ModelAction.SUBMIT in actions)
-        require(!m.supportsLookupByCallId || (ModelAction.OBSERVE in actions &&
-            !endpoints.getValue(ModelAction.OBSERVE).path.contains("{executionId}")))
-        return ModelRoute(s, m, endpoints, adapter)
+        val adapter = adapters.single { it.key == s.adapterKey }
+        val route = ModelRoute(s, m, adapter)
+        transport.http.authorize(s.runtime())
+        return route
     }
 
     fun resolve(directory: ModelDirectory, id: UUID, publishing: Boolean = false): ModelRoute {
@@ -166,7 +134,7 @@ class ModelRouteResolver(private val adapters: List<ModelServiceAdapter>, privat
         val endpoint = s.endpoints.singleOrNull { it.action == ModelAction.HEALTH }
         val status = if (endpoint == null) ModelHealthStatus.UNKNOWN else try {
             validate(s)
-            transport.send(s, endpoint, ModelCall(ModelAction.HEALTH, UUID.randomUUID().toString()), null)
+            transport.http.probe(s.runtime(), UUID.randomUUID().toString())
             ModelHealthStatus.HEALTHY
         } catch (_: Exception) { ModelHealthStatus.UNHEALTHY }
         return CheckModelServiceHealthResult.Succeeded(status, LocalDateTime.now(ZoneOffset.UTC),

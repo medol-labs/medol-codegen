@@ -222,7 +222,8 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     assert.match(g.files.get(integrated), /require\(s.inputFormat == "application\/json"/);
     const binary = g.files.get('modelintegration/runtime/ModelTransport.kt');
     assert.match(binary, /fun sendBinary/);
-    assert.match(binary, /limitedBody\(limit\)/);
+    assert.match(binary, /http\.sendBinary/);
+    assert.doesNotMatch(binary, /HttpClient|limitedBody|Authorization/);
     assert.match(g.files.get(contracts[0]), /directory::streamSnapshot/);
     assert.match(g.files.get(types),/modelintegration.runtime.ModelDirectory/);
     delete g.model.modelIntegration.deployments[0].streaming;
@@ -233,4 +234,28 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     assert.equal(g.files.has(plane),false);
     for (const file of contracts) assert.equal(g.files.has(file), false);
     assert.equal(g.files.has(types),false);
+});
+
+test('only directory deployments depend on the runtime and regeneration removes it cleanly', () => {
+    const {preserveBusinessMavenDependencies} = require('../maven-dependencies');
+    const g = fixture(7);
+    const template = fs.readFileSync(g.templatePath('pom.xml.tpl'), 'utf8');
+    const render = () => ejs.render(template, {
+        rootPackage:'example.app', appName:'example', appPort:8080, hasInfra:false, hasSharedKernel:false,
+        modelIntegration:!!directory.local(g.model), modelInference:true
+    });
+    const pom = render();
+    assert.equal(pom.match(/<artifactId>medol-ai-runtime-core<\/artifactId>/g)?.length, 1);
+    assert.doesNotMatch(pom, /medol-ai-runtime-testkit/);
+    directory.writeRuntime(g);
+    const runtime = name => g.files.get('modelintegration/runtime/' + name + '.kt');
+    assert.match(runtime('ModelDirectory'), /ExecutionRoutes\.resolve/);
+    assert.doesNotMatch(runtime('ModelDirectory'), /MessageDigest|JsonMapper/);
+    assert.match(runtime('IntegratedInferenceProvider'), /ProviderCalls\.inference/);
+    assert.match(runtime('IntegratedAiExecutor'), /ProviderCalls\.ai/);
+    assert.doesNotMatch(runtime('ModelTransport'), /HttpClient|Authorization|chat-completions-v1/);
+    g.model.deployment = 'Elsewhere';
+    const next = preserveBusinessMavenDependencies(render(), pom, 'example');
+    assert.doesNotMatch(next, /medol-ai-runtime/);
+    assert.match(next, /json-schema-validator/);
 });

@@ -89,11 +89,18 @@ class ModelDirectoryTest {
     }
 
     @Test fun chatCompletion() {
-        val route = resolver.resolve(directory, mid).copy(
-            endpoints = mapOf(INVOKE to ModelEndpoint(INVOKE, ModelHttpMethod.POST, "/chat", 2)))
+        val original = resolver.resolve(directory, mid)
+        val adapter = ChatAdapter(transport, mapper)
+        val service = original.service.copy(adapterKey = adapter.key,
+            endpoints = listOf(ModelEndpoint(INVOKE, ModelHttpMethod.POST, "/chat", 2)))
+        val hash = tech.medo.ai.runtime.core.integration.ExecutionRoutes.config(service.runtime())
+        val model = original.model.copy(adapterKey = adapter.key, configDigest = hash, supportedActions = listOf(INVOKE),
+            supportsLookupByCallId = false, idempotentSubmit = false, endpointOverrides = emptyList())
+        val digest = tech.medo.ai.runtime.core.integration.ExecutionRoutes.routeDigest(model.runtime())
+        val route = ModelRoute(service.copy(configDigest = hash), model.copy(routeDigest = digest), adapter)
         val body = mapper.createObjectNode().put("instructions", "Score")
         body.putObject("input").put("x", 1)
-        val reply = ChatAdapter(transport, mapper).execute(route, ModelCall(INVOKE, "id", payload = body))
+        val reply = adapter.execute(route, ModelCall(INVOKE, "id", payload = body))
         assertEquals(7, reply.path("output").path("score").intValue())
     }
 

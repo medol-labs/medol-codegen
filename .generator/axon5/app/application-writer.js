@@ -185,6 +185,7 @@ const applicationWriterMethods = {
             appPort: runtime.appPort,
             hasInfra,
             embeddedInfra: !hasInfra,
+            modelIntegration: !!require('./model-integration-writer').local(this.model),
             modelInference: require('./model-inference-writer').localInference(this) || require('./model-streaming-inference-writer').enabled(this.model),
             documentGeneration: require('./document-generation-writer').localDocuments(this),
             hasSharedKernel: this._usesSharedKernelModule()

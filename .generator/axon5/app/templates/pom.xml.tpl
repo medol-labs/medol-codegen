@@ -56,6 +56,13 @@
     </dependencyManagement>
     <dependencies>
         <!-- MEDOL generated dependencies: begin -->
+<% if (typeof modelIntegration !== 'undefined' && modelIntegration) { -%>
+        <dependency>
+            <groupId>tech.medo</groupId>
+            <artifactId>medol-ai-runtime-core</artifactId>
+            <version>0.1.0-SNAPSHOT</version>
+        </dependency>
+<% } -%>
 <% if (typeof modelInference !== 'undefined' && modelInference) { -%>
         <dependency>
             <groupId>com.github.java-json-tools</groupId>

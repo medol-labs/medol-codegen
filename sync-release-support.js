@@ -25,6 +25,9 @@ function syncReleaseSupport({cwd = process.cwd(), root, target, model, modules, 
             throw new Error('Pass --modules with the existing deployable backend modules (comma separated).');
         }
         if (target === 'refine' && !/^[\w-]+$/.test(image ?? '')) throw new Error('Pass --image with the existing frontend image name.');
+        if (target === 'axon5') {
+            files.set('scripts/maven-build-cache.mjs', fs.readFileSync(path.join(__dirname, '.generator/common/maven-build-cache.mjs'), 'utf8'));
+        }
         const templateRoot = path.join(__dirname, '.generator', target, 'app/templates', target === 'refine' ? 'root/scripts' : '');
         const template = fs.readFileSync(path.join(templateRoot, target === 'axon5' ? 'image-bundle.mjs.tpl' : 'image-bundle.mjs'), 'utf8');
         files.set('scripts/image-bundle.mjs', ejs.render(template, {

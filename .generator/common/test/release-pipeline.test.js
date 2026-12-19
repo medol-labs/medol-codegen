@@ -197,11 +197,12 @@ test('image provenance, per-image immutable ledger, missing images and pushed di
 test('fetch preserves exact source and leaves both outputs unchanged on source failure/mismatch', (t) => {
     const f = fixture(t);
     const preload = path.join(f.root, 'fetch.cjs');
-    fs.writeFileSync(preload, `global.fetch=async(url)=>{const fs=require('node:fs');const root=${JSON.stringify(f.root)}; const model=JSON.parse(fs.readFileSync(root+'/codegen-model.json'));return {ok:process.env.FAIL_SOURCE!=='1'||String(url).includes('codegen-model'),status:503,headers:new Headers({'x-medol-workspace-id':'workspace'}),text:async()=>String(url).includes('codegen-model')?JSON.stringify(model):JSON.stringify({workspace:{dsl:process.env.BAD_SOURCE==='1'?'bad':fs.readFileSync(root+'/source.medol','utf8')}})}};`);
+    fs.writeFileSync(preload, `global.fetch=async(url)=>{const fs=require('node:fs');const root=${JSON.stringify(f.root)}; const model=JSON.parse(fs.readFileSync(root+'/codegen-model.json'));return {ok:process.env.FAIL_SOURCE!=='1'||String(url).includes('codegen-model'),status:503,headers:new Headers({'x-medol-workspace-id':'workspace'}),text:async()=>String(url).includes('codegen-model')?JSON.stringify({model,translationBundle:{sourceHash:model.metadata.source.sha256,translations:{}}}):JSON.stringify({workspace:{dsl:process.env.BAD_SOURCE==='1'?'bad':fs.readFileSync(root+'/source.medol','utf8')}})}};`);
     const output = path.join(f.root, 'download/model.json');
     const sourceOutput = path.join(f.root, 'download/source.medol');
     const run = (env = {}) => spawnSync(process.execPath, ['-r', preload, path.join(repo, 'update-codegen-model.js'), '--base-url', 'http://example.test', '--output', output], {env: {...process.env, ...env}, encoding: 'utf8'});
-    assert.equal(run().status, 0);
+    const initial = run();
+    assert.equal(initial.status, 0, initial.stderr);
     const before = fs.readFileSync(output);
     const sourceBefore = fs.readFileSync(sourceOutput);
     assert.deepEqual(sourceBefore, fs.readFileSync(path.join(f.root, 'source.medol')));

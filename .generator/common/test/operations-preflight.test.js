@@ -7,7 +7,7 @@ const {buildOperationsModel} = require('../../operations/app/operations-model-bu
 
 function preflight(projects, missing = new Set()) {
     const files = generateOperationsFiles(buildOperationsModel({domain: 'Test', contexts: [], slices: []}), {target: 'model', environment: 'dev'});
-    const source = files['operations/dev/images.mjs'];
+    const source = files['operations/images/images.mjs'];
     const implementation = source.slice(source.indexOf('function writeAggregateManifest('), source.indexOf('function createPackageArchive('));
     const checked = [];
     const context = vm.createContext({
@@ -52,7 +52,7 @@ test('aggregate preflight rejects a missing requested frontend before any publis
 
 test('batch offline import checks every archive before loading the first image', async () => {
     const files = generateOperationsFiles(buildOperationsModel({domain: 'Test', contexts: [], slices: []}), {target: 'model', environment: 'dev'});
-    const source = files['operations/dev/images.mjs'];
+    const source = files['operations/images/images.mjs'];
     const implementation = source.slice(source.indexOf('async function importImages('), source.indexOf('function pushImages('));
     const loaded = [];
     const context = vm.createContext({

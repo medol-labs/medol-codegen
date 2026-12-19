@@ -60,14 +60,14 @@
         <dependency>
             <groupId>tech.medo</groupId>
             <artifactId>medol-ai-runtime-worker</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.1.0</version>
         </dependency>
 <% } -%>
 <% if ((typeof modelIntegration !== 'undefined' && modelIntegration) || (typeof modelInference !== 'undefined' && modelInference)) { -%>
         <dependency>
             <groupId>tech.medo</groupId>
             <artifactId>medol-ai-runtime-core</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.1.0</version>
         </dependency>
 <% } -%>
 <% if (typeof modelInference !== 'undefined' && modelInference) { -%>

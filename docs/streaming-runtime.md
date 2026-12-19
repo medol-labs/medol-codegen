@@ -4,7 +4,7 @@ The generator emits these in-process contracts for managed ModelStreamingInferen
 
 ## Runtime dependency and upgrade
 
-The generated module depends on `tech.medo:medol-ai-runtime-core:0.1.0-SNAPSHOT` even when it only imports ModelStreamingInference. Run `./scripts/verify.sh` in medol-ai-runtime before building locally. CI and container builds also need that Maven version and its parent and API artifacts. Regenerate the application POM, modelstreaminginference/runtime, shared InferenceJson alias and any ModelIntegration adapters together. Keep existing MEDOL events and snapshots.
+The generated module depends on `tech.medo:medol-ai-runtime-core:0.1.0` even when it only imports ModelStreamingInference. Run `./scripts/verify.sh` in medol-ai-runtime before building locally. CI and container builds also need that Maven version and its parent and API artifacts. Regenerate the application POM, modelstreaminginference/runtime, shared InferenceJson alias and any ModelIntegration adapters together. Keep existing MEDOL events and snapshots.
 
 StreamDataPlane and StreamPreview are Kotlin adapters. The runtime owns the preview loop, immutable frame buffers, bounded retention, JSON unary channel, preparation checks and serialized progress writes. The generated StreamMapping converts API types, copies bytes at mutable boundaries and propagates cancellation to the provider future. StreamGeometry, StreamBufferLimits, FrameAdmission and InferenceJson are Kotlin type aliases. Recompile extensions and update Java or reflective references to the corresponding runtime classes.
 
@@ -26,7 +26,7 @@ Missing records and foreign ownership both return null. A failed read propagates
 
 ## Worker integration
 
-Managed deployments also depend on `tech.medo:medol-ai-runtime-worker:0.1.0-SNAPSHOT`. Install it alongside core. The generator emits StreamWorkerPool for reservation and release verification, StreamWorkerBridge for converting authoritative allocation snapshots into revision-bound commands, and StreamWorkerExecution for channel preparation and handoff. It does not start a worker automatically.
+Managed deployments also depend on `tech.medo:medol-ai-runtime-worker:0.1.0`. Install it alongside core. The generator emits StreamWorkerPool for reservation and release verification, StreamWorkerBridge for converting authoritative allocation snapshots into revision-bound commands, and StreamWorkerExecution for channel preparation and handoff. It does not start a worker automatically.
 
 Construct one StreamWorkerPool with the shared DataSource and WorkerSettings. Supply WorkerHost with authorized candidates, a recovery lock, and a fresh ReadWorkerAllocation plus matching StreamingInspection session for each poll. Pass the generated bridge to StreamWorker. Use WorkerExecutions with the generated execution control to withdraw stale feeds and transfer a confirmed preview. Stop the loop and drain jobs before closing the pool. Keep application evidence, access checks, and telemetry export in the host. The worker module initializes JDBC tables on pool construction. Configure the original table prefix, worker ID, lock directory and fence authority when upgrading an existing pool.
 

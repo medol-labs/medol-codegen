@@ -20,6 +20,11 @@ fun interface StreamReservationVerifier {
                  grant: StreamResourceGrant, until: LocalDateTime): Boolean
 }
 
+// The allocator seals a reservation against new execution before this read-only check.
+fun interface StreamReleaseVerifier {
+    fun released(allocation: UUID, session: UUID, worker: UUID, epoch: Long, reservation: UUID): Boolean
+}
+
 // Only physical release or reclamation returns capacity. Never count telemetry or renewals.
 @EventSourced(idType = String::class, tagKey = "streamCapacity")
 class StreamCapacity @EntityCreator constructor() {
@@ -58,8 +63,16 @@ class StreamTelemetry(private val sinks: List<StreamTelemetrySink>) {
 class StreamResources(
     val supervision: StreamSupervision,
     private val reservations: List<StreamReservationVerifier>,
-    private val failures: FailStreamingSessionDecision
+    private val failures: FailStreamingSessionDecision,
+    private val releases: List<StreamReleaseVerifier> = emptyList()
 ) {
+    fun verifyRelease(state: <%= rootPackage %>.modelstreaminginference.streamallocation.StreamAllocationState,
+                      worker: UUID, epoch: Long) {
+        require(state.workerId == worker && state.allocationEpoch == epoch)
+        require(releases.singleOrNull()?.released(requireNotNull(state.allocationId), requireNotNull(state.sessionId),
+            worker, epoch, requireNotNull(state.grant).reservationId) == true) { "Physical release unconfirmed" }
+    }
+
     fun grant(s: StreamingInferenceSessionState, capacity: StreamCapacity, c: GrantStreamAllocationCommand) {
         require(c.resourcePoolKey == s.streamPolicy?.resources?.resourcePoolKey)
         capacity.check(c.grant, <% if (integrated) { %>s.modelRoute?.maxConcurrentStreams<% } else { %>null<% } %>)

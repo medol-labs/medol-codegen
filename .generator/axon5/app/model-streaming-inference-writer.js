@@ -31,12 +31,14 @@ function writeRuntime(g) {
     const catalog = enabled(g.model);
     const sessions = catalog && g.model.slices.some(s => s.context === context && s.name === 'CreateStreamingInferenceSession');
     const options = {changes, managed:managed(g.model), supervised:supervised(g.model), sessions, allocations:allocations(g.model), rootPackage:g.model.rootPackage, integrated:!!require('./model-integration-writer').local(g.model)?.streaming};
+    options.executionLifecycle = ['StreamTerminationStatus','StreamExecutionReference'].every(name =>
+        g.model.valueTypes?.some(t => t.name === name));
     options.servingIdentity = !!g.model.valueTypes?.some(t => t.name === 'StreamServingIdentity');
     const flow = options.integrated && g.model.slices.every(s => [context,'ModelIntegration'].includes(s.context));
     for (const [name, emit] of Object.entries({
         StreamingCatalog:catalog, StreamingCatalogTest:catalog, StreamingBindingFlowTest:catalog && flow,
         StreamingInspection:options.managed, StreamControlRegistry:options.managed,
-        StreamPreparation:options.managed, StreamFrames:options.managed, StreamDataPlane:options.managed, StreamDataPlaneTest:options.managed,
+        StreamExecution:options.managed, StreamPreparation:options.managed, StreamFrames:options.managed, StreamDataPlane:options.managed, StreamDataPlaneTest:options.managed,
         StreamResources:options.managed, StreamSupervision:options.supervised, StreamSupervisionTest:options.supervised,
         StreamingSessions:sessions, StreamLeases:options.allocations, StreamLeasesTest:options.allocations
     })) {
@@ -153,6 +155,10 @@ ${requirement}`};
         const guards = `        require(session.allocationId == command.allocationId && session.callerScope == state.callerScope && state.sessionId == command.sessionId)
         ${check}.${validate}
 `;
+        if (governed && ['ConfirmStreamAllocationReleased','ReclaimStreamAllocation'].includes(name)) {
+            return {params, constructorParam:',\n    private val resources: ' + runtime + '.StreamResources',
+                guards:guards + '        resources.verifyRelease(state, command.workerId, command.allocationEpoch)\n'};
+        }
         if (governed && ['GrantStreamAllocation','ActivateStreamAllocation','RenewStreamLease',
             'RecordStreamCheckpoint','RecordStreamingMetrics','RejectStreamAllocation','ExpireStreamAllocation'].includes(name)) {
             const result = {params, constructorParam:',\n    private val resources: ' + runtime + '.StreamResources', guards};

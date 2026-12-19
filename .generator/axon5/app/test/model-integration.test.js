@@ -168,6 +168,10 @@ test('managed streaming binds switch, allocation and withdrawal guards to the ne
     const grant = writer.hooks(g.model,allocation,{name:'GrantStreamAllocation'});
     assert.match(grant.guards,/requireAllowed/);
     assert.match(grant.guards,/resources.grant/);
+    for (const name of ['ConfirmStreamAllocationReleased','ReclaimStreamAllocation']) {
+        assert.match(writer.hooks(g.model,allocation,{name}).guards,/resources.verifyRelease/);
+    }
+    assert.doesNotMatch(writer.hooks(g.model,allocation,{name:'ExpireStreamAllocation'}).guards,/verifyRelease/);
     assert.match(writer.hooks(g.model,allocation,{name:'ExpireStreamAllocation'}).mapEvents,/resources.fail/);
     assert.match(writer.eventProperty(g.model,allocation,{name:'StreamAllocationReclaimed'}),/streamCapacity/);
     assert.doesNotMatch(writer.eventProperty(g.model,allocation,{name:'StreamAllocationExpired'}),/streamCapacity/);
@@ -212,6 +216,8 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     writer.writeRuntime(g);
     assert.match(g.files.get(integrated),/routes.frozen/);
     assert.match(g.files.get(integrated), /ModelStreamReadiness/);
+    assert.match(g.files.get(integrated), /registerExecution/);
+    assert.match(g.files.get('modelstreaminginference/runtime/StreamExecution.kt'), /interface StreamExecutionHandle/);
     assert.match(g.files.get(integrated), /route.adapter.openUnary/);
     assert.match(g.files.get(integrated), /require\(s.inputFormat == "application\/json"/);
     const binary = g.files.get('modelintegration/runtime/ModelTransport.kt');

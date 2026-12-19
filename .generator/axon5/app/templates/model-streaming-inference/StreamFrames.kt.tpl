@@ -49,7 +49,8 @@ enum class FrameAdmission { ACCEPTED, RETRY, STALE, OUT_OF_ORDER, CLOSED }
 
 data class StreamControl(
     val session: StreamingInferenceSessionState, val lease: SessionLease, val catalog: StreamingCatalog, val reconnectCount: Long = 0<% if (integrated) { %>,
-    val directory: <%= rootPackage %>.modelintegration.runtime.ModelDirectory? = null<% } %>
+    val directory: <%= rootPackage %>.modelintegration.runtime.ModelDirectory? = null<% } %>,
+    val registerExecution: (StreamExecutionHandle) -> Unit = { error("Remote execution requires a release tracker") }
 )
 
 // Worker-owned live view. Return null on loss of authority. Never load an event stream per frame.
@@ -57,7 +58,7 @@ fun interface StreamControlSource {
     fun current(sessionId: UUID): StreamControl?
 }
 
-// One channel per epoch. submit must return promptly. close must stop outstanding work.
+// One channel per epoch. submit must return promptly. close stops local admission. Remote completion requires a separate acknowledgement.
 interface StreamFrameChannel : AutoCloseable {
     fun submit(frame: StreamFrameEnvelope): CompletableFuture<StreamFrameReply>
     fun recoveryCheckpoint(processedSequence: Long): StreamRecoveryCheckpoint? = null

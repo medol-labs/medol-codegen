@@ -11,16 +11,16 @@ import org.springframework.stereotype.Component
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 
-// An adapter owns its transport, including warmup, state restoration and explicit shutdown.
+// Construct a local handle only. Remote calls start after registration, in prepare or submit.
 interface NativeModelStreamAdapter : ModelServiceAdapter {
-    fun openStream(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel
+    fun openStream(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): RemoteStreamFrameChannel
 }
 
 // Explicit opt-in for typed, repeated single requests (e.g. binary tensors).
 // The platform resolves the frozen route and still requires independent preparation evidence.
 interface RepeatedUnaryStreamAdapter : ModelServiceAdapter {
     fun openUnary(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity,
-                  limits: StreamBufferLimits): StreamFrameChannel
+                  limits: StreamBufferLimits): RemoteStreamFrameChannel
 }
 
 interface ModelStreamReadiness {
@@ -36,7 +36,7 @@ class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val
     override fun supports(providerKey: String, mode: StreamingExecutionMode) =
         providerKey.startsWith("mi_stream_")
 
-    override fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel {
+    override fun open(control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): RemoteStreamFrameChannel {
         require(control.session.execution == execution)
         return connect(resolve(control),control,execution,limits)
     }
@@ -62,7 +62,21 @@ class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val
         return route
     }
 
-    private fun connect(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel {
+    private fun connect(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): RemoteStreamFrameChannel {
+        val channel = createChannel(route, control, execution, limits)
+        try {
+            val handle = channel.handle
+            require(handle.reference.allocationEpoch == execution.allocationEpoch)
+            control.registerExecution(handle)
+            return channel
+        } catch (failure: Throwable) {
+            channel.close()
+            throw failure
+        }
+    }
+
+    private fun createChannel(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity,
+                              limits: StreamBufferLimits): RemoteStreamFrameChannel {
         val s = control.session
         val snapshot = requireNotNull(s.modelRoute)
         if (s.executionMode == StreamingExecutionMode.NATIVE_STREAM) {
@@ -79,7 +93,8 @@ class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val
         val timeout = ((requireNotNull(s.streamPolicy).maxResultAgeMs - 1) / 1000 + 1).coerceIn(1,3600)
         // Allow a bounded envelope in addition to the decoded output.
         val wireLimit = Math.addExact(limits.maxResultBytes,64 * 1024)
-        return object : StreamFrameChannel {
+        return object : RemoteStreamFrameChannel {
+            override val handle = UnaryStreamExecution(execution.allocationEpoch)
             private val executor = Executors.newVirtualThreadPerTaskExecutor()
             override fun submit(frame: StreamFrameEnvelope): CompletableFuture<StreamFrameReply> =
                 CompletableFuture.supplyAsync({
@@ -88,15 +103,18 @@ class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val
                     val input: JsonNode = mapper.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
                         .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(frame.payload)
                     require(!input.isMissingNode && !input.isNull)
-                    val callId = "${k.sessionId}-${execution.allocationEpoch}-${execution.streamEpoch}-${k.sequence}"
+                    val callId = "${handle.reference.remoteExecutionId}-${k.sessionId}-${execution.allocationEpoch}-${execution.streamEpoch}-${k.sequence}"
                     val body = mapper.createObjectNode().put("callId",callId).put("operation",s.operation)
                         .put("sequence",k.sequence).put("capturedAt",k.capturedAt.toString())
                         .put("width",k.width).put("height",k.height)
                     body.set<JsonNode>("input",input)
-                    val response = route.adapter.execute(route,ModelCall(INVOKE,callId,payload = body,timeoutSeconds = timeout,responseLimitBytes = wireLimit))
+                    val response = handle.invoke {
+                        route.adapter.execute(route,ModelCall(INVOKE,callId,payload = body,timeoutSeconds = timeout,responseLimitBytes = wireLimit))
+                            .also { require(it.path("callId").textValue() == callId) }
+                    }
                     decode(k,callId,response)
                 },executor)
-            override fun close() { executor.shutdownNow() }
+            override fun close() { handle.drain(); executor.shutdown() }
         }
     }
 

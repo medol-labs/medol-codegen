@@ -103,6 +103,7 @@ class StreamingBindingFlowTest @Autowired constructor(
         companion object { val revoked = java.util.concurrent.ConcurrentHashMap.newKeySet<UUID>() }
 <% } -%>
 <% if (managed) { -%>
+        @Bean fun releases() = StreamReleaseVerifier { _,_,_,_,reservation -> reservation != UUID(0,0) }
         @Bean fun reservations() = StreamReservationVerifier { _,_,_,_,grant,_ -> grant.reservationId != UUID(0,0) }
 <% } -%>
         @Bean fun authorizer() = StreamingSourceAuthorizer { _, stream, _, format ->

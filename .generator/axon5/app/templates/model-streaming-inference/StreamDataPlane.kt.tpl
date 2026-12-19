@@ -21,7 +21,8 @@ class StreamDataPlane(
     @Volatile private var stopping = false
 
     fun prepare(sessionId: UUID, execution: StreamExecutionIdentity, caller: UUID, source: StreamControlSource,
-                limits: StreamBufferLimits = StreamBufferLimits()): PreparedStream {
+                limits: StreamBufferLimits = StreamBufferLimits(),
+                registerExecution: ((StreamExecutionHandle) -> Unit)? = null): PreparedStream {
         check(!stopping)
         val control = requireNotNull(source.current(sessionId))
         val s = control.session
@@ -29,7 +30,8 @@ class StreamDataPlane(
         val target = PreparationTarget(control, execution, caller, source, limits)
         target.verify(control, rules, null)
         val provider = providers.single { it.supports(requireNotNull(s.providerKey), requireNotNull(s.executionMode)) }
-        val prepared = provider.prepare(control, execution, limits)
+        val preparing = if (registerExecution == null) control else control.copy(registerExecution = registerExecution)
+        val prepared = provider.prepare(preparing, execution, limits)
         try {
             check(!stopping)
             target.verify(requireNotNull(source.current(sessionId)), rules, prepared.evidence)

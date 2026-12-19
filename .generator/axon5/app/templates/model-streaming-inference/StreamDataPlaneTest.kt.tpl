@@ -132,6 +132,27 @@ class StreamDataPlaneTest {
         assertEquals(4,closes)
     }
 
+    @Test fun localCancellationIsNotRemoteTermination() {
+        val handle = UnaryStreamExecution(7)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val finish = java.util.concurrent.CountDownLatch(1)
+        val work = java.util.concurrent.CompletableFuture.runAsync {
+            handle.invoke { started.countDown(); finish.await() }
+        }
+        try {
+            assertTrue(started.await(3,java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(StreamTerminationStatus.PENDING, handle.drain())
+            assertEquals(StreamTerminationStatus.PENDING, handle.terminate())
+            assertThrows<IllegalStateException> { handle.invoke { error("unreachable") } }
+        } finally { finish.countDown() }
+        work.join()
+        assertEquals(StreamTerminationStatus.DRAINED, handle.inspectTermination())
+        val lost = UnaryStreamExecution(8)
+        assertThrows<java.io.IOException> { lost.invoke { throw java.io.IOException() } }
+        assertEquals(StreamTerminationStatus.UNKNOWN, lost.drain())
+        assertEquals(StreamTerminationStatus.UNKNOWN, lost.terminate())
+    }
+
     @Test fun servingFenceRejectsReplacementEvenOnTheSameWorker() {
         val original = StreamServingIdentity(worker, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
         var current = original

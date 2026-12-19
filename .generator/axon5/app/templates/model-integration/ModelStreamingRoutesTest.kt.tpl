@@ -257,7 +257,9 @@ class ModelStreamingRoutesTest {
             assertThrows<NoSuchElementException> {
                 IntegratedStreamFrames(routes,mapper).prepare(requireNotNull(current.current(id)),who,StreamBufferLimits())
             }
-            val ready = plane.prepare(id,who,caller,current)
+            var registered: StreamExecutionHandle? = null
+            val ready = plane.prepare(id,who,caller,current, registerExecution = { registered = it })
+            assertEquals(who.allocationEpoch, requireNotNull(registered).reference.allocationEpoch)
             state.currentState = StreamingInferenceSessionStateEnum.Running
             state.controlRevision = 5
             state.execution = who
@@ -273,6 +275,7 @@ class ModelStreamingRoutesTest {
                 assertEquals(1,calls.get())
                 Mockito.verifyNoInteractions(gateway)
             }
+            assertEquals(StreamTerminationStatus.DRAINED, requireNotNull(registered).inspectTermination())
             plane.shutdown()
             assertThrows<IllegalArgumentException> { provider.decode(key,"expected",mapper.readTree("""{"callId":"wrong"}""")) }
         } finally { server.stop(0) }

@@ -6,6 +6,16 @@ The generated project is intended to be open and reviewable: keep the model,
 generated artifacts, and hand-written business extensions in clear boundaries so
 the system can be regenerated without losing domain-specific code.
 
+## Locked projects
+
+With a project lock and the current launcher, run `./medol validate` and
+`./medol verify` in CI. Inspect a file with `./medol ownership <path>`.
+For tool changes on a clean branch, set candidate images, run
+`./medol export --upgrade`, then `./medol upgrade --review`. Review the lists
+and patches in `.medol/upgrade/`, set each conflict decision to `keep`, `custom`
+or `replace`, run `./medol upgrade --apply` and verify again. Commit the receipt
+and updated baselines with the generated files, not the private review directory.
+
 ## Layout
 
 - `.medol/source.medol` is the MEDOL source snapshot that captures the business

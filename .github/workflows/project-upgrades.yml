@@ -1,0 +1,14 @@
+name: Project upgrade checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix .generator --no-audit --no-fund
+      - run: node --test test/*.test.js .generator/docs/app/test/*.test.js .generator/simulation/app/test/*.test.* .generator/axon5/app/test/journey-interface.test.js

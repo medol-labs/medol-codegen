@@ -5,7 +5,7 @@
 New workspaces include an executable `./medol`. For an existing project copy
 `.generator/common/templates/workspace/medol.tpl` to `medol` at its root,
 run `chmod +x medol` and add the toolchain block below. Build the local
-generator with `docker build -f Dockerfile.codegen -t medol-codegen:p1.2 .`
+generator with `docker build -f Dockerfile.codegen -t medol-codegen:p2.0 .`
 and build the MEDOL project and exporter images as documented in MEDOL.
 Use plain, unquoted image references, preferably registry digests for CI.
 Local development tags are mutable and cannot reproduce an overwritten image.
@@ -14,7 +14,7 @@ Local development tags are mutable and cannot reproduce an overwritten image.
 toolchain:
   editorImage: medol-project:p1.2
   exporterImage: medol-export:p1.2
-  generatorImage: medol-codegen:p1.2
+  generatorImage: medol-codegen:p2.0
 ```
 
 From the trusted project root run `./medol validate` then `./medol export`.
@@ -22,8 +22,98 @@ Use `./medol adopt` for existing files (review below), or `./medol generate`
 for new projects. The launcher accepts the same generator arguments as
 `gen` below. Normal commands prefer the lock. To upgrade on a clean branch,
 edit the configured references, run `./medol export --upgrade` (writes the
-candidate export), `./medol upgrade --dry-run`, then `./medol upgrade` and
-`./medol doctor`. The preview does not roll back a prior export.
+candidate export), then use the review flow below. A preview does not roll
+back configuration changes or a prior export.
+
+### Review a locked upgrade
+
+Refresh older project launchers by reviewing the diff against
+`.generator/common/templates/workspace/medol.tpl` before replacing them.
+Normal commands still use the previously locked images until apply.
+
+```sh
+./medol upgrade --review
+# Read .medol/upgrade/review.json and the relative diff/*.patch files.
+# Edit only conflicts[].decision, then:
+./medol upgrade --apply
+./medol ownership backend/pom.xml
+./medol verify
+```
+
+Review every target's changed inputs, automatic creates, updates, removals and
+conflicts. A conflict's `replace` accepts the candidate (including deletion),
+`keep` retains local content until either side changes, and `custom` releases
+the path to manual maintenance. If an entire target is retired its baseline
+is removed; use explicit ownership rules for permanent exclusions. Scaffold
+files are create-once. The ownership command shows policy, target and recorded
+kind separately. Paths are project-relative. Local secrets and Kotlin extension
+directories keep their protection even under broad managed overrides.
+
+Apply re-renders all targets and rejects stale inputs, baselines, tool changes
+or changed candidate snapshots. Use `./medol upgrade --refresh` to discard
+decisions and review afresh. A pending review blocks normal writes and verify.
+Commit the resulting `.medol/upgrade.json` receipt with the lock and baselines;
+keep the local review directory private. An apply error rolls back file writes
+within that project, not exports, external builds or other projects.
+
+### Release a toolchain and coordinate upgrades
+
+Run the host scripts from this repository with Node 24. The default MEDOL
+checkout is ../medol (override with --medol PATH). Use a unique release tag:
+local builds load tags, while --push records registry digests for all three
+images. The release file is only written after all builds succeed; partial
+pushes are not rolled back. Registry credentials come from Docker.
+
+```sh
+node scripts/toolchain.mjs release v2.0.1 release.json --dry-run
+node scripts/toolchain.mjs release v2.0.1 release.json --registry registry.example/team --push
+node scripts/toolchain.mjs stage ../my-app release.json --dry-run
+node scripts/toolchain.mjs stage ../my-app release.json
+```
+
+Stage replaces only the three plain references in the two-space-indented
+toolchain block. It does not change the lock, export, launcher or outputs.
+Run the candidate export and review steps afterwards.
+
+For multiple **trusted** workspaces, use a local inventory; directories are
+relative to the inventory, and each project's executable ./medol runs there.
+
+```json
+{"schemaVersion":1,"projects":[{"id":"one","directory":"../one"},{"id":"two","directory":"../two"}]}
+```
+
+```sh
+node scripts/projects.mjs inventory.json doctor --report before.json
+node scripts/projects.mjs inventory.json stage --release release.json
+node scripts/projects.mjs inventory.json export
+node scripts/projects.mjs inventory.json review
+# Review each project's files separately; apply only approved projects.
+node scripts/projects.mjs inventory.json apply --project one
+node scripts/projects.mjs inventory.json verify --project one --report after.json
+```
+
+Omitting --project selects all entries; repeat it to select several. Use
+preview for dry-run upgrades or refresh to reset reviews. Each invocation is
+independent: stop and inspect failures before moving to the next step.
+Reports require a new filename and contain IDs and exit codes, not child logs.
+Any failure exits nonzero after checking the other selected projects.
+
+### CI for business projects
+
+On a clean checkout with the pinned images available, run `./medol validate`
+and `./medol verify` before compilation/tests. Both mount the workspace read-only.
+Doctor checks hashes only; verify additionally renders into temporary storage
+and fails if the result would change the project. Do not export or upgrade in
+this check. Keep normal application tests separate from generation checks.
+
+Before the first CI run, check that Git includes all generated files tracked
+by the baselines. Older repositories may ignore paths such as
+`docs/generated/`. Use `git check-ignore -v <path>` and narrow the ignore
+rule before committing. Verify again from a clean checkout. A retained file
+can pass hash checks and still be incompatible with a newer consumer: compile
+all applications and test the reviewed cases against their model and interface
+snapshots. When the model changes, review and version the case fixtures again;
+do not disable model digest or interface fingerprint checks.
 
 ### Optional project deliverables
 
@@ -96,8 +186,10 @@ gen generate --target refine
 gen doctor --target refine
 # After intentionally changing exporter or generator builds:
 gen upgrade --dry-run
-gen upgrade
-gen doctor
+gen upgrade --review
+# Resolve conflicts before applying.
+gen upgrade --apply
+gen verify
 ```
 
 Use a clean Git branch. Commit the source, configuration, export, generated changes,
@@ -148,6 +240,11 @@ ignore file.
 | `custom` | Preserve the local file | Project owns it, no overwrite or drift check |
 
 Use `keep` for a reviewed divergence, not as an automatic choice for all files.
+If a retained version breaks a build, run
+`./medol upgrade --review --revisit path/to/file other/file` to request new
+decisions on specific divergent keep files, even without further input changes.
+This also includes ordinary conflicts. Use --refresh instead of --review to
+replace a pending review. No paths or force flag are needed at --apply.
 To resolve a later keep conflict, align the versions through the model or template,
 move custom logic into an extension, or assign the specific path to custom ownership
 in medol.yml. There is no implicit merge or bulk force option.

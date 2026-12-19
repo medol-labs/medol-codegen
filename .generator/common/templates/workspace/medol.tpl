@@ -3,12 +3,13 @@
 set -eu
 cd "$(dirname "$0")"
 usage() {
-    echo 'Usage: ./medol studio | validate | export [--upgrade] | i18n [locale] | adopt | generate | doctor | upgrade'
+    echo 'Usage: ./medol studio | validate | export [--upgrade] | i18n [locale] | adopt | generate | ownership <file> | doctor | verify | upgrade [--dry-run|--review|--refresh|--apply]'
+    echo 'Upgrade --review and --refresh also accept --revisit FILE... for retained files.'
 }
 action=${1:-help}
 case "$action" in
     help|-h|--help) usage; exit 0 ;;
-    studio|validate|export|i18n|adopt|generate|doctor|upgrade) shift ;;
+    studio|validate|export|i18n|adopt|generate|ownership|doctor|verify|upgrade) shift ;;
     *) usage >&2; exit 2 ;;
 esac
 config=.medol/medol.yml
@@ -38,7 +39,7 @@ image() {
 
 mode=rw
 case "$action" in
-    validate|doctor) mode=ro ;;
+    validate|doctor|verify|ownership) mode=ro ;;
     generate|adopt|upgrade) for arg in "$@"; do if [ "$arg" = --dry-run ]; then mode=ro; fi; done ;;
 esac
 run() {

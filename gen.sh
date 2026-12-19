@@ -57,6 +57,12 @@ function resolveGeneratorPath(value) {
 
 async function main() {
   const input = process.argv.slice(2);
+  if (input[0] === 'ownership') {
+    if (input.length !== 2) throw new Error('Expected gen ownership <relative-file>');
+    const {explainOwnership} = require(path.join(generatorRoot, 'common/core/project-generation'));
+    console.log(JSON.stringify(explainOwnership(process.cwd(), input[1]), null, 2));
+    return;
+  }
   if (input[0] === 'adopt') {
     const flags = input.slice(1);
     if (flags.some(flag => !['--apply', '--dry-run', '--refresh'].includes(flag))
@@ -68,7 +74,15 @@ async function main() {
       process.cwd(), action, flags.includes('--dry-run'), __filename
     );
   }
-  if (['generate', 'upgrade', 'doctor'].includes(input[0])) {
+  if (input[0] === 'upgrade' && ['--review', '--apply', '--refresh'].includes(input[1])) {
+    if (input.length !== 2 && (input[1] === '--apply' || input[2] !== '--revisit' || input.length < 4)) {
+      throw new Error('Expected gen upgrade --review | --refresh [--revisit FILE...] | --apply');
+    }
+    return require(path.join(generatorRoot, 'common/core/project-generation')).run(
+      process.cwd(), 'upgrade-' + input[1].slice(2), false, __filename, undefined, input.slice(3)
+    );
+  }
+  if (['generate', 'upgrade', 'doctor', 'verify'].includes(input[0])) {
     const action = input.shift();
     const { options, positionals } = parseArgs(input);
     if (positionals.length || Object.keys(options).some(key => !['dryRun', 'target'].includes(key))

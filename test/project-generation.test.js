@@ -23,7 +23,9 @@ test('workspace launcher uses pinned tools until explicit upgrade and mounts pre
     assert.match(launch('doctor'), /workspace:ro generator:old gen doctor/);
     assert.match(launch('export'), /workspace:rw exporter:old export/);
     assert.match(launch('export', '--upgrade'), /medol-export:p1\.2 export/);
-    assert.match(launch('upgrade', '--dry-run'), /workspace:ro medol-codegen:p1\.2 gen upgrade --dry-run/);
+    assert.match(launch('upgrade', '--dry-run'), /workspace:ro medol-codegen:p2\.0 gen upgrade --dry-run/);
+    assert.match(launch('verify'), /workspace:ro generator:old gen verify/);
+    assert.match(launch('ownership', 'test.txt'), /workspace:ro generator:old gen ownership test.txt/);
 });
 
 function temp(t) {
@@ -176,8 +178,102 @@ function legacyProject(t) {
         for (const item of draft.conflicts) item.decision = item.name.split('.')[0];
         write(root, file, JSON.stringify(draft));
     };
-    return {root, execute, read, file, review, approve};
+    return {root, execute, read, file, review, approve, cli};
 }
+
+test('verify re-renders without writing even if tools, inputs and file hashes match', t => {
+    const {root, execute, read, approve, cli} = legacyProject(t);
+    const external = path.join(path.dirname(cli), 'external');
+    fs.appendFileSync(cli, "\nfs.writeFileSync('same.txt', fs.readFileSync(" + JSON.stringify(external) + "));");
+    fs.writeFileSync(external, 'same');
+    execute('adopt');
+    approve();
+    execute('adopt-apply');
+    const lock = read('.medol/medol.lock');
+    fs.writeFileSync(external, 'different');
+    execute('doctor');
+    assert.throws(() => execute('verify'), /Regeneration differs/);
+    assert.equal(read('same.txt'), 'same');
+    assert.equal(read('.medol/medol.lock'), lock);
+});
+
+test('locked upgrades bind reviews to local files and candidate inputs and preserve decisions', t => {
+    const {root, execute, read, approve, cli} = legacyProject(t);
+    execute('adopt');
+    approve();
+    execute('adopt-apply');
+    const review = '.medol/upgrade/review.json';
+    const original = read('.medol/medol.lock');
+    write(root, 'simulation.config.json', '{}');
+    write(root, 'replace.txt', 'manual');
+    fs.appendFileSync(cli, "fs.writeFileSync('extra.txt','extra');");
+    execute('upgrade-review');
+    assert.equal(original, read('.medol/medol.lock'));
+    assert.throws(() => execute('upgrade-apply'), /Unresolved/);
+    assert.throws(() => execute('upgrade'), /in progress/);
+    assert.throws(() => execute('verify'), /in progress/);
+    const report = JSON.parse(read(review));
+    assert.deepEqual(report.targets.simulation.changedInputs, ['simulation.config.json']);
+    assert.deepEqual(report.targets.simulation.create, ['extra.txt']);
+    assert.deepEqual(report.conflicts.map(c => c.name), ['keep.txt', 'replace.txt']);
+    for (const c of report.conflicts) c.decision = 'replace';
+    write(root, review, JSON.stringify(report));
+    write(root, 'replace.txt', 'later');
+    assert.throws(() => execute('upgrade-apply'), /Stale/);
+    assert.equal(original, read('.medol/medol.lock'));
+    write(root, 'replace.txt', 'manual');
+    execute('upgrade-apply');
+    assert.equal(read('custom.txt'), 'local');
+    assert.equal(read('keep.txt'), 'updated');
+    assert.equal(read('replace.txt'), 'updated');
+    assert.equal(JSON.parse(read('.medol/upgrade.json')).decisions.length, 2);
+    execute('verify');
+    const {explainOwnership} = require('../.generator/common/core/project-generation');
+    assert.equal(explainOwnership(root, 'custom.txt').baseline, 'custom');
+    assert.equal(explainOwnership(root, 'keep.txt').baseline, 'generated');
+    assert.equal(explainOwnership(root, 'src/main/kotlin/org/domain/Extension.kt').policy, 'scaffold');
+    assert.throws(() => explainOwnership(root, '../outside'), /Invalid/);
+});
+
+test('revisit reopens only explicitly kept divergences and still requires approval', t => {
+    const {root, execute, read, approve, cli} = legacyProject(t);
+    execute('adopt');
+    approve();
+    execute('adopt-apply');
+    const reopen = name => run(root, 'upgrade-review', false, cli, undefined, [name]);
+    assert.throws(() => reopen('custom.txt'), /Not a divergent keep/);
+    assert.throws(() => reopen('../x'), /Invalid/);
+    reopen('keep.txt');
+    assert.throws(() => execute('upgrade-apply'), /Unresolved/);
+    const file = '.medol/upgrade/review.json';
+    const report = JSON.parse(read(file));
+    assert.deepEqual(report.conflicts.map(c => c.name), ['keep.txt']);
+    report.conflicts[0].decision = 'replace';
+    write(root, file, JSON.stringify(report));
+    execute('upgrade-apply');
+    assert.equal(read('keep.txt'), 'next');
+    assert.equal(read('custom.txt'), 'local');
+    execute('verify');
+});
+
+test('upgrade review handles retired outputs and intentionally absent files', t => {
+    const {root, execute, read, approve, cli} = legacyProject(t);
+    execute('adopt');
+    approve();
+    execute('adopt-apply');
+    fs.unlinkSync(path.join(root, 'same.txt'));
+    fs.writeFileSync(cli, "require('fs').writeFileSync('same.txt','new')");
+    execute('upgrade-review');
+    const file = '.medol/upgrade/review.json';
+    const report = JSON.parse(read(file));
+    assert.ok(report.targets.simulation.delete.includes('created.txt'));
+    for (const item of report.conflicts) item.decision = 'keep';
+    write(root, file, JSON.stringify(report));
+    execute('upgrade-apply');
+    assert.ok(!fs.existsSync(path.join(root, 'same.txt')));
+    assert.equal(read('keep.txt'), 'local');
+    execute('verify');
+});
 
 test('adoption requires explicit decisions, preserves ownership and does not touch unrelated files', t => {
     const {root, execute, read, file, review, approve} = legacyProject(t);

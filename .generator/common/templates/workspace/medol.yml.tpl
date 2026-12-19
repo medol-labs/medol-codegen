@@ -3,7 +3,7 @@ name: Medol Generated System
 toolchain:
   editorImage: medol-project:p1.2
   exporterImage: medol-export:p1.2
-  generatorImage: medol-codegen:p1.2
+  generatorImage: medol-codegen:p2.0
 
 generators:
   axon5:

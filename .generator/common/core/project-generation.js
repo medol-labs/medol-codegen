@@ -24,16 +24,41 @@ function safe(root, name) {
 
 function ownership(name, overrides) {
     if (/\.(private|local)\.(json|ya?ml)$/.test(name)) return 'custom';
-    if (/\.custom\.[^/]+$/.test(name)) return 'scaffold';
     if (/(^|\/)(\.env(\..*)?|custom|manual|node_modules|\.git)(\/|$)/.test(name)) return 'custom';
+    if (/\.custom\.[^/]+$/.test(name)) return 'scaffold';
+    if (/(^|\/)(domain|infrastructure)\//.test(name) && name.includes('/kotlin/') && !name.includes('/context/') && !name.includes('shared-kernel/')) return 'scaffold';
     for (const [prefix, kind] of overrides) {
         if (name === prefix || name.startsWith(prefix + '/')) return kind;
     }
-    if (/(^|\/)(domain|infrastructure)\//.test(name) && name.includes('/kotlin/') && !name.includes('/context/') && !name.includes('shared-kernel/')) return 'scaffold';
     if (/(^|\/)cases\/generated\/model-(drafts|scenarios|journeys)\.json$/.test(name)) return 'generated';
     if (/(^|\/)(AGENTS\.md|application-infrastructure\.ya?ml|\.gitkeep)$/.test(name) || /(^|\/)simulation\/(cases|data|pipelines)\//.test(name)) return 'scaffold';
     if (/(^|\/)(pom\.xml|package\.json|.*\.ya?ml|README\.md)$/.test(name)) return 'managed';
     return 'generated';
+}
+
+function ownershipRules(root, workspace) {
+    const rules = Object.entries(workspace.config.ownership ?? {}).sort(([a], [b]) => b.length - a.length);
+    for (const [prefix, kind] of rules) {
+        safe(root, prefix);
+        if (!['custom', 'scaffold', 'managed'].includes(kind)) throw new Error('Invalid ownership: ' + kind);
+    }
+    return rules;
+}
+
+function explainOwnership(root, name) {
+    const local = snapshot(safe(root, name));
+    const rules = ownershipRules(root, loadMedolWorkspace(root, {medolConfig: inputs[0]}));
+    const policy = ownership(name, rules);
+    const lock = safe(root, lockPath);
+    const targets = fs.existsSync(lock) ? JSON.parse(fs.readFileSync(lock)).targets : [];
+    for (const target of targets) {
+        if (!allowed.includes(target)) throw new Error('Unknown baseline target');
+        const record = JSON.parse(fs.readFileSync(safe(root, baselinePath(target))));
+        if (!Object.hasOwn(record.files, name)) continue;
+        const entry = record.files[name];
+        return {name, target, policy, baseline: entry.kind, modified: local !== entry.sha256};
+    }
+    return {name, policy, baseline: null, target: null};
 }
 
 function files(root, prefix = '') {
@@ -49,7 +74,7 @@ function snapshot(file) {
     return fs.existsSync(file) ? sha256(fs.readFileSync(file)) : null;
 }
 
-function plan(root, stage, previous, ignored = inputs, overrides = []) {
+function plan(root, stage, previous, ignored = inputs, overrides = [], revisit) {
     const manifest = Object.create(null);
     const changes = [];
     const names = new Set([...files(stage), ...Object.keys(previous)]);
@@ -75,8 +100,8 @@ function plan(root, stage, previous, ignored = inputs, overrides = []) {
                 continue;
             }
             manifest[name] = previous[name];
-            if (!next || current !== before || candidateHash(name, source) !== previous[name].generated) {
-                changes.push({name, action: 'conflict', kind: 'keep', current});
+            if (revisit?.has(name) || current !== before || (next ? candidateHash(name, source) : null) !== previous[name].generated) {
+                changes.push({name, action: 'conflict', kind: 'keep', owner: kind, current});
             }
             continue;
         }
@@ -181,11 +206,17 @@ function apply(root, writes) {
     }
 }
 
-function run(root, action, dry, cli, only) {
+function run(root, action, dry, cli, only, revisit) {
     const lock = safe(root, lockPath);
     const prior = snapshot(lock);
     const old = prior ? JSON.parse(fs.readFileSync(lock)) : undefined;
     const adopting = action.startsWith('adopt');
+    const upgrading = action === 'upgrade' || action.startsWith('upgrade-');
+    const reviewing = action.startsWith('upgrade-');
+    if (reviewing && (!old || only)) throw new Error('Upgrade review requires a locked project and all targets');
+    if ((action === 'verify' || (!dry && ['upgrade', 'generate'].includes(action))) && snapshot(safe(root, '.medol/upgrade/review.json'))) {
+        throw new Error('Upgrade review in progress: use gen upgrade --apply or --refresh');
+    }
     if (adopting && (old || only)) throw new Error('Adoption requires an unlocked project and all targets');
     if (!old && !adopting && fs.existsSync(safe(root, '.medol/adoption/review.json'))) {
         throw new Error('Adoption review in progress: use gen adopt --apply');
@@ -212,17 +243,13 @@ function run(root, action, dry, cli, only) {
         schema: meta.schemaVersion, generator: require('../../package.json').version,
         sha256: sha256(generatorHash() + sha256(fs.readFileSync(cli)))};
     const changed = old && JSON.stringify(old.tools) !== JSON.stringify(tools);
-    const review = adopting ? adoption(root, action, tools, safe) : null;
+    const review = adopting || reviewing ? adoption(root, action, tools, safe, prior, revisit) : null;
     console.log(JSON.stringify({tools, previous: old?.tools, locked: !!old, changed: !!changed}));
-    if (changed && action !== 'upgrade') throw new Error('Toolchain changed. Preview gen upgrade --dry-run first.');
-    const overrides = Object.entries(workspace.config.ownership ?? {}).sort(([a], [b]) => b.length - a.length);
-    for (const [prefix, kind] of overrides) {
-        safe(root, prefix);
-        if (!['custom', 'scaffold', 'managed'].includes(kind)) throw new Error('Invalid ownership: ' + kind);
-    }
+    if (changed && !upgrading) throw new Error('Toolchain changed. Preview gen upgrade --dry-run first.');
+    const overrides = ownershipRules(root, workspace);
     const enabled = Object.keys(workspace.config.generators ?? {}).filter(t => workspace.config.generators[t]?.enabled !== false).sort();
     if (!enabled.length || enabled.some(t => !allowed.includes(t)) || (only && !enabled.includes(only))) throw new Error('Invalid or missing generator target');
-    if (old?.targets.some(t => !enabled.includes(t)) && action !== 'upgrade') throw new Error('Removing targets requires upgrade');
+    if (old?.targets.some(t => !enabled.includes(t)) && !upgrading) throw new Error('Removing targets requires upgrade');
     if (only && (!old || changed || JSON.stringify(enabled) !== JSON.stringify(old.targets))) throw new Error('Full generation required for tool or target changes');
     const records = new Map();
     const owners = new Map();
@@ -234,7 +261,7 @@ function run(root, action, dry, cli, only) {
         records.set(target, {record, hash: snapshot(file)});
         for (const name of Object.keys(record.files)) owners.set(name, target);
     }
-    if (!old && action === 'doctor') throw new Error('No generation baseline');
+    if (!old && ['doctor', 'verify'].includes(action)) throw new Error('No generation baseline');
     const targets = only ? [only] : [...new Set([...enabled, ...records.keys()])];
     const writes = [];
     const checks = [];
@@ -247,12 +274,12 @@ function run(root, action, dry, cli, only) {
             const baseline = baselinePath(target);
             if (!existing && snapshot(safe(root, baseline))) throw new Error('Untracked baseline: ' + baseline);
             const {hashes, environment} = active ? dependencies(root, workspace, target, raw) : {hashes: {}};
-            if (action === 'doctor') {
+            if (action === 'doctor' || action === 'verify') {
                 if (!record || JSON.stringify(hashes) !== JSON.stringify(record.inputs)) throw new Error('Inputs changed: ' + target);
                 for (const [name, file] of Object.entries(record.files)) {
                     if (!['scaffold', 'custom'].includes(file.kind) && snapshot(safe(root, name)) !== file.sha256) throw new Error('Drift: ' + name);
                 }
-                continue;
+                if (action === 'doctor') continue;
             }
             const stage = path.join(stageRoot, target);
             fs.mkdirSync(stage);
@@ -280,12 +307,12 @@ function run(root, action, dry, cli, only) {
                     if (snapshot(safe(stage, name)) !== hash) throw new Error('Generator modified input: ' + name);
                 }
             }
-            const {manifest, changes} = plan(root, stage, record?.files ?? {}, [...inputs, ...Object.keys(hashes)], overrides);
+            const {manifest, changes} = plan(root, stage, record?.files ?? {}, [...inputs, ...Object.keys(hashes)], overrides, review?.revisit);
             for (const name of Object.keys(manifest)) {
-                if (/^\.medol\/(baselines\/|adoption[/.])/.test(name) || (owners.has(name) && owners.get(name) !== target)) throw new Error('Overlapping target: ' + name);
+                if (/^\.medol\/(baselines\/|adoption[/.]|upgrade[/.])/.test(name) || (owners.has(name) && owners.get(name) !== target)) throw new Error('Overlapping target: ' + name);
                 owners.set(name, target);
             }
-            review?.inspect(target, stage, hashes, manifest, changes);
+            review?.inspect(target, stage, hashes, manifest, changes, existing, active);
             for (const change of changes) {
                 if (change.action === 'preserve' || (review && !review.applying)) continue;
                 console.log(change.action, target, change.kind, change.name);
@@ -299,13 +326,17 @@ function run(root, action, dry, cli, only) {
             for (const check of checks) check();
             review.finish(dry, apply);
             if (!review.applying) return;
-            const receipt = '.medol/adoption.json';
-            if (snapshot(safe(root, receipt))) throw new Error('Existing adoption receipt: ' + receipt);
-            writes.push({name: receipt, current: null, content: encode({version: 1, tools, decisions: review.approved})});
+            const receipt = reviewing ? '.medol/upgrade.json' : '.medol/adoption.json';
+            const current = snapshot(safe(root, receipt));
+            if (!reviewing && current) throw new Error('Existing adoption receipt: ' + receipt);
+            writes.push({name: receipt, current, content: encode({version: 1, tools, decisions: review.approved,
+                ...(reviewing && {previous: old.tools, targets: review.report.targets})})});
+            if (reviewing) writes.push({name: review.reviewFile, current: review.reviewHash});
         }
         if (writes.some(c => c.action === 'conflict')) throw new Error('Conflicts found; no project files changed');
         const content = encode({version: 2, tools, targets: enabled});
         if (sha256(content) !== prior) writes.push({name: lockPath, current: prior, content});
+        if (action === 'verify' && writes.length) throw new Error('Regeneration differs: ' + writes[0].name);
         if (dry || !writes.length) return;
         if (snapshot(lock) !== prior) throw new Error('Project changed during generation');
         for (const check of checks) check();
@@ -315,4 +346,4 @@ function run(root, action, dry, cli, only) {
     }
 }
 
-module.exports = {plan, run, apply};
+module.exports = {plan, run, apply, explainOwnership};

@@ -23,6 +23,8 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator
 import org.springframework.mock.env.MockEnvironment
 import java.net.InetSocketAddress
 import java.util.UUID
+import tech.medo.ai.runtime.core.inference.*
+import tech.medo.ai.runtime.api.InferenceServiceClass as Tier
 
 class InferenceRuntimeTest {
     private val task = UUID.randomUUID()
@@ -157,10 +159,10 @@ class InferenceRuntimeTest {
         assertNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
         val old = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
         assertEquals("saved", old.receipt)
-        assertEquals(InferenceServiceClass.BATCH, old.serviceClass)
+        assertEquals(Tier.BATCH, old.serviceClass)
         q.release(old, "done")
         val pending = requireNotNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
-        q.reroute(pending, InferenceServiceClass.INTERACTIVE)
+        q.reroute(pending, Tier.INTERACTIVE)
         assertNull(q.claim(lane = InferenceLane.BATCH))
         assertEquals(pending.attempt, q.claim(lane = InferenceLane.INTERACTIVE)?.attempt)
     }
@@ -192,7 +194,7 @@ class InferenceRuntimeTest {
         q.on(InferenceCancellationQueuedEvent(task, attempt, inferenceNow()))
         assertFalse(q.save(urgent, "{}"))
         val cancel = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
-        assertEquals(InferenceServiceClass.INTERACTIVE, cancel.serviceClass)
+        assertEquals(Tier.INTERACTIVE, cancel.serviceClass)
         assertTrue(q.begin(cancel, 30))
         jdbc.update("update medol_inference_work set admitted_ms=0 where action='done'")
         assertEquals(next.taskId, q.claim(lane = InferenceLane.BATCH, limits = limits)?.task)
@@ -285,7 +287,7 @@ class InferenceRuntimeTest {
         val cancelled = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
         assertEquals("cancel", cancelled.action)
 <% if (serviceClasses) { -%>
-        assertEquals(InferenceServiceClass.INTERACTIVE, cancelled.serviceClass)
+        assertEquals(Tier.INTERACTIVE, cancelled.serviceClass)
         assertEquals(listOf(BATCH_SIGNAL, CONTROL_SIGNAL, BATCH_SIGNAL, CONTROL_SIGNAL), signals)
 <% } else { -%>
         assertEquals(listOf(SUBMIT_SIGNAL, CONTROL_SIGNAL, CONTROL_SIGNAL), signals)

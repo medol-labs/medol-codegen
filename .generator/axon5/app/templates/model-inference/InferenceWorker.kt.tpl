@@ -9,7 +9,16 @@ import <%= rootPackage %>.modelinference.recordacceptance.RecordAcceptanceComman
 import <%= rootPackage %>.modelinference.recordinferenceprogress.RecordInferenceProgressCommand
 import <%= rootPackage %>.modelinference.confirmcancellation.ConfirmCancellationCommand
 import <%= rootPackage %>.modelinference.recordcancellationdenied.RecordCancellationDeniedCommand
-import com.fasterxml.jackson.databind.JsonNode
+import tech.medo.ai.runtime.api.InferenceAttempt
+import tech.medo.ai.runtime.api.InferenceExecutionMode
+import tech.medo.ai.runtime.api.InferenceExecutionRequest
+import tech.medo.ai.runtime.api.InferenceOutcome
+import tech.medo.ai.runtime.api.InferencePhase
+import tech.medo.ai.runtime.api.InferenceServiceClass
+import tech.medo.ai.runtime.api.Payload
+import tech.medo.ai.runtime.api.ResolvedModel
+import tech.medo.ai.runtime.api.InferenceSnapshot as AttemptSnapshot
+import tech.medo.ai.runtime.core.inference.*
 import org.axonframework.messaging.commandhandling.annotation.Command
 import org.axonframework.messaging.commandhandling.annotation.CommandHandler
 import org.axonframework.messaging.commandhandling.gateway.CommandGateway
@@ -20,7 +29,7 @@ import <%= rootPackage %>.shared.infrastructure.execution.ExecutionLane
 import <%= rootPackage %>.shared.infrastructure.execution.ExecutionSource
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Component
-import java.time.Duration
+import java.time.ZoneOffset
 import java.util.UUID
 <% if (integrated) { -%>
 import <%= rootPackage %>.modelintegration.runtime.IntegratedInferenceProvider
@@ -48,18 +57,25 @@ class InferenceGate {
         InferenceSnapshot(state, state.taskId?.let { catalog.outputSchema(state) }<% if (integrated) { %>, directory<% } %>)
 }
 
-<% if (serviceClasses) { -%>
-internal data class ObservationCadence(val initialMs: Long, val maxMs: Long) {
-    init { require(initialMs in 1..maxMs && maxMs <= 86400000L) { "Invalid inference observation interval" } }
-
-    fun delay(step: Int, remainingMs: Long, uncertain: Boolean): Long {
-        if (remainingMs <= 0) return 30000L
-        val interval = (initialMs shl step.coerceIn(0, 30)).coerceAtMost(maxMs)
-        val target = if (uncertain) maxMs else interval
-        return minOf(target, remainingMs)
+private fun InferenceTaskState.attempt(): AttemptSnapshot? {
+    val phase = when (currentState?.name) {
+        "Submitting" -> InferencePhase.SUBMITTING
+        "SubmitUnknown" -> InferencePhase.SUBMIT_UNKNOWN
+        "Running" -> InferencePhase.RUNNING
+        "Cancelling" -> InferencePhase.CANCELLING
+        "CancelUnknown" -> InferencePhase.CANCEL_UNKNOWN
+        else -> return null
     }
+    val identity = InferenceAttempt(requireNotNull(callerScope), requireNotNull(taskId), requireNotNull(attemptId))
+    val model = ResolvedModel(requireNotNull(bindingId), requireNotNull(providerKey), requireNotNull(operation),
+        requireNotNull(modelVersion), requireNotNull(schemaDigest)<% if (integrated) { %>, modelRoute?.routeDigest<% } %>)
+    val request = InferenceExecutionRequest(identity, model, InferenceExecutionMode.valueOf(requireNotNull(executionMode).name),
+        Payload(requireNotNull(inputJson).toByteArray()), requireNotNull(deadline).toInstant(ZoneOffset.UTC), executionId)
+    val tier = <%- serviceClasses ? "InferenceServiceClass.valueOf(requireNotNull(serviceClass).name)" : "InferenceServiceClass.BATCH" %>
+    return AttemptSnapshot(request, phase, tier, progressPercent)
 }
 
+<% if (serviceClasses) { -%>
 // Only an authenticated provider adapter should call this port. A hint never
 // carries output or determines a terminal state. Always query the pinned provider.
 @Component
@@ -67,9 +83,7 @@ class InferenceObservationHints(private val gateway: CommandGateway, private val
     fun request(providerKey: String, taskId: UUID, attemptId: UUID, executionId: String?, sequence: Long): Boolean {
         if (providerKey.isBlank() || sequence < 0) return false
         val s = (gateway.send(InspectInference(taskId)).resultMessage.join().payload() as InferenceSnapshot).state
-        if (s.taskId != taskId || s.attemptId != attemptId || s.providerKey != providerKey ||
-            s.executionMode?.name != "ASYNC" || s.currentState?.name !in setOf("Submitting", "SubmitUnknown", "Running") ||
-            (s.executionId != null && s.executionId != executionId)) return false
+        if (s.attempt()?.acceptsHint(providerKey, taskId, attemptId, executionId) != true) return false
         return queue.requestObservation(taskId, attemptId, sequence)
     }
 }
@@ -97,183 +111,79 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
 ) : ExecutionSource {
     private val log = LoggerFactory.getLogger(javaClass)
 
-<% if (serviceClasses) { -%>
-    private val batchCadence = ObservationCadence(batchInitial, batchMax)
-    private val interactiveCadence = ObservationCadence(interactiveInitial, interactiveMax)
-    private val batchProfile = batch.ifBlank { submit }
-    private val interactiveProfile = interactive.ifBlank { submit }
-    private val batchLimits = InferenceLimits(batchRate, batchCapacity)
-    private val interactiveLimits = InferenceLimits(interactiveRate, interactiveCapacity)
-
-    override fun lanes() = listOf(
-        lane(interactiveProfile, InferenceLane.INTERACTIVE, INTERACTIVE_SIGNAL, interactiveLimits),
-        lane(batchProfile, InferenceLane.BATCH, BATCH_SIGNAL, batchLimits),
-        lane(control, InferenceLane.CONTROL, CONTROL_SIGNAL, InferenceLimits())
-    )
-
-    private fun lane(profile: String, group: InferenceLane, signal: String, limits: InferenceLimits) =
-        ExecutionLane(setOf(signal), profile, pollMs, { queue.claim(lane = group, limits = limits) },
-            { process(it, limits) }, { w, ex ->
-                log.warn("Inference work deferred task={} attempt={} lane={} error={}", w.task, w.attempt, group, ex.javaClass.simpleName)
-                queue.defer(w)
-            }, nextDueMs = if (group == InferenceLane.CONTROL) queue::nextObservationMs else null)
-
-    private fun observeLater(w: InferenceWork, s: InferenceTaskState, uncertain: Boolean = false) {
-        val cadence = if (s.serviceClass?.name == "INTERACTIVE") interactiveCadence else batchCadence
-        val remaining = Duration.between(inferenceNow(), requireNotNull(s.deadline)).toMillis()
-        val delay = if (s.executionMode?.name == "ASYNC") cadence.delay(w.observationStep, remaining, uncertain)
-            else if (remaining <= 0) 30000L else if (uncertain) 10000L else 5000L
-        queue.observeLater(w, delay)
+    private val schedule = InferenceSchedule(submit, control<% if (serviceClasses) { %>,
+        InferencePool(batch, InferenceLimits(batchRate, batchCapacity), ObservationCadence(batchInitial, batchMax)),
+        InferencePool(interactive, InferenceLimits(interactiveRate, interactiveCapacity), ObservationCadence(interactiveInitial, interactiveMax))<% } %>)
+    private val engine = InferenceEngine(queue, schedule) { action, attempt, ex ->
+        log.warn("Inference {} unresolved attempt={} error={}", action, attempt, ex.javaClass.simpleName)
     }
 
-<% } else { -%>
-    override fun lanes() = if (submit == control) {
-        listOf(lane(submit, InferenceLane.ALL, SUBMIT_SIGNAL, CONTROL_SIGNAL))
-    } else {
-        listOf(lane(submit, InferenceLane.SUBMIT, SUBMIT_SIGNAL),
-               lane(control, InferenceLane.CONTROL, CONTROL_SIGNAL))
+    override fun lanes() = schedule.lanes().map { spec ->
+        ExecutionLane(spec.signals, spec.profile, pollMs,
+            { queue.claim(lane = spec.lane, limits = spec.limits) },
+            { work -> engine.process(work, spec.limits, inspect(work)) },
+            { work, ex ->
+                log.warn("Inference work deferred task={} attempt={} lane={} error={}",
+                    work.task, work.attempt, spec.lane, ex.javaClass.simpleName)
+                queue.defer(work)
+            }<% if (serviceClasses) { %>, nextDueMs = if (spec.lane == InferenceLane.CONTROL) queue::nextObservationMs else null<% } %>)
     }
 
-    private fun lane(profile: String, group: InferenceLane, vararg signals: String) =
-        ExecutionLane(signals.toSet(), profile, pollMs, { queue.claim(lane = group) }, ::process, { w, ex ->
-            log.warn("Inference work deferred task={} attempt={} error={}", w.task, w.attempt, ex.javaClass.simpleName)
-            queue.defer(w)
-        })
-
-<% } -%>
-    private fun send(c: Any) { gateway.send(c).resultMessage.join() }
-
-    private fun process(w: InferenceWork<% if (serviceClasses) { %>, limits: InferenceLimits<% } %>) {
-        val snapshot = gateway.send(InspectInference(w.task)).resultMessage.join().payload() as InferenceSnapshot
-        val s = snapshot.state
-        val phase = s.currentState?.name
-        if (s.attemptId != w.attempt || phase !in setOf("Submitting","SubmitUnknown","Running","Cancelling","CancelUnknown"))
-            return queue.release(w, "done")
-
-        val action = when {
-            w.action == "submit" && phase == "Submitting" -> "submit"
-            w.action == "cancel" && phase == "Cancelling" -> "cancel"
-            else -> "observe"
+    private fun inspect(work: InferenceWork): AttemptAdapter? {
+        val inspected = gateway.send(InspectInference(work.task)).resultMessage.join().payload() as InferenceSnapshot
+        val state = inspected.state.attempt() ?: return null
+        return object : AttemptAdapter {
+            override val snapshot = state
+            override val outputSchema = requireNotNull(inspected.outputSchema)
+            override fun prepare(action: AttemptAction, timeoutSeconds: Long) =
+                prepareCall(inspected, snapshot.request, action, timeoutSeconds)
+            override fun record(outcome: InferenceOutcome) = recordOutcome(work, snapshot.phase, outcome)
         }
-<% if (serviceClasses) { -%>
-        if (action == "submit" && w.serviceClass != s.serviceClass)
-            return queue.reroute(w, requireNotNull(s.serviceClass))
-<% } -%>
-        if (phase == "Cancelling" && w.action !in setOf("cancel", "cancelling")) {
-            // Wait for the cancellation queue event before changing phase.
-            return queue.defer(w)
-        }
-        if (action == "observe" && w.receipt == null && phase in setOf("Submitting", "Cancelling")) {
-            unknown(w, phase)
-            return <% if (serviceClasses) { %>observeLater(w, s, uncertain = true)<% } else { %>queue.release(w, "observe", 5000)<% } %>
-        }
-        // A saved completion wins over a later cancellation. A prior progress
-        // acknowledgement must not consume the cancellation request.
-        val saved = w.receipt?.let { InferenceJson.parse(it) }
-        val receipt = if (saved != null && (action != "cancel" ||
-                saved.path("status").asText() in setOf("completed", "failed"))) saved else {
-            val key = requireNotNull(s.providerKey)
-            val provider = <% if (integrated) { %>if (s.modelRoute != null) providers.filterIsInstance<IntegratedInferenceProvider>().singleOrNull() else <% } %>providers.singleOrNull { it.supports(key) }
-            val remaining = Duration.between(inferenceNow(), requireNotNull(s.deadline)).seconds
-            if (action == "submit" && (provider == null || remaining < 0)) {
-                send(FailInferenceCommand(w.task, w.attempt, if (provider == null) "PROVIDER_CONFIGURATION" else "DEADLINE", true, inferenceNow()))
-                return queue.release(w, "done")
-            }
-            requireNotNull(provider)
-            val timeout = minOf(remaining.coerceAtLeast(1).takeIf { action == "submit" } ?: 30L, 3600L)
-            val call = InferenceCall(w.task, w.attempt, key, requireNotNull(s.operation), requireNotNull(s.modelVersion),
-                requireNotNull(s.executionMode).name, s.executionId, timeout, InferenceJson.parse(requireNotNull(s.inputJson))<% if (integrated) { %>, s.modelRoute, snapshot.directory<% } %>)
+    }
+
+    private fun prepareCall(inspected: InferenceSnapshot, request: InferenceExecutionRequest,
+                            action: AttemptAction, timeout: Long): PreparedInference? {
+        val s = inspected.state
+        val key = request.model.providerKey
+        val provider = <% if (integrated) { %>if (s.modelRoute != null) providers.filterIsInstance<IntegratedInferenceProvider>().singleOrNull()
+            else <% } %>providers.singleOrNull { it.supports(key) }
+        if (provider == null) return null
+        val call = InferenceCall(request.attempt.taskId, request.attempt.attemptId, key,
+            request.model.operation, request.model.modelVersion, request.mode.name, request.executionId,
+            timeout, InferenceJson.parse(request.input.bytes().decodeToString())<% if (integrated) { %>, s.modelRoute, inspected.directory<% } %>)
 <% if (integrated) { -%>
-            // Detect unavailable configuration before recording a potentially sent submission.
-            if (action == "submit" && provider is IntegratedInferenceProvider) {
-                try {
-                    provider.verify(call)
-                } catch (_: Exception) {
-                    send(FailInferenceCommand(w.task, w.attempt, "MODEL_ROUTE_CONFIGURATION", true, inferenceNow()))
-                    return queue.release(w, "done")
-                }
-            }
-<% } -%>
-            if (!queue.begin(w, timeout<% if (serviceClasses) { %>, limits<% } %>)) return
-            val reply = try {
-                when (action) {
-                    "submit" -> provider.submit(call)
-                    "cancel" -> provider.cancel(call)
-                    else -> provider.observe(call)
-                }
-            } catch (ex: Exception) {
-                log.warn("Inference {} unresolved attempt={} error={}", action, w.attempt, ex.javaClass.simpleName)
-                unknown(w, phase)
-                return <% if (serviceClasses) { %>observeLater(w, s, uncertain = true)<% } else { %>queue.release(w, "observe", 10000)<% } %>
-            }
-            if (!queue.save(w, reply.toString())) return
-            reply
+        if (action == AttemptAction.SUBMIT && provider is IntegratedInferenceProvider) {
+            try { provider.verify(call) } catch (ex: Exception) { throw InvalidInferenceRoute(ex) }
         }
-<% if (serviceClasses) { -%>
-        val execution = receipt.path("executionId").asText("")
-        if ((receipt.has("taskId") && receipt.path("taskId").asText() != w.task.toString()) ||
-            (receipt.has("attemptId") && receipt.path("attemptId").asText() != w.attempt.toString()) ||
-            (s.executionId != null && execution.isNotBlank() && execution != s.executionId)) {
-            unknown(w, phase)
-            return observeLater(w, s, uncertain = true)
-        }
-        if (applyReceipt(w, snapshot, receipt)) queue.release(w, "done")
-        else observeLater(w, s, uncertain = receipt.path("status").asText() !in setOf("accepted", "running"))
-<% } else { -%>
-        val done = applyReceipt(w, snapshot, receipt)
-        queue.release(w, if (done) "done" else "observe", if (inferenceNow().isAfter(s.deadline)) 30000 else 5000)
 <% } -%>
-    }
-
-    private fun unknown(w: InferenceWork, phase: String?) {
-        when (phase) {
-            "Submitting" -> send(MarkSubmissionUnknownCommand(w.task, w.attempt, "UNRESOLVED"))
-            "Cancelling" -> send(MarkCancellationUnknownCommand(w.task, w.attempt, "UNRESOLVED"))
+        return PreparedInference {
+            when (action) {
+                AttemptAction.SUBMIT -> provider.submit(call)
+                AttemptAction.CANCEL -> provider.cancel(call)
+                AttemptAction.OBSERVE -> provider.observe(call)
+            }
         }
     }
 
-    private fun applyReceipt(w: InferenceWork, snapshot: InferenceSnapshot, r: JsonNode): Boolean {
-        val s = snapshot.state
-        val phase = s.currentState?.name
-        val id = r.path("executionId").asText("")
-<% if (!serviceClasses) { -%>
-        if (s.executionId != null && id.isNotBlank() && id != s.executionId) return false
-<% } -%>
-        when (r.path("status").asText()) {
-            "completed" -> {
-                val valid = r.has("output") && r.path("actualVersion").asText() == s.modelVersion &&
-                    InferenceJson.matches(requireNotNull(snapshot.outputSchema), r["output"])
-                if (!valid) {
-                    send(FailInferenceCommand(w.task, w.attempt, "INVALID_RESULT", false, inferenceNow()))
-                } else {
-                    val json = r["output"].toString()
-                    send(CompleteInferenceCommand(w.task, w.attempt, json, InferenceJson.digest(json),
-                        requireNotNull(s.modelVersion), inferenceNow()))
-                }
-                return true
+    private fun recordOutcome(w: InferenceWork, phase: InferencePhase, outcome: InferenceOutcome) {
+        val command: Any = when (outcome) {
+            is InferenceOutcome.Completed -> {
+                val json = outcome.output.bytes().decodeToString()
+                CompleteInferenceCommand(w.task, w.attempt, json, InferenceJson.digest(json), outcome.actualVersion, inferenceNow())
             }
-            "failed" -> {
-                send(FailInferenceCommand(w.task, w.attempt, r.path("reasonCode").asText("PROVIDER_FAILED").take(100),
-                    r.path("retryable").asBoolean(false), inferenceNow()))
-                return true
+            is InferenceOutcome.Failed -> FailInferenceCommand(w.task, w.attempt, outcome.failure.reasonCode,
+                outcome.failure.retryable, inferenceNow())
+            is InferenceOutcome.Accepted -> RecordAcceptanceCommand(w.task, w.attempt, outcome.executionId)
+            is InferenceOutcome.Running -> RecordInferenceProgressCommand(w.task, w.attempt,
+                requireNotNull(outcome.progressPercent), inferenceNow())
+            InferenceOutcome.Cancelled -> ConfirmCancellationCommand(w.task, w.attempt, inferenceNow())
+            InferenceOutcome.CancellationDenied -> RecordCancellationDeniedCommand(w.task, w.attempt, "CANCELLATION_DENIED")
+            is InferenceOutcome.Unknown -> when (phase) {
+                InferencePhase.SUBMITTING -> MarkSubmissionUnknownCommand(w.task, w.attempt, outcome.failure.reasonCode)
+                InferencePhase.CANCELLING -> MarkCancellationUnknownCommand(w.task, w.attempt, outcome.failure.reasonCode)
+                else -> error("Unexpected unresolved inference phase")
             }
-            "cancelled" -> if (phase in setOf("Cancelling","CancelUnknown")) {
-                send(ConfirmCancellationCommand(w.task, w.attempt, inferenceNow()))
-                return true
-            }
-            "denied" -> if (phase in setOf("Cancelling","CancelUnknown"))
-                send(RecordCancellationDeniedCommand(w.task, w.attempt, "CANCELLATION_DENIED"))
-            "accepted", "running" -> {
-                if (phase in setOf("Submitting","SubmitUnknown") && id.isNotBlank())
-                    send(RecordAcceptanceCommand(w.task, w.attempt, id))
-                else if (phase == "Running") {
-                    val p = r.path("progressPercent")
-                    if (p.isInt && p.intValue() in 0..100 && p.intValue() > (s.progressPercent ?: -1))
-                        send(RecordInferenceProgressCommand(w.task, w.attempt, p.intValue(), inferenceNow()))
-                } else unknown(w, phase)
-            }
-            else -> unknown(w, phase)
         }
-        return false
+        gateway.send(command).resultMessage.join()
     }
 }

@@ -1,5 +1,8 @@
 package <%= rootPackage %>.modelinference.runtime
 
+<% if (inferenceRuntime) { -%>
+typealias InferenceJson = tech.medo.ai.runtime.core.InferenceJson
+<% } else { -%>
 import com.fasterxml.jackson.databind.*
 import com.github.fge.jsonschema.main.JsonSchemaFactory
 import java.security.MessageDigest
@@ -47,3 +50,4 @@ object InferenceJson {
         require(matches(contract, parse(value))) { "Inference schema mismatch" }
     }
 }
+<% } -%>

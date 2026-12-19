@@ -77,8 +77,10 @@ test('execution is a shared runtime, independent of model imports and optional p
     assert.match(worker, /medol\.inference\.execution\.submit:default/);
     assert.match(worker, /medol\.inference\.execution\.control:default/);
     assert.match(worker, /medol\.inference\.worker-enabled/);
-    assert.match(queue, /WorkAvailable\(SUBMIT_SIGNAL\)/);
-    assert.match(queue, /WorkAvailable\(CONTROL_SIGNAL\)/);
+    assert.match(queue, /InferenceQueueStore[\s\S]*WorkAvailable\(it\)[\s\S]*tiered = false/);
+    assert.match(worker, /engine\.process/);
+    assert.doesNotMatch(queue, /medol_inference_work/);
+    assert.doesNotMatch(worker, /applyReceipt|queue\.begin/);
     assert.doesNotMatch(queue, /provider\.submit|provider\.cancel/);
 });
 
@@ -96,13 +98,14 @@ test('service class comes from the server only for models with the new creation 
     assert.match(g.writes.get(ports), /policy\?\.resolve\(input, b\) \?: InferenceServiceClass.BATCH/);
     assert.match(g.writes.get(migration), /default 'BATCH'/);
     const queue = g.writes.get('modelinference/runtime/InferenceQueue.kt');
-    assert.match(queue, /signal\(e.serviceClass\)/);
-    assert.match(queue, /service_class=\? for update/);
+    assert.match(queue, /Tier.valueOf\(e.serviceClass.name\)/);
+    assert.match(queue, /tiered = true/);
+    assert.match(queue, /ISOLATION_READ_COMMITTED/);
     assert.ok(g.writes.has('src/main/resources/db/migration/V2026121602__inference_admission.sql'));
     const worker = g.writes.get('modelinference/runtime/InferenceWorker.kt');
-    assert.match(worker, /batch.ifBlank \{ submit \}/);
-    assert.match(worker, /interactive.ifBlank \{ submit \}/);
-    assert.match(worker, /InferenceLane.CONTROL, CONTROL_SIGNAL, InferenceLimits\(\)/);
+    assert.match(worker, /InferencePool\(batch, InferenceLimits\(batchRate, batchCapacity\)/);
+    assert.match(worker, /InferencePool\(interactive, InferenceLimits\(interactiveRate, interactiveCapacity\)/);
+    assert.match(worker, /schedule.lanes\(\)/);
 });
 
 test('observation deadlines and trusted hints are opt-in with the service class contract', () => {
@@ -176,4 +179,23 @@ test('allocation lifecycle is internal and generated only for models with stream
     g.model.capabilityImports = [];
     streaming.writeRuntime(g);
     assert(!g.writes.has(path));
+});
+
+test('standalone inference shares one runtime dependency with an optional directory', () => {
+    const g = fixture();
+    const pom = fs.readFileSync(g.templatePath('pom.xml.tpl'), 'utf8');
+    const render = modelIntegration => ejs.render(pom, {
+        rootPackage: 'example', appName: 'test', appPort: 8080, hasInfra: false, hasSharedKernel: false,
+        inferenceRuntime: inference.localInference(g), modelInference: true, modelIntegration
+    });
+    for (const integrated of [false, true]) {
+        assert.equal(render(integrated).match(/<artifactId>medol-ai-runtime-core<\/artifactId>/g)?.length, 1);
+    }
+    inference.writeRuntime(g);
+    assert.match(g.writes.get('modelinference/runtime/InferenceJson.kt'), /typealias InferenceJson/);
+    const provider = g.writes.get('modelinference/runtime/InferenceProvider.kt');
+    assert.match(provider, /HttpInferenceClient/);
+    assert.doesNotMatch(provider, /java.net.http|Authorization/);
+    g.model.slices = [];
+    assert.doesNotMatch(render(false), /medol-ai-runtime/);
 });

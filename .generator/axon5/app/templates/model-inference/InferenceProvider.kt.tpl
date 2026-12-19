@@ -4,11 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.core.env.Environment
 import org.springframework.stereotype.Component
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
+import tech.medo.ai.runtime.core.inference.AttemptAction
+import tech.medo.ai.runtime.core.inference.HttpInferenceClient
+import tech.medo.ai.runtime.core.inference.InferenceCall as RuntimeCall
 import java.util.UUID
 
 data class InferenceCall(
@@ -28,35 +26,13 @@ interface InferenceProvider {
 
 // Endpoints are deployment configuration, never URLs taken from commands or remote responses.
 @Component
-class HttpInferenceProvider(private val env: Environment, private val mapper: ObjectMapper) : InferenceProvider {
-    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
-    private fun key(provider: String) = "medol.inference.providers." + provider
-    override fun supports(providerKey: String) = env.containsProperty(key(providerKey) + ".url")
-    override fun submit(call: InferenceCall) = exchange(call, "submit")
-    override fun observe(call: InferenceCall) = exchange(call, "observe")
-    override fun cancel(call: InferenceCall) = exchange(call, "cancel")
+class HttpInferenceProvider(env: Environment, mapper: ObjectMapper) : InferenceProvider {
+    private val client = HttpInferenceClient(env::getProperty, mapper)
+    override fun supports(providerKey: String) = client.supports(providerKey)
+    override fun submit(call: InferenceCall) = client.exchange(call.runtime(), AttemptAction.SUBMIT)
+    override fun observe(call: InferenceCall) = client.exchange(call.runtime(), AttemptAction.OBSERVE)
+    override fun cancel(call: InferenceCall) = client.exchange(call.runtime(), AttemptAction.CANCEL)
 
-    private fun exchange(c: InferenceCall, action: String): JsonNode {
-        val prefix = key(c.providerKey)
-        val uri = URI.create(env.getRequiredProperty(prefix + ".url").trimEnd('/') + "/" + action)
-        require(uri.scheme in setOf("http","https") && uri.host != null && uri.userInfo == null &&
-            uri.query == null && uri.fragment == null)
-        val body = mapper.createObjectNode().put("taskId", c.taskId.toString())
-            .put("attemptId", c.attemptId.toString()).put("operation", c.operation)
-            .put("modelVersion", c.modelVersion).put("executionMode", c.executionMode)
-        c.executionId?.let { body.put("executionId", it) }
-        if (action == "submit") body.set<JsonNode>("input", c.input)
-        val request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(c.timeoutSeconds))
-            .header("Content-Type", "application/json")
-            .header("Idempotency-Key", c.attemptId.toString() + "-" + action)
-            .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-        env.getProperty(prefix + ".token")?.takeIf { it.isNotBlank() }?.let {
-            request.header("Authorization", "Bearer " + it)
-        }
-        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString())
-        require(response.statusCode() in 200..299)
-        val receipt = InferenceJson.parse(response.body())
-        require(receipt.path("attemptId").asText() == c.attemptId.toString())
-        return receipt
-    }
+    private fun InferenceCall.runtime() = RuntimeCall(taskId, attemptId, providerKey, operation,
+        modelVersion, executionMode, executionId, timeoutSeconds, input)
 }

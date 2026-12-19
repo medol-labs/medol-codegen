@@ -56,7 +56,7 @@
     </dependencyManagement>
     <dependencies>
         <!-- MEDOL generated dependencies: begin -->
-<% if (typeof modelIntegration !== 'undefined' && modelIntegration) { -%>
+<% if ((typeof modelIntegration !== 'undefined' && modelIntegration) || (typeof inferenceRuntime !== 'undefined' && inferenceRuntime)) { -%>
         <dependency>
             <groupId>tech.medo</groupId>
             <artifactId>medol-ai-runtime-core</artifactId>

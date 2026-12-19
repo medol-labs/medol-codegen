@@ -186,6 +186,7 @@ const applicationWriterMethods = {
             hasInfra,
             embeddedInfra: !hasInfra,
             modelIntegration: !!require('./model-integration-writer').local(this.model),
+            streamWorker: require('./model-streaming-inference-writer').managed(this.model),
             modelInference: require('./model-inference-writer').localInference(this) || require('./model-streaming-inference-writer').enabled(this.model),
             documentGeneration: require('./document-generation-writer').localDocuments(this),
             hasSharedKernel: this._usesSharedKernelModule()

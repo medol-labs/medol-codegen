@@ -198,6 +198,12 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     assert.match(g.files.get(plane),/rules.requireDelivery/);
     assert.match(g.files.get(plane),/RuntimePreview\(frozen/);
     assert.doesNotMatch(g.files.get(plane),/class PendingFrame|Thread.startVirtualThread|fun checkpointDue/);
+    const workers = ['StreamWorkerPool', 'StreamWorkerBridge', 'StreamWorkerExecution']
+        .map(name => 'modelstreaminginference/runtime/' + name + '.kt');
+    assert.match(g.files.get(workers[0]), /WorkerPool\(source, config\)/);
+    assert.match(g.files.get(workers[1]), /: WorkerAllocation/);
+    assert.match(g.files.get(workers[2]), /: ExecutionControl/);
+    for (const file of workers) assert.doesNotMatch(g.files.get(file), /CREATE TABLE|scheduleWithFixedDelay|FileChannel/);
     const mapping = 'modelstreaminginference/runtime/StreamMapping.kt';
     const progress = g.files.get('modelstreaminginference/runtime/StreamProgress.kt');
     assert.match(progress, /StreamProgressCoordinator/);
@@ -245,7 +251,7 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     assert.equal(g.files.has(plane),false);
     for (const file of contracts) assert.equal(g.files.has(file), false);
     assert.equal(g.files.has(types),false);
-    assert.equal(g.files.has(mapping),false);
+    for (const file of [mapping, ...workers]) assert.equal(g.files.has(file), false);
 });
 
 test('only directory deployments depend on the runtime and regeneration removes it cleanly', () => {
@@ -258,7 +264,12 @@ test('only directory deployments depend on the runtime and regeneration removes 
     });
     const pom = render();
     assert.equal(pom.match(/<artifactId>medol-ai-runtime-core<\/artifactId>/g)?.length, 1);
-    assert.doesNotMatch(pom, /medol-ai-runtime-testkit/);
+    assert.doesNotMatch(pom, /medol-ai-runtime-(testkit|worker)/);
+    const managed = ejs.render(template, {
+        rootPackage:'example.app', appName:'example', appPort:8080, hasInfra:false, hasSharedKernel:false,
+        modelIntegration:true, modelInference:true, streamWorker:true
+    });
+    assert.equal(managed.match(/<artifactId>medol-ai-runtime-worker<\/artifactId>/g)?.length, 1);
     directory.writeRuntime(g);
     const runtime = name => g.files.get('modelintegration/runtime/' + name + '.kt');
     assert.match(runtime('ModelDirectory'), /ExecutionRoutes\.resolve/);

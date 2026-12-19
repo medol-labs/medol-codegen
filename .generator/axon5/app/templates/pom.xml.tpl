@@ -56,6 +56,13 @@
     </dependencyManagement>
     <dependencies>
         <!-- MEDOL generated dependencies: begin -->
+<% if (typeof streamWorker !== 'undefined' && streamWorker) { -%>
+        <dependency>
+            <groupId>tech.medo</groupId>
+            <artifactId>medol-ai-runtime-worker</artifactId>
+            <version>0.1.0-SNAPSHOT</version>
+        </dependency>
+<% } -%>
 <% if ((typeof modelIntegration !== 'undefined' && modelIntegration) || (typeof modelInference !== 'undefined' && modelInference)) { -%>
         <dependency>
             <groupId>tech.medo</groupId>

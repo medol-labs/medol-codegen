@@ -1,6 +1,6 @@
 # Managed streaming runtime for Axon 5
 
-The generator emits these in-process contracts for managed ModelStreamingInference deployments. ModelIntegration is optional. Keep worker orchestration, source authorization and model-specific readiness probes in handwritten adapters. Derive the caller UUID from an authenticated principal or a trusted ownership record. Never accept a viewer-supplied caller ID as proof of ownership.
+The generator emits these in-process contracts for managed ModelStreamingInference deployments. ModelIntegration is optional. Supply candidate discovery, source authorization and model-specific readiness probes through handwritten adapters. Derive the caller UUID from an authenticated principal or a trusted ownership record. Never accept a viewer-supplied caller ID as proof of ownership.
 
 ## Runtime dependency and upgrade
 
@@ -23,6 +23,12 @@ Use StreamingInspection outside a command handler, after the command transaction
 | `revision(caller, sessionId, revision)` | Exact committed transition at a positive control revision. Execution identity, evidence and failure describe only fields recorded by that event. |
 
 Missing records and foreign ownership both return null. A failed read propagates an error. Do not create a replacement session on a transient lookup failure. During reconnection, the new stream epoch and the previous execution's epoch can differ. A historical confirmation never authorizes new frame delivery.
+
+## Worker integration
+
+Managed deployments also depend on `tech.medo:medol-ai-runtime-worker:0.1.0-SNAPSHOT`. Install it alongside core. The generator emits StreamWorkerPool for reservation and release verification, StreamWorkerBridge for converting authoritative allocation snapshots into revision-bound commands, and StreamWorkerExecution for channel preparation and handoff. It does not start a worker automatically.
+
+Construct one StreamWorkerPool with the shared DataSource and WorkerSettings. Supply WorkerHost with authorized candidates, a recovery lock, and a fresh ReadWorkerAllocation plus matching StreamingInspection session for each poll. Pass the generated bridge to StreamWorker. Use WorkerExecutions with the generated execution control to withdraw stale feeds and transfer a confirmed preview. Stop the loop and drain jobs before closing the pool. Keep application evidence, access checks, and telemetry export in the host. The worker module initializes JDBC tables on pool construction. Configure the original table prefix, worker ID, lock directory and fence authority when upgrading an existing pool.
 
 ## Worker lifecycle
 

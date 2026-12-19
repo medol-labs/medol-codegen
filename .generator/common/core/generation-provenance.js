@@ -49,8 +49,8 @@ function generatorHash() {
     const root = path.resolve(__dirname, '../..');
     const hash = createHash('sha256');
     function walk(directory) {
-        for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
-            if (['node_modules', '.git'].includes(entry.name)) continue;
+        for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+            if (['node_modules', '.git', '.DS_Store'].includes(entry.name)) continue;
             const file = path.join(directory, entry.name);
             if (entry.isDirectory()) walk(file);
             else if (entry.isFile()) hash.update(path.relative(root, file)).update('\0').update(fs.readFileSync(file)).update('\0');
@@ -126,4 +126,4 @@ function writeGenerationSupport(generator, target, options = {}) {
     return record;
 }
 
-module.exports = {sha256, modelMetadata, validateModelSource, generationRecord, writeGenerationSupport};
+module.exports = {sha256, generatorHash, modelMetadata, validateModelSource, generationRecord, writeGenerationSupport};

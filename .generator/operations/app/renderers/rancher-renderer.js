@@ -32,11 +32,13 @@ function rancherFiles(model, environment) {
             ...(config.systemDefaultRegistry ? {systemDefaultRegistry: config.systemDefaultRegistry} : {}),
             ...(config.tlsTermination === 'external'
                 ? {tls: 'external', ingress: {enabled: false}}
-                : {ingress: {enabled: true, tls: {source: 'secret'}}})});
+                : {ingress: {enabled: true, tls: {source: 'secret'},
+                    ...(config.ingressClassName ? {ingressClassName: config.ingressClassName} : {})}})});
         if (config.tlsTermination === 'external') {
             files[`${root}/service.nodeport.yaml`] = yaml({apiVersion: 'v1', kind: 'Service', metadata: {name: 'rancher-external', namespace: 'cattle-system'},
                 spec: {type: 'NodePort', selector: {app: 'rancher'}, ports: [{name: 'http', port: 80, targetPort: 80, nodePort: config.nodePort}]}});
-            files[`${root}/nginx.conf.example`] = template('nginx.conf.example').replaceAll('__HOSTNAME__', config.hostname).replaceAll('__NODE_PORT__', String(config.nodePort));
+            files[`${root}/nginx.conf.example`] = template('nginx.conf.example').replaceAll('__HOSTNAME__', config.hostname)
+                .replaceAll('__NODE_PORT__', String(config.nodePort)).replaceAll('__HTTPS_PORT__', String(config.httpsPort));
         }
     } else {
         const proxy = '${RANCHER_OUTBOUND_PROXY:-}';

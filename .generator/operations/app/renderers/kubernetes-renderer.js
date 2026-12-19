@@ -30,12 +30,16 @@ function kubernetesFiles(model, options = {}) {
 
 function k3sFiles(model, options = {}) {
     const environmentName = options.environmentName ?? 'dev';
-    return kubernetesLikeFiles(model, {
-        root: trimRoot(options.root ?? 'operations/k3s'),
+    const root = trimRoot(options.root ?? 'operations/k3s');
+    const files = kubernetesLikeFiles(model, {
+        root,
         environmentName,
         gatewayServiceType: 'NodePort',
         name: 'K3s'
     });
+    files[`${root}/scripts/site-ingress.mjs`] = require('node:fs').readFileSync(
+        require('node:path').join(__dirname, '../templates/site-ingress.mjs'), 'utf8');
+    return files;
 }
 
 function kubernetesLikeFiles(model, options) {

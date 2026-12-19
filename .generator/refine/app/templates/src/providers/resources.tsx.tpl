@@ -4,7 +4,9 @@ import { FlaskConical, LayoutDashboard, Package } from "lucide-react";
 import { resolveMenuIcon } from "@/domain/menu-icons";
 import { getAppConfig } from "@/providers/app-config";
 
-export const backendModules = [
+import type { BackendModule } from "@/providers/app-extension-contract";
+
+export const backendModules: BackendModule[] = [
 <% backendModules.forEach((module) => { -%>
   {
     name: "<%= module.name %>",

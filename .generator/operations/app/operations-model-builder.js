@@ -530,9 +530,11 @@ function buildEnvironments(applications, infrastructure, operationsConfig, image
     return ['dev', 'local', 'test', 'staging', 'prod'].map((name) => {
         const defaults = defaultEnvironment(name, applications, infrastructure, imageTag);
         const override = configured[name] ?? {};
+        const traefik = resolveTraefik(operationsConfig.traefik, override.traefik);
         return {
             ...defaults,
             ...override,
+            ...(traefik ? {traefik} : {}),
             ...(override.rancher !== undefined ? {rancher: rancherConfig(override.rancher)} : {}),
             variables: {
                 ...defaults.variables,
@@ -542,6 +544,21 @@ function buildEnvironments(applications, infrastructure, operationsConfig, image
             infrastructureOverrides: mergeOverrides(defaults.infrastructureOverrides, override.infrastructureOverrides)
         };
     });
+}
+
+function resolveTraefik(common, override) {
+    if (common === undefined && override === undefined) return undefined;
+    for (const config of [common, override]) {
+        if (config === undefined) continue;
+        if (!config || typeof config !== 'object' || Array.isArray(config) ||
+            Object.keys(config).some(key => !['enabled', 'httpsPort'].includes(key))) {
+            throw new Error('traefik accepts only enabled and httpsPort');
+        }
+    }
+    const {enabled = false, httpsPort = 8443} = {...common, ...override};
+    if (typeof enabled !== 'boolean') throw new Error('traefik.enabled must be boolean');
+    if (!Number.isInteger(httpsPort) || httpsPort < 1 || httpsPort > 65535) throw new Error('Invalid traefik.httpsPort');
+    return {enabled, httpsPort};
 }
 
 function defaultEnvironment(name, applications, infrastructure, imageTag) {

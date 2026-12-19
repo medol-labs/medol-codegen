@@ -177,7 +177,6 @@ const applicationWriterMethods = {
         const applicationClass = `${pascal(this.model.domain)}Application`;
         const runtime = this._runtimeConfig(appName);
         const hasInfra = this._usesInfraModule();
-        const hasEventStorage = hasInfra || Boolean(this.model.tenancy);
         const pomPath = this._destPath('pom.xml');
         const previousPom = this.fs.exists(pomPath) ? this.fs.read(pomPath) : undefined;
         this.fs.copyTpl(this.templatePath('pom.xml.tpl'), pomPath, {
@@ -185,7 +184,7 @@ const applicationWriterMethods = {
             appName,
             appPort: runtime.appPort,
             hasInfra,
-            embeddedInfra: Boolean(this.model.tenancy) && !hasInfra,
+            embeddedInfra: !hasInfra,
             modelInference: require('./model-inference-writer').localInference(this) || require('./model-streaming-inference-writer').enabled(this.model),
             documentGeneration: require('./document-generation-writer').localDocuments(this),
             hasSharedKernel: this._usesSharedKernelModule()
@@ -193,16 +192,15 @@ const applicationWriterMethods = {
         if (previousPom) {
             this.fs.write(pomPath, preserveBusinessMavenDependencies(this.fs.read(pomPath), previousPom, appName));
         }
-        if (this.model.tenancy && !hasInfra) {
+        // Standalone applications use the same default event store as reactor modules.
+        if (!hasInfra) {
             this.fs.copyTpl(this.templatePath('infra/src/main/java/umadb'),
                 this._destPath(`src/main/java/${this.model.rootPackage.replaceAll('.', '/')}/infra/umadb`),
                 {rootPackage: this.model.rootPackage});
             this.fs.copy(this.templatePath('infra/src/main/proto'), this._destPath('src/main/proto'));
-        } else if (!hasInfra) {
-            for (const file of fs.readdirSync(this.templatePath('infra/src/main/java/umadb'))) {
-                this.fs.delete(this._destPath(`src/main/java/${this.model.rootPackage.replaceAll('.', '/')}/infra/umadb/${file}`));
+            if (!this.model.tenancy) {
+                this.fs.delete(this._destPath(`src/main/java/${this.model.rootPackage.replaceAll('.', '/')}/infra/umadb/RoutingUmaDbEventStorageEngine.java`));
             }
-            this.fs.delete(this._destPath('src/main/proto/v1/umadb.proto'));
         }
         this.fs.copyTpl(this.templatePath('Application.kt.tpl'), this._rootKotlinPath('Application.kt'), {
             rootPackage: this.model.rootPackage,
@@ -246,14 +244,14 @@ const applicationWriterMethods = {
             this._rootTestKotlinPath('shared/infrastructure/interaction/InteractionRuntimeTest.kt'),
             {rootPackage: this.model.rootPackage});
         if (!this._usesSharedKernelModule()) {
-            this._writeSharedKernelArtifacts({hasInfra: hasEventStorage});
+            this._writeSharedKernelArtifacts({hasInfra: true});
         }
         this.fs.copyTpl(this.templatePath('application.yml'), this._destPath('src/main/resources/application.yml'), {
             ...runtime,
             modelDirectory: !!require('./model-integration-writer').local(this.model),
             moduleEnvFile: this.modulePrefix ? `${this.modulePrefix}/.env` : '.env',
             rootPackage: this.model.rootPackage,
-            hasInfra: hasEventStorage,
+            hasInfra: true,
             tenancyEnabled: Boolean(this.model.tenancy),
             migrationTable: safeDatabaseIdentifier(`${appName}_flyway_history`)
         });

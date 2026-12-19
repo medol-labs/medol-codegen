@@ -9,15 +9,19 @@ export function initializeWorkspace(source, destination, manifest) {
     for (const [file, digest] of Object.entries(manifest.files)) {
         if (createHash('sha256').update(readFileSync(resolve(source, file))).digest('hex') !== digest) throw new Error('Embedded project checksum mismatch: ' + file);
     }
-    cpSync(source, destination, {recursive: true, errorOnExist: true, force: false});
+    // The empty mount point already exists; only its children must be new.
+    for (const name of readdirSync(source)) {
+        cpSync(resolve(source, name), resolve(destination, name), {recursive: true, errorOnExist: true, force: false});
+    }
     writeFileSync(resolve(destination, '.simulation-toolkit.json'), JSON.stringify(manifest, null, 2) + '\n', {flag: 'wx', mode: 0o600});
 }
 
 export function commandFor(action, args) {
-    const scripts = {environment: 'prepare-environment', registry: 'instance-registry', task: 'task', pipeline: 'pipeline', cases: 'cases', data: 'prepare-data'};
+    const scripts = {environment: 'prepare-environment', registry: 'instance-registry', task: 'task', pipeline: 'pipeline', cases: 'cases', data: 'prepare-data',
+        journeys: 'journey-acceptance', adoption: 'journey-adoption'};
     if (action === 'exec' && args.length) return args;
     if (scripts[action] && args.length) return ['node', `simulation/src/${scripts[action]}.mjs`, ...args];
-    throw new Error('Usage: init | info | environment <config> | registry <args> | task <tasks> <name> | pipeline plan|run <config> | cases <args> | data <args> | exec <command>');
+    throw new Error('Usage: init | info | environment <config> | registry <args> | task <tasks> <name> | pipeline plan|run <config> | cases <args> | journeys <args> | adoption <args> | data <args> | exec <command>');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

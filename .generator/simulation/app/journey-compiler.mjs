@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {approveCases, selectCases} from './case-design.mjs';
-import {verifyJourneyModelPair, verifyJourneyInterfaces} from './journey-case-bundle.mjs';
+import {verifyJourneyModelPair, verifyJourneyInterfaces, verifyJourneyDraft} from './journey-case-bundle.mjs';
 
 const ref = path => ({$ref: path.join('.')});
 const check = (path, operator, expected) => ({type: 'query', path, operator, ...(operator !== 'exists' && {expected})});
@@ -39,9 +39,17 @@ export function validateJourneyInputs(values, declarations) {
     }
 }
 
-function structure(fields = []) {
+function fieldSpec(field, context, types) {
+    const definition = types.find(entry => entry.context === context && entry.name === field.type);
+    if (definition?.kind === 'enum') return {...field, type: 'String', options: definition.values};
+    if (field.type.endsWith('.State')) return {...field, type: 'String'};
+    if (definition?.kind === 'scalar' && definition.baseType) return {...field, type: fieldType({type: definition.baseType})};
+    return {...field, type: fieldType(field)};
+}
+
+function structure(fields = [], context, types) {
     return {fields: Object.fromEntries(fields.map(field => [field.name,
-        field.cardinality === 'Multiple' ? {items: {type: fieldType(field)}} : {type: fieldType(field), nullable: field.nullable}
+        field.cardinality === 'Multiple' ? {items: fieldSpec(field, context, types)} : fieldSpec(field, context, types)
     ]))};
 }
 
@@ -62,7 +70,7 @@ export function validateJourneyPreparationResult(result, fields, label) {
     }
 }
 
-function compileItem(item, model, contracts, config, preparation) {
+function compileItem(item, model, contracts, config, preparation, types = []) {
     const endpointByRole = config.endpoints ?? {};
     const operations = new Map();
     for (const contract of contracts) {
@@ -77,7 +85,16 @@ function compileItem(item, model, contracts, config, preparation) {
     let businessStarted = false;
 
     function value(binding, scope, field, label) {
+        if (field?.type === 'Int' && (binding.parameter || Object.hasOwn(binding, 'literal'))) {
+            const bounds = binding.parameter ? item.parameters[binding.parameter] : {minimum: binding.literal, maximum: binding.literal};
+            if ((bounds.minimum ?? -Infinity) < field.minimum || (bounds.maximum ?? Infinity) > field.maximum) {
+                throw new Error(`${label}: value or parameter outside allowed bounds`);
+            }
+        }
         if (Object.hasOwn(binding, 'literal')) {
+            if (field?.options && binding.literal !== null && !field.options.includes(binding.literal)) {
+                throw new Error(`${label}: invalid enum value for ${field.name}`);
+            }
             if (field && !(binding.literal === null ? field.nullable : literalMatches(binding.literal, field.type))) {
                 throw new Error(`${label}: literal must match ${field.type}`);
             }
@@ -114,7 +131,7 @@ function compileItem(item, model, contracts, config, preparation) {
             const label = `${item.id}/${row.id}`;
             if (row.kind === 'prepare') {
                 if (businessStarted) throw new Error(`${label}: place preparation flows before business steps`);
-                if (preparation.schemaVersion !== 1) throw new Error(`${label}: unsupported preparation registry`);
+                if (preparation?.schemaVersion !== 1) throw new Error(`${label}: missing or unsupported preparation registry`);
                 const matches = flows.filter(flow => flow.id === row.flow);
                 if (matches.length !== 1) throw new Error(`${label}: preparation flow ${row.flow} must have one project binding`);
                 const flow = matches[0];
@@ -172,10 +189,10 @@ function compileItem(item, model, contracts, config, preparation) {
                 request.body = Object.fromEntries(Object.entries(row.inputs).map(([name, input]) => {
                     const field = operation.request.fields.find(field => field.name === name);
                     if (field.cardinality === 'Multiple') throw new Error(`${label}: list command inputs require an additional binding capability`);
-                    return [name, value(input, scope, {...field, type: fieldType(field)}, label).expr];
+                    return [name, value(input, scope, fieldSpec(field, operation.context, types), label).expr];
                 }));
                 if (operation.response.kind === 'command-echo') {
-                    scope.outputs.set(row.id, {path: ['steps', id, 'body'], spec: structure(operation.response.fields)});
+                    scope.outputs.set(row.id, {path: ['steps', id, 'body'], spec: structure(operation.response.fields, operation.context, types)});
                 } else request.ignoreResponseBody = true;
                 steps.push({...trace, type: 'command', command: operation.name, request});
                 duration += 30000;
@@ -184,9 +201,8 @@ function compileItem(item, model, contracts, config, preparation) {
             if (operation.method !== 'GET' || operation.response.kind !== 'page') throw new Error(`${label}: unsupported query interface`);
             const {page, filters} = operation.request;
             const {items, total, fields} = operation.response;
-            const shape = structure(fields);
-            const count = value(row.count, scope, {type: 'Int'}, label).expr;
-            if (typeof count === 'number' && count < 0) throw new Error(`${label}: expected nonnegative count`);
+            const shape = structure(fields, operation.context, types);
+            const count = value(row.count, scope, {type: 'Int', minimum: 0}, label).expr;
             const single = count === 1;
             if (!single && (row.fields || row.nonNullFields)) throw new Error(`${label}: field checks require one unique record`);
             if (single) scope.outputs.set(row.id, {path: ['steps', id, 'body', ...items.split('.'), '0'], spec: shape});
@@ -197,7 +213,7 @@ function compileItem(item, model, contracts, config, preparation) {
                 const filter = filters.find(entry => entry.field === match.field && entry.operator === operator);
                 const field = fields.find(entry => entry.name === match.field);
                 if (!field) throw new Error(`${label}: lookup field ${match.field} has no declared type`);
-                const expr = value(match.value, scope, {type: operator === 'specified' ? 'Boolean' : fieldType(field)}, label).expr;
+                const expr = value(match.value, scope, operator === 'specified' ? {type: 'Boolean'} : shape.fields[field.name], label).expr;
                 request.query[filter.parameter] = expr;
                 lookup[match.field] = expr;
             }
@@ -224,6 +240,7 @@ function compileItem(item, model, contracts, config, preparation) {
 
     const steps = ['given', 'when', 'then'].flatMap(phase => rows(item[phase], phase, {outputs}));
     const dataRequirements = [...new Set(preparations.flatMap(entry => entry.flow.dataRequirements ?? []))].map(id => ({id}));
+    if (!item.approval) return {steps, preparations, dataRequirements};
     const reviewed = approveCases({schemaVersion: 2, cases: [{
         id: item.id, title: item.title, origin: 'model', status: 'review', reviewIssues: [], prerequisites: [],
         dataRequirements, steps, assertions: [], timeoutMs: Math.max(duration, 60000), cleanupPolicy: 'retain',
@@ -233,12 +250,22 @@ function compileItem(item, model, contracts, config, preparation) {
     return selectCases(reviewed, {ids: [item.id]});
 }
 
-export function compileJourneyCases(bundle, codegenModel, contracts, config, preparation) {
-    verifyJourneyModelPair(bundle, codegenModel);
-    if (!Array.isArray(config.select) || !config.select.length) throw new Error('Choose journey case ids and versions explicitly');
+function checkLimit(config) {
     if (config.maxItems !== undefined && (!Number.isSafeInteger(config.maxItems) || config.maxItems < 1 || config.maxItems > 1000)) {
         throw new Error('Journey maxItems must be between 1 and 1000');
     }
+}
+
+export function checkJourneyDraft(bundle, codegenModel, contracts, config, preparation) {
+    checkLimit(config);
+    verifyJourneyDraft(bundle, codegenModel, contracts);
+    return compileItem(bundle.cases[0], bundle.model, contracts, config, preparation, codegenModel.valueTypes);
+}
+
+export function compileJourneyCases(bundle, codegenModel, contracts, config, preparation) {
+    verifyJourneyModelPair(bundle, codegenModel);
+    if (!Array.isArray(config.select) || !config.select.length) throw new Error('Choose journey case ids and versions explicitly');
+    checkLimit(config);
     const seen = new Set();
     return config.select.map(selection => {
         const {id, version} = selection ?? {};
@@ -249,7 +276,7 @@ export function compileJourneyCases(bundle, codegenModel, contracts, config, pre
         if (!item) throw new Error(`Journey version not found: ${id}@${version}`);
         try {
             verifyJourneyInterfaces({...bundle, cases: [item], parameterSets: []}, contracts);
-            const plan = compileItem(item, bundle.model, contracts, config, preparation);
+            const plan = compileItem(item, bundle.model, contracts, config, preparation, codegenModel.valueTypes);
             return {id, version, plan};
         } catch (error) {
             return {id, version, error: error.message};

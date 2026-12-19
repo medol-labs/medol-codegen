@@ -1,5 +1,360 @@
 # medol-codegen
 
+## Local project CLI
+
+Build the tool images below first. From an empty project directory, use the
+generator image to bootstrap the launcher and a local model. No running MEDOL
+service, SQLite workspace, host Node.js or global CLI install is needed.
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:/workspace" medol-codegen:p3.3 gen init Orders
+./medol status
+./medol studio
+# After editing the model:
+./medol sync
+./medol check
+```
+
+Alternatively run `sh /path/to/es-code-generator/.generator/common/templates/workspace/medol.tpl init Orders`.
+Only `init` targets the caller's working directory. It creates a domain and
+an empty context, preserving existing files. For an existing source run
+`gen init` (or `./medol init`) **without** a name and follow the adoption
+instructions before generating over existing applications. Locked projects
+cannot be reinitialized. The legacy container command `init` without the
+`gen` prefix remains the service-based workflow.
+
+| Project command | Behavior |
+| --- | --- |
+| `./medol status` | Show source/export/lock presence, pending reviews and active vs configured images. Does not run containers or check drift. |
+| `./medol context [ContextName.SliceName]` | Read-only coding brief. Start without a selector, then pass a context, qualified slice or ID. Add `--json` for tools, `--diff` for impact against HEAD or `--base previous.json` for a project-relative export. |
+| `./medol studio --diff` | Compare the current export with Git HEAD and mount the temporary report read-only in the editor. Re-export and restart to update it. Plain studio does not load a report. |
+| `./medol sync` | Export then generate all enabled targets. Refuses pending reviews or changed pinned image references. |
+| `./medol check` | Validate the model, then verify the generation baseline. Both steps mount the project read-only. |
+| `./medol upgrade --prepare` | Export with candidate tools and start a locked upgrade review. Inspect before running `./medol upgrade --apply`. |
+
+The coding brief requires a current export, but does not require a generation
+lock. Slice briefs list direct neighbors, contracts, Axon5 and Refine paths
+from the last file baselines, and existing or proposed Kotlin extension
+directories. Model/config matches do not certify file contents: use
+`./medol ownership FILE` and `./medol check` for drift. New workspaces include
+agent guidance; merge changes to existing project instructions manually.
+
+After building the local tool images, run `node --test test/project-smoke.docker.js`
+from this repository. It uses a disposable workspace to exercise the launcher,
+standalone backend and frontend generation, model evolution, extension
+preservation and drift detection. It does not compile or start applications.
+
+These commands stop at the first failure. A successful export (including
+translation synchronization) remains if a later step fails. For preview use
+`./medol export`, `./medol diff` and `./medol generate --dry-run` separately.
+Refresh older launchers before using the new commands. Run `./medol help`
+for the individual steps.
+
+## Locked project workflow
+
+New workspaces include an executable `./medol`. For an existing project copy
+`.generator/common/templates/workspace/medol.tpl` to `medol` at its root,
+run `chmod +x medol` and add the toolchain block below. Build the local
+generator with `docker build -f Dockerfile.codegen -t medol-codegen:p3.3 .`
+and build the MEDOL project and exporter images as documented in MEDOL.
+Use plain, unquoted image references, preferably registry digests for CI.
+Local development tags are mutable and cannot reproduce an overwritten image.
+
+```yaml
+toolchain:
+  editorImage: medol-project:p3.3
+  exporterImage: medol-export:p1.2
+  generatorImage: medol-codegen:p3.3
+```
+
+From the trusted project root run `./medol validate` then `./medol export`.
+Use `./medol adopt` for existing files (review below), or `./medol generate`
+for new projects. The launcher accepts the same generator arguments as
+`gen` below. Normal commands prefer the lock. To upgrade on a clean branch,
+edit the configured references, run `./medol export --upgrade` (writes the
+candidate export), then use the review flow below. A preview does not roll
+back configuration changes or a prior export.
+
+### Review model impact
+
+After editing the project model, export it first. The diff command is read-only
+and verifies the current export's local source and import hashes. The default
+baseline is the last **committed export** (Git HEAD), not the index or generation
+lock. To compare against another release or without Git, supply its exported
+model as a project-relative file.
+
+```sh
+./medol export
+./medol diff
+./medol diff --json
+./medol diff --base .medol/previous.json
+# With a refreshed launcher and candidate generator while the lock is older:
+./medol diff --upgrade --json
+# Directly inside the generator container:
+gen diff --base .medol/previous.json --json
+```
+
+Compare exports produced by the same exporter when isolating a model edit.
+Tool changes are flagged but not subtracted. Stable IDs match elements; an ID
+change appears as removal and addition. Array position alone does not identify
+a slice. Changes are separate from potential downstream impact. Each affected
+element includes one shortest ID path in its indicated version, including old
+consumers of removed nodes. Deployments, frontends and journeys are candidates
+by context, not evidence of a runtime call.
+
+JSON `review` lists logical command/query contracts (not HTTP routes), projections,
+specification IDs for matching generated case drafts via `sourceSpecificationId`,
+and compatibility review candidates. These are review hints, not a compatibility
+proof or a list of all manual tests. The graph uses exported links, value type
+references and unambiguous projection lookups. Check unresolved references,
+project-wide changes and hand-written integrations separately. Differences exit
+successfully; invalid or stale inputs fail the command.
+
+### Review a locked upgrade
+
+Refresh older project launchers by reviewing the diff against
+`.generator/common/templates/workspace/medol.tpl` before replacing them.
+Normal commands still use the previously locked images until apply.
+
+```sh
+./medol upgrade --review
+# Read .medol/upgrade/review.json and the relative diff/*.patch files.
+# Edit only conflicts[].decision, then:
+./medol upgrade --apply
+./medol ownership backend/pom.xml
+./medol verify
+```
+
+Review every target's changed inputs, automatic creates, updates, removals and
+conflicts. A conflict's `replace` accepts the candidate (including deletion),
+`keep` retains local content until either side changes, and `custom` releases
+the path to manual maintenance. If an entire target is retired its baseline
+is removed; use explicit ownership rules for permanent exclusions. Scaffold
+files are create-once. The ownership command shows policy, target and recorded
+kind separately. Paths are project-relative. Local secrets and Kotlin extension
+directories keep their protection even under broad managed overrides.
+
+Apply re-renders all targets and rejects stale inputs, baselines, tool changes
+or changed candidate snapshots. Use `./medol upgrade --refresh` to discard
+decisions and review afresh. A pending review blocks normal writes and verify.
+Commit the resulting `.medol/upgrade.json` receipt with the lock and baselines;
+keep the local review directory private. An apply error rolls back file writes
+within that project, not exports, external builds or other projects.
+
+### Release a toolchain and coordinate upgrades
+
+Run the host scripts from this repository with Node 24. The default MEDOL
+checkout is ../medol (override with --medol PATH). Use a unique release tag:
+local builds load tags, while --push records registry digests for all three
+images. The release file is only written after all builds succeed; partial
+pushes are not rolled back. Registry credentials come from Docker.
+
+```sh
+node scripts/toolchain.mjs release v2.0.1 release.json --dry-run
+node scripts/toolchain.mjs release v2.0.1 release.json --registry registry.example/team --push
+node scripts/toolchain.mjs stage ../my-app release.json --dry-run
+node scripts/toolchain.mjs stage ../my-app release.json
+```
+
+Stage replaces only the three plain references in the two-space-indented
+toolchain block. It does not change the lock, export, launcher or outputs.
+Run the candidate export and review steps afterwards.
+
+For multiple **trusted** workspaces, use a local inventory; directories are
+relative to the inventory, and each project's executable ./medol runs there.
+
+```json
+{"schemaVersion":1,"projects":[{"id":"one","directory":"../one"},{"id":"two","directory":"../two"}]}
+```
+
+```sh
+node scripts/projects.mjs inventory.json doctor --report before.json
+node scripts/projects.mjs inventory.json stage --release release.json
+node scripts/projects.mjs inventory.json export
+node scripts/projects.mjs inventory.json review
+# Review each project's files separately; apply only approved projects.
+node scripts/projects.mjs inventory.json apply --project one
+node scripts/projects.mjs inventory.json verify --project one --report after.json
+```
+
+Omitting --project selects all entries; repeat it to select several. Use
+preview for dry-run upgrades or refresh to reset reviews. Each invocation is
+independent: stop and inspect failures before moving to the next step.
+Reports require a new filename and contain IDs and exit codes, not child logs.
+Any failure exits nonzero after checking the other selected projects.
+
+### CI for business projects
+
+On a clean checkout with the pinned images available, run `./medol validate`
+and `./medol verify` before compilation/tests. Both mount the workspace read-only.
+Doctor checks hashes only; verify additionally renders into temporary storage
+and fails if the result would change the project. Do not export or upgrade in
+this check. Keep normal application tests separate from generation checks.
+
+Before the first CI run, check that Git includes all generated files tracked
+by the baselines. Older repositories may ignore paths such as
+`docs/generated/`. Use `git check-ignore -v <path>` and narrow the ignore
+rule before committing. Verify again from a clean checkout. A retained file
+can pass hash checks and still be incompatible with a newer consumer: compile
+all applications and test the reviewed cases against their model and interface
+snapshots. When the model changes, review and version the case fixtures again;
+do not disable model digest or interface fingerprint checks.
+
+### Optional project deliverables
+
+Enable either target under the existing `generators` key in `.medol/medol.yml`.
+The launcher and the generator use the same exported model; neither needs a
+running studio or a SQLite workspace. Keep reviewed artifacts with the project.
+
+```yaml
+generators:
+  docs:
+    enabled: true
+    mode: requirements
+    language: zh-CN
+    output: .
+  simulation:
+    enabled: true
+    mode: drafts
+    output: simulation
+```
+
+When adding targets to an existing lock, follow the full upgrade procedure
+above. Review all proposed changes, especially when narrowing a previous
+full target. After that, refresh independently with
+`./medol generate --target docs` or `./medol generate --target simulation`.
+
+- Docs: `documentation` generates [nine selectable Markdown documents](docs/engineering-docs.md#project-documentation)
+  and a section index. `requirements` generates `docs/generated/requirements.md` and JSON
+  with slice IDs, actors, commands, event alternatives, queries, automation
+  and explicit acceptance specifications. `engineering` (legacy default)
+  generates the engineering design. `all` generates both. Write additional
+  content outside the generated directory.
+- Simulation: `drafts` writes `cases/generated/model-drafts.json`,
+  `cases/generated/model-scenarios.json` and the project journey catalog
+  `cases/generated/model-journeys.json` under the output directory. `runtime`
+  retains the previous generator behavior. `all` also generates drafts and
+  uses the runtime's `simulation-model.json` as their scenario source.
+  In draft-enabled modes the flow limit does not truncate explicit specs.
+  Check sourceSpecificationId against the requirements. Flow candidates are
+  inferred, not acceptance criteria. Copy candidates for review; never edit
+  the generated files. Resolve review issues and approve separately before
+  adding cases to the project's approved catalog. Generation does not run tests.
+
+### Application targets
+
+Export the project's `.medol/source.medol` using MEDOL project export. Set up
+`.medol/medol.yml` in the business repository, for example:
+
+```yaml
+generators:
+  axon5:
+    output: backend
+  refine:
+    output: console
+  simulation:
+    output: simulation
+ownership:
+  console/src/extensions: custom
+  simulation/pipelines: scaffold
+  backend/pom.xml: managed
+```
+
+Run in the generator container with the trusted project mounted at /workspace:
+
+```sh
+gen generate --dry-run
+gen generate
+gen doctor
+# After initial generation, refresh one configured target:
+gen generate --target refine
+gen doctor --target refine
+# After intentionally changing exporter or generator builds:
+gen upgrade --dry-run
+gen upgrade --review
+# Resolve conflicts before applying.
+gen upgrade --apply
+gen verify
+```
+
+Use a clean Git branch. Commit the source, configuration, export, generated changes,
+`.medol/medol.lock` (v2) and `.medol/baselines/<target>.json` together.
+Legacy v1 locks have no target attribution: archive them outside the project and review
+a first-generation preview. Existing release provenance under `.medol/generation/` is separate.
+The lock detects tool changes by version and content digest;
+it does not download tooling. Keep the matching images available.
+Each selected target renders in its own temporary directory. Tool upgrades and
+target-set changes require a full run. A partial refresh does not advance other
+baselines: run full doctor before release. Use Node 24 locally or the codegen image.
+Project export must include the import graph. Re-export after editing imported files.
+Each generator can declare additional required and optional files in
+`app/project-inputs.js`. Input paths are relative to the project root.
+Set `environment` under operations or docs (default dev) and `frontendApp` under
+refine (default all). Stale translation bundles are rejected unless you explicitly
+opt out of translations with top-level `skipTranslations: true`.
+
+### Adopting an existing project
+
+Start on a clean branch without a lock. Export the current local model first. Use
+the same generator build and settings throughout the review. All configured targets
+are reviewed together; this is not a partial update.
+
+```sh
+gen adopt --dry-run       # counts only, writes nothing
+gen adopt                 # create the local review, or check an existing review
+# Inspect .medol/adoption/review.json and its relative diff/*.patch files.
+# Edit only the decision field on each conflict.
+gen adopt --apply --dry-run
+gen adopt --apply
+gen doctor
+```
+
+Identical outputs join the baseline without a rewrite. Missing outputs appear in
+each target's create list. Existing scaffolds, configured custom paths and unrelated
+project files are left alone. No existing file is deleted during adoption. A patch
+shows local content on the left and the proposed generator output on the right.
+Review binary changes in a separate clean generation. Do not commit or distribute
+the local review directory: patches may contain private source. It has its own
+ignore file.
+
+| Decision | At adoption | Subsequent generation |
+| --- | --- | --- |
+| `null` | Blocks application | No baseline written |
+| `replace` | Install the reviewed output | Normal generated or managed file |
+| `keep` | Preserve the local file and track both hashes | Block if either side changes; matching versions rejoin normal tracking |
+| `custom` | Preserve the local file | Project owns it, no overwrite or drift check |
+
+Use `keep` for a reviewed divergence, not as an automatic choice for all files.
+If a retained version breaks a build, run
+`./medol upgrade --review --revisit path/to/file other/file` to request new
+decisions on specific divergent keep files, even without further input changes.
+This also includes ordinary conflicts. Use --refresh instead of --review to
+replace a pending review. No paths or force flag are needed at --apply.
+To resolve a later keep conflict, align the versions through the model or template,
+move custom logic into an extension, or assign the specific path to custom ownership
+in medol.yml. There is no implicit merge or bulk force option.
+
+Application re-renders every target and checks the toolchain, inputs, candidate
+snapshot, current files and conflict list. A stale plan blocks writes. After
+intentional changes, run `gen adopt --refresh` to start a fresh review; this resets
+decisions. Commit the audit receipt `.medol/adoption.json`, lock, baselines and
+reviewed project changes together. The receipt records choices and hashes, not
+full source. It is a local decision log, not a signed approval.
+
+### Ownership
+
+Equal files are adopted on first generation. Different existing files block writing.
+Longest matching project-relative ownership prefix wins. Custom paths are untouched,
+scaffolds are created once, managed files update only from an unchanged baseline and
+require review for removal. Other generated files are removed when obsolete and unmodified.
+No automatic three-way merges. Conflicts stop the plan before applying it. Writes are
+atomic per file; caught write errors restore prior file contents in reverse order.
+The in-memory rollback does not survive process termination. Avoid concurrent edits.
+If a process crashes, inspect Git status and verify no writer is active before removing
+the empty `.medol/generating` directory. Legacy init, update writes and partial gen
+invocations are blocked in locked projects.
+
 `medol-codegen` is the custom Yeoman-based generator used by the MEDOL
 pipeline. It generates Axon/Axon 5 Kotlin/Spring Boot backends, Refine
 frontends, operations assets, and simulation artifacts from MEDOL's
@@ -749,7 +1104,9 @@ The generated files use placeholder environment references only. Real passwords,
 
 ## Generate Simulation Service
 
-See the [journey acceptance design](docs/simulation-journey-design.md) for the proposed contract between MEDOL, the generator, and the Simulation runner.
+Use [Journey Acceptance](.generator/simulation/app/JOURNEYS.md) to author,
+review and adopt versioned cases in the business repository. See the
+[design boundaries](docs/simulation-journey-design.md) for legacy imports.
 
 ### Seven-Step Workflow
 

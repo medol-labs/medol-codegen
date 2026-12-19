@@ -99,37 +99,9 @@ function readConfig(file) {
 }
 
 function parseSimpleYaml(text) {
-    const root = {};
-    const stack = [{ indent: -1, value: root }];
-    text.split(/\r?\n/).forEach((line) => {
-        const withoutComment = line.replace(/\s+#.*$/, '');
-        if (!withoutComment.trim()) return;
-        const indent = withoutComment.match(/^\s*/)[0].length;
-        const match = withoutComment.trim().match(/^([^:]+):(.*)$/);
-        if (!match) return;
-        const key = match[1].trim();
-        const rest = match[2].trim();
-        while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
-            stack.pop();
-        }
-        const parent = stack[stack.length - 1].value;
-        if (rest === '') {
-            parent[key] = {};
-            stack.push({ indent, value: parent[key] });
-        } else {
-            parent[key] = parseScalar(rest);
-        }
-    });
-    return root;
-}
-
-function parseScalar(value) {
-    const unquoted = value.replace(/^['"]|['"]$/g, '');
-    if (unquoted === 'true') return true;
-    if (unquoted === 'false') return false;
-    if (unquoted === 'null') return null;
-    if (/^-?\d+(\.\d+)?$/.test(unquoted)) return Number(unquoted);
-    return unquoted;
+    const config = require('yaml').parse(text) ?? {};
+    if (!isPlainObject(config)) throw new Error('Expected a YAML mapping for the project configuration');
+    return config;
 }
 
 function deepMerge(base, override) {

@@ -177,6 +177,9 @@ async function main() {
     return;
   }
 
+  if (!options.stdout && !options.listWorkspaces && (fs.existsSync(".medol/medol.lock") || fs.existsSync(".medol/adoption/review.json"))) {
+    throw new Error("Locked project: export the local source with MEDOL project export instead of update.");
+  }
   const url = endpointUrl(options);
   const response = await readJsonResponse(url);
   if (options.listWorkspaces) {

@@ -60,6 +60,8 @@ function fromCodegenModel(model = {}) {
 
     return resolveTypes({
         ...(model.metadata ? {metadata: require('./generation-provenance').modelMetadata(model)} : {}),
+        ...(model.userJourneys ? {userJourneys: model.userJourneys} : {}),
+        ...(model.relationships ? {relationships: model.relationships} : {}),
         rootPackage: model.rootPackage ?? 'tech.medo',
         ...(model.domain ? { domain: model.domain } : {}),
         ...(model.domains ? { domains: model.domains } : {}),
@@ -157,6 +159,7 @@ function normalizeContexts(config) {
             name: context.name ?? context.title ?? String(context),
             title: context.title ?? humanize(context.name ?? context.title ?? String(context)),
             ...(context.domain ? { domain: context.domain } : {}),
+            ...(context.standaloneElements ? {standaloneElements: context.standaloneElements} : {}),
             notes: context.notes ?? [],
             risks: context.risks ?? [],
             decisions: context.decisions ?? [],

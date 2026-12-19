@@ -9,6 +9,8 @@ const { buildOperationsModel } = require('../../operations/app/operations-model-
 const { resolveOperationsModel } = require('../../operations/app/environment-resolver');
 const { loadOperationsConfig } = require('../../operations/app/operations-config');
 const { buildEngineeringDocument, renderMarkdown } = require('./engineering-document');
+const { buildRequirements } = require('./requirements');
+const { buildDocumentation } = require('./documentation');
 
 const generated = 'docs/generated';
 
@@ -19,7 +21,25 @@ module.exports = class extends Generator {
         const settings = generatorConfig(workspace, 'docs');
         const options = { ...settings, ...this.options };
         const output = path.resolve(cwd, options.outputRoot ?? options.output ?? generatorOutputRoot(workspace, 'docs'));
-        const { codegenModel } = loadGeneratorModel(cwd, options);
+        const { codegenModel, rawCodegenModel } = loadGeneratorModel(cwd, options);
+        const mode = options.mode ?? 'engineering';
+        if (mode === 'documentation') {
+            const files = buildDocumentation(rawCodegenModel ?? codegenModel, {
+                language: options.language, kinds: options.kinds, translations: codegenModel.translations
+            });
+            for (const [name, content] of Object.entries(files)) {
+                this.fs.write(path.join(output, generated, name), content);
+            }
+            return;
+        }
+        if (options.kinds != null) throw new Error('docs.kinds requires mode: documentation');
+        if (!['engineering', 'requirements', 'all'].includes(mode)) throw new Error('Invalid docs mode: ' + mode);
+        if (mode !== 'engineering') {
+            const {document, markdown} = buildRequirements(rawCodegenModel ?? codegenModel, options.language, codegenModel.translations);
+            this.fs.write(path.join(output, generated, 'requirements.json'), JSON.stringify(document, null, 2) + '\n');
+            this.fs.write(path.join(output, generated, 'requirements.md'), markdown);
+            if (mode === 'requirements') return;
+        }
         const environment = options.environment ?? 'dev';
         const baseOperations = buildOperationsModel(codegenModel, loadOperationsConfig(cwd, workspace, environment));
         const operations = baseOperations.environments.some((entry) => entry.name === environment)

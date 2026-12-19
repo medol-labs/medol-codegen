@@ -1,7 +1,7 @@
 # External TLS proxy example; replace node IP and certificate paths.
 map $http_upgrade $rancher_connection_upgrade { default upgrade; '' close; }
 server {
-    listen 443 ssl;
+    listen __HTTPS_PORT__ ssl;
     server_name __HOSTNAME__;
     ssl_certificate /secure/fullchain.pem;
     ssl_certificate_key /secure/tls.key;
@@ -10,9 +10,9 @@ server {
     location / {
         proxy_pass http://RANCHER_NODE_IP:__NODE_PORT__;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-Port 443;
+        proxy_set_header X-Forwarded-Port __HTTPS_PORT__;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $rancher_connection_upgrade;

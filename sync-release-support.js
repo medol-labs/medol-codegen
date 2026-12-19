@@ -9,6 +9,9 @@ const {loadMedolWorkspace} = require('./.generator/common/core/medol-workspace')
 
 function syncReleaseSupport({cwd = process.cwd(), root, target, model, modules, image, environment}) {
     root = path.resolve(root ?? cwd);
+    if ([cwd, root].some(dir => fs.existsSync(path.join(dir, '.medol/medol.lock')) || fs.existsSync(path.join(dir, '.medol/adoption/review.json')))) {
+        throw new Error('Locked project: use gen generate instead');
+    }
     const options = {codegenModel: model, ...(target === 'operations' ? {environment: environment ?? 'dev'} : {}), scope: 'release-support'};
     const record = generationRecord(cwd, root, target, options);
     const files = new Map();

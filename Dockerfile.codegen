@@ -13,9 +13,9 @@ ENV HOME=/tmp/yo-home
 
 WORKDIR /workspace
 
+COPY .generator/package.json .generator/package-lock.json /opt/codegen/.generator/
+RUN --mount=type=cache,target=/root/.npm cd /opt/codegen/.generator && npm ci --omit=dev --no-audit --no-fund && npm install -g pnpm@10.25.0
 COPY .generator /opt/codegen/.generator
-
-RUN cd /opt/codegen/.generator && npm ci --omit=dev && npm install -g pnpm@10.25.0
 
 COPY gen.sh /usr/local/bin/gen
 COPY update-codegen-model.js /usr/local/bin/update

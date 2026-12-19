@@ -82,6 +82,60 @@ class ModelTransport(private val env: Environment, private val mapper: ObjectMap
     }
 
 <% } -%>
+<% if (managed && streaming) { -%>
+    // Keep binary calls on the same deployment allowlist and credential scope as JSON calls.
+    // Paths must be concrete entries from the resolved route, never supplied by the frame.
+    fun sendBinary(route: ModelRoute, action: ModelAction, timeoutMs: Long, limit: Int,
+                   body: ByteArray? = null, headers: Map<String, String> = emptyMap()): HttpResponse<ByteArray> {
+        val s = route.service
+        require(action in route.model.supportedActions && action in setOf(HEALTH, WARMUP, INVOKE))
+        val endpoint = if (action == WARMUP) {
+            val transport = requireNotNull(s.streamingTransport)
+            ModelEndpoint(WARMUP, ModelHttpMethod.POST, requireNotNull(transport.warmupPath), transport.connectionTimeoutSeconds)
+        } else route.endpoints.getValue(action)
+        require(safe(endpoint.path) && timeoutMs > 0 && limit > 0)
+        val timeout = minOf(timeoutMs, endpoint.requestTimeoutSeconds * 1000)
+        val request = HttpRequest.newBuilder(URI.create(s.baseUrl + endpoint.path))
+            .timeout(Duration.ofMillis(timeout))
+        token(s)?.let { request.header("Authorization", "Bearer " + it) }
+        for ((name, value) in headers) {
+            require(name.lowercase() !in setOf("authorization", "proxy-authorization", "cookie", "host", "content-length"))
+            request.header(name, value)
+        }
+        if (endpoint.method == ModelHttpMethod.POST) {
+            request.header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(requireNotNull(body)))
+        } else require(endpoint.method == ModelHttpMethod.GET && body == null)
+        val pending = client.sendAsync(request.build(), HttpResponse.BodyHandler { limitedBody(limit) })
+        try {
+            return pending.get(timeout, java.util.concurrent.TimeUnit.MILLISECONDS).also {
+                check(it.statusCode() == 200) { "Model HTTP ${it.statusCode()}" }
+            }
+        } finally {
+            if (!pending.isDone) pending.cancel(true)
+        }
+    }
+
+    private fun limitedBody(limit: Int): HttpResponse.BodySubscriber<ByteArray> {
+        val sink = HttpResponse.BodySubscribers.ofByteArray()
+        return object : HttpResponse.BodySubscriber<ByteArray> by sink {
+            private lateinit var upstream: java.util.concurrent.Flow.Subscription
+            private var remaining = limit.toLong()
+            override fun onSubscribe(subscription: java.util.concurrent.Flow.Subscription) {
+                upstream = subscription
+                sink.onSubscribe(subscription)
+            }
+            override fun onNext(buffers: List<java.nio.ByteBuffer>) {
+                remaining -= buffers.sumOf { it.remaining().toLong() }
+                if (remaining < 0) {
+                    upstream.cancel()
+                    sink.onError(IllegalArgumentException("Binary model response too large"))
+                } else sink.onNext(buffers)
+            }
+        }
+    }
+
+<% } -%>
     fun send(s: ModelServiceRevisionDefinedEvent, e: ModelEndpoint, c: ModelCall, model: String?): JsonNode {
         val bearer = token(s)
         val relative = placeholder.replace(e.path) {

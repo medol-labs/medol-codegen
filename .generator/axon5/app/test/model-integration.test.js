@@ -206,6 +206,11 @@ test('stream frame runtime is local to managed sessions and does not generate pe
     writer.writeRuntime(g);
     assert.match(g.files.get(integrated),/routes.frozen/);
     assert.match(g.files.get(integrated), /ModelStreamReadiness/);
+    assert.match(g.files.get(integrated), /route.adapter.openUnary/);
+    assert.match(g.files.get(integrated), /require\(s.inputFormat == "application\/json"/);
+    const binary = g.files.get('modelintegration/runtime/ModelTransport.kt');
+    assert.match(binary, /fun sendBinary/);
+    assert.match(binary, /limitedBody\(limit\)/);
     assert.match(g.files.get(contracts[0]), /directory::streamSnapshot/);
     assert.match(g.files.get(types),/modelintegration.runtime.ModelDirectory/);
     delete g.model.modelIntegration.deployments[0].streaming;

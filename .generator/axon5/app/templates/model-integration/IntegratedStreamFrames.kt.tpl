@@ -16,6 +16,13 @@ interface NativeModelStreamAdapter : ModelServiceAdapter {
     fun openStream(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity, limits: StreamBufferLimits): StreamFrameChannel
 }
 
+// Explicit opt-in for typed, repeated single requests (e.g. binary tensors).
+// The platform resolves the frozen route and still requires independent preparation evidence.
+interface RepeatedUnaryStreamAdapter : ModelServiceAdapter {
+    fun openUnary(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity,
+                  limits: StreamBufferLimits): StreamFrameChannel
+}
+
 interface ModelStreamReadiness {
     fun supports(route: ModelRoute): Boolean
     fun prepare(route: ModelRoute, control: StreamControl, execution: StreamExecutionIdentity,
@@ -64,6 +71,10 @@ class IntegratedStreamFrames(private val routes: ModelRouteResolver, private val
             return adapter.openStream(route,control,execution,limits)
         }
         require(snapshot.submissionAction == INVOKE && s.executionMode == StreamingExecutionMode.REPEATED_UNARY)
+        if (route.adapter is RepeatedUnaryStreamAdapter) {
+            require(snapshot.streamingCapabilities.supportsRepeatedUnary)
+            return route.adapter.openUnary(route, control, execution, limits)
+        }
         require(s.inputFormat == "application/json" && s.outputFormat == "application/json")
         val timeout = ((requireNotNull(s.streamPolicy).maxResultAgeMs - 1) / 1000 + 1).coerceIn(1,3600)
         // Allow a bounded envelope in addition to the decoded output.

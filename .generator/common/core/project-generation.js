@@ -26,10 +26,10 @@ function ownership(name, overrides) {
     if (/\.(private|local)\.(json|ya?ml)$/.test(name)) return 'custom';
     if (/(^|\/)(\.env(\..*)?|custom|manual|node_modules|\.git)(\/|$)/.test(name)) return 'custom';
     if (/\.custom\.[^/]+$/.test(name)) return 'scaffold';
-    if (/(^|\/)(domain|infrastructure)\//.test(name) && name.includes('/kotlin/') && !name.includes('/context/') && !name.includes('shared-kernel/')) return 'scaffold';
     for (const [prefix, kind] of overrides) {
         if (name === prefix || name.startsWith(prefix + '/')) return kind;
     }
+    if (/(^|\/)(domain|infrastructure)\//.test(name) && name.includes('/kotlin/') && !name.includes('/context/') && !name.includes('shared-kernel/')) return 'scaffold';
     if (/(^|\/)cases\/generated\/model-(drafts|scenarios|journeys)\.json$/.test(name)) return 'generated';
     if (/(^|\/)(AGENTS\.md|application-infrastructure\.ya?ml|\.gitkeep)$/.test(name) || /(^|\/)simulation\/(cases|data|pipelines)\//.test(name)) return 'scaffold';
     if (/(^|\/)(pom\.xml|package\.json|.*\.ya?ml|README\.md)$/.test(name)) return 'managed';
@@ -40,7 +40,7 @@ function ownershipRules(root, workspace) {
     const rules = Object.entries(workspace.config.ownership ?? {}).sort(([a], [b]) => b.length - a.length);
     for (const [prefix, kind] of rules) {
         safe(root, prefix);
-        if (!['custom', 'scaffold', 'managed'].includes(kind)) throw new Error('Invalid ownership: ' + kind);
+        if (!['custom', 'scaffold', 'managed', 'generated'].includes(kind)) throw new Error('Invalid ownership: ' + kind);
     }
     return rules;
 }
@@ -106,7 +106,7 @@ function plan(root, stage, previous, ignored = inputs, overrides = [], revisit) 
             continue;
         }
         if (kind === 'scaffold' && (current || before)) {
-            if (before) manifest[name] = previous[name];
+            if (before) manifest[name] = {kind, sha256: before};
             continue;
         }
         // A timestamp alone must not invalidate an otherwise identical release record.
@@ -386,7 +386,10 @@ function run(root, action, dry, cli, only, revisit) {
                 const args = [cli, '--generator', target, '--generator-type', 'all', '--skip-workspace-files', '--force', '--environment', environment];
                 const frontend = workspace.config.generators[target]?.frontendApp;
                 // Each project render starts in an empty stage, even during upgrades.
-                if (target === 'refine') args.push('--all-commands', '--with-skeleton', '--frontend-app', frontend || '__all__');
+                if (target === 'refine') {
+                    const {projectCommandArgs} = require('../../refine/app/project-commands');
+                    args.push(...projectCommandArgs(raw, workspace.config.generators.refine), '--with-skeleton', '--frontend-app', frontend || '__all__');
+                }
                 if (workspace.config.skipTranslations) args.push('--skip-translations');
                 execFileSync(process.execPath, args, {cwd: stage, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, env});
                 if (!files(stage).some(name => !Object.hasOwn(hashes, name))) throw new Error('No output from generator: ' + target);

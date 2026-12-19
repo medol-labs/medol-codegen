@@ -259,7 +259,31 @@ ownership:
   console/src/extensions: custom
   simulation/pipelines: scaffold
   backend/pom.xml: managed
+  backend/src/main/kotlin/org/example/orders/domain: generated
+  backend/src/main/kotlin/org/example/shared/infrastructure/configuration/AxonEventProcessorConfiguration.kt: generated
 ```
+
+To restrict the Refine command pages in project mode, configure the target in
+`.medol/medol.yml`. Use actor names from the source model.
+
+```yaml
+generators:
+  refine:
+    output: console
+    frontendApp: OrdersConsole
+    commandSelection: declared
+    excludeActors: [Device]
+```
+
+The default `all` keeps the existing Refine filters. With `declared`, business
+slices need both a screen and an actor. A matching excluded actor suppresses the
+whole slice even if it also names a human actor. Imported capabilities retain
+their internal filters. Actor exclusions also apply to those capabilities.
+Omit `excludeActors` if no actor needs exclusion. Unknown actor names and invalid
+modes stop generation. Processor outputs are identified across the full model
+before Refine scopes the result to the selected application. An empty selection
+produces no command pages. The Refine generation record contains the selected
+command IDs. UI filtering does not enforce backend authorization.
 
 Run in the generator container with the trusted project mounted at /workspace:
 
@@ -348,6 +372,16 @@ Equal files are adopted on first generation. Different existing files block writ
 Longest matching project-relative ownership prefix wins. Custom paths are untouched,
 scaffolds are created once, managed files update only from an unchanged baseline and
 require review for removal. Other generated files are removed when obsolete and unmodified.
+Explicit `generated`, `managed`, `scaffold` and `custom` prefixes take precedence
+over Kotlin domain and infrastructure scaffold defaults. Use narrow paths for
+regenerated value types and configuration. Keep decision overrides and adapters
+outside these prefixes. Prefixes match complete path segments, without globs.
+Private/local JSON and YAML files, environment files, custom/manual directories,
+Git metadata and node_modules remain protected. Files with a `.custom.*` suffix
+remain create-once. Review policy changes with `./medol ownership FILE` and a
+dry run. Switching to scaffold preserves the last generated hash so that a later
+switch back detects local edits.
+
 No automatic three-way merges. Conflicts stop the plan before applying it. Writes are
 atomic per file; caught write errors restore prior file contents in reverse order.
 The in-memory rollback does not survive process termination. Avoid concurrent edits.

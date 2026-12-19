@@ -419,3 +419,128 @@ test('late failures restore updates, creates and deletes', t => {
     }
     assert.deepEqual(fs.readdirSync(path.join(root, '.medol')), ['medol.lock']);
 });
+
+test('declared command selection uses actor, screen and cross-context automation identities', () => {
+    const {projectCommandArgs} = require('../.generator/refine/app/project-commands');
+    const settings = {commandSelection: 'declared', excludeActors: ['Device']};
+    const slice = (id, extra = {}) => ({
+        context: 'Sales', screens: [{}], actors: [{name: 'Operator'}],
+        commands: [{id, name: 'Submit'}], ...extra
+    });
+    const model = {capabilityImports: [{name: 'FileUpload'}], slices: [
+        slice('human'), slice('auto', {context: 'Stock'}),
+        slice('headless', {screens: []}), slice('anonymous', {actors: []}),
+        slice('device', {actors: [{name: 'Device'}, {name: 'Operator'}]}),
+        slice('builtin', {context: 'FileUpload', screens: [], actors: []}),
+        slice('legacy', {context: 'Shipping'}),
+        {context: 'Sales', processors: [
+            {dependencies: [{direction: 'OUTBOUND', elementType: 'COMMAND', id: 'auto'}]},
+            {metadata: {emits: 'Shipping.Submit'}}
+        ]}
+    ]};
+    assert.deepEqual(projectCommandArgs(model), ['--all-commands']);
+    assert.deepEqual(projectCommandArgs(model, settings), ['--commands=human,builtin']);
+    assert.throws(() => projectCommandArgs(model, {commandSelection: 'typo'}), /commandSelection/);
+    assert.throws(() => projectCommandArgs(model, {excludeActors: ['Device']}), /requires declared/);
+    assert.throws(() => projectCommandArgs(model, {...settings, excludeActors: ['Other']}), /Unknown/);
+    assert.throws(() => projectCommandArgs(model, {...settings, excludeActors: 'Device'}), /array/);
+    model.slices.push(slice('human'));
+    assert.throws(() => projectCommandArgs(model, settings), /duplicate/);
+});
+
+test('project generation passes explicit empty command sets, locks selection and re-renders on changes', t => {
+    const {root, execute, read, cli} = legacyProject(t);
+    const config = 'generators:\n  refine:\n    output: console\n    frontendApp: Portal\n';
+    const settings = '.medol/medol.yml';
+    write(root, settings, config);
+    fs.writeFileSync(cli, "require('fs').writeFileSync('args.json', JSON.stringify(process.argv.slice(2)))");
+    const args = () => JSON.parse(read('args.json'));
+    execute('generate');
+    assert.ok(args().includes('--all-commands'));
+    write(root, settings, config + '    commandSelection: declared\n');
+    assert.throws(() => execute('doctor'), /Inputs changed/);
+    execute('generate');
+    assert.ok(args().includes('--commands='));
+    assert.ok(!args().includes('--all-commands'));
+    assert.equal(args()[args().indexOf('--frontend-app') + 1], 'Portal');
+    execute('verify');
+});
+
+test('ownership overrides Kotlin defaults with longest prefix, retaining protected paths and drift checks', t => {
+    const {explainOwnership} = require('../.generator/common/core/project-generation');
+    const {root, execute, cli, read} = legacyProject(t);
+    const base = 'backend/src/main/kotlin/org';
+    const value = base + '/orders/domain/Value.kt';
+    const processor = base + '/shared/infrastructure/Processor.kt';
+    const decision = base + '/domain/Decision.kt';
+    const settings = '.medol/medol.yml';
+    const config = read(settings) + 'ownership:\n  backend: scaffold\n' +
+        '  ' + base + '/orders/domain: generated\n  ' + processor + ': generated\n' +
+        '  ' + base + '/orders/domain/Local.kt: custom\n';
+    write(root, settings, config);
+    const policy = name => explainOwnership(root, name).policy;
+    assert.equal(policy(value), 'generated');
+    assert.equal(policy(base + '/orders/domain/Local.kt'), 'custom');
+    assert.equal(policy(base + '/orders/domainExtra/File.kt'), 'scaffold');
+    assert.equal(policy(processor), 'generated');
+    for (const name of ['.env.production', 'custom/X', 'manual/X', 'a.private.json', 'a.local.yml']) {
+        assert.equal(policy(base + '/orders/domain/' + name), 'custom');
+    }
+    assert.equal(policy(base + '/orders/domain/X.custom.kt'), 'scaffold');
+    write(root, decision, 'manual');
+    write(root, value, 'v1');
+    fs.writeFileSync(cli, `
+        const fs = require('fs');
+        for (const file of ${JSON.stringify([value, processor, decision])}) {
+            fs.mkdirSync(require('path').dirname(file), {recursive: true});
+            fs.writeFileSync(file, fs.existsSync('simulation.config.json') ? 'v2' : 'v1');
+        }
+    `);
+    execute('adopt');
+    execute('adopt-apply');
+    assert.equal(explainOwnership(root, value).baseline, 'generated');
+    write(root, 'simulation.config.json', '{}');
+    write(root, value, 'edited');
+    assert.throws(() => execute('generate'), /conflict/i);
+    assert.equal(read(processor), 'v1');
+    write(root, value, 'v1');
+    execute('generate');
+    assert.equal(read(value), 'v2');
+    assert.equal(read(processor), 'v2');
+    assert.equal(read(decision), 'manual');
+    write(root, settings, config.replace('domain: generated', 'domain: scaffold'));
+    write(root, value, 'handwritten');
+    execute('generate');
+    assert.equal(explainOwnership(root, value).baseline, 'scaffold');
+    execute('verify');
+    write(root, settings, config);
+    assert.throws(() => execute('generate'), /conflict/i);
+    assert.equal(read(value), 'handwritten');
+    write(root, settings, config.replace('domain: generated', 'domain: typo'));
+    assert.throws(() => execute('generate'), /Invalid ownership/);
+});
+
+test('Refine project renders a large declared selection and can narrow it to zero without prompting', t => {
+    const {root, read} = legacyProject(t);
+    const cli = path.resolve(__dirname, '../gen.sh');
+    const file = '.medol/codegen-model.json';
+    const model = JSON.parse(read(file));
+    model.domain = 'Sales';
+    model.contexts = [{name: 'Orders', title: 'Orders'}];
+    model.slices = Array.from({length: 320}, (_, i) => ({
+        id: 'slice-' + i, context: 'Orders', name: 'Place' + i, title: 'Place ' + i,
+        actors: [{name: i % 2 ? 'Operator' : 'Device'}], screens: [{name: 'Entry'}],
+        commands: [{id: 'cmd-' + i, name: 'Place' + i, title: 'Place ' + i, fields: []}]
+    }));
+    write(root, file, JSON.stringify(model));
+    const render = actors => {
+        write(root, '.medol/medol.yml', 'generators:\n  refine:\n    output: console\n    commandSelection: declared\n    excludeActors: [' + actors + ']\n');
+        run(root, 'generate', false, cli);
+        const selection = JSON.parse(read('console/.medol/generation/refine.json')).selection;
+        assert.equal(selection.allCommands, undefined);
+        return selection.commands;
+    };
+    assert.equal(render('Device'), model.slices.filter((_, i) => i % 2).map(s => s.commands[0].id).join(','));
+    assert.deepEqual(render('Device, Operator'), []);
+    run(root, 'verify', false, cli);
+});

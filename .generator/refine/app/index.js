@@ -122,6 +122,8 @@ const RefineGenerator = class extends Generator {
         this.skipLockRefresh = Boolean(opts?.skipInstall);
         this.pendingLocks = new Set();
         this.opts = { ...(opts ?? {}), skipInstall: true };
+        // An explicit empty selection is a read-only console, never a prompt for all commands.
+        if (this.opts.commands === '') this.opts.commands = [];
         this.options.skipInstall = true;
         if (this.env?.options) {
             this.env.options.skipInstall = true;

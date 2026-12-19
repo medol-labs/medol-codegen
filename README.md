@@ -176,20 +176,20 @@ block reuse. On failure inspect the adjacent `.partial` journal and registry
 before retrying with a fresh version. Already pushed images remain published.
 
 ```sh
-node scripts/toolchain.mjs stage ../my-app release.json --dry-run
-node scripts/toolchain.mjs stage ../my-app release.json
-cd ../my-app
-./medol upgrade --prepare
-# Inspect .medol/upgrade/review.json and .medol/upgrade/diff/ before deciding.
-./medol upgrade --apply
-./medol doctor
-./medol check
+# From medol-codegen, using the complete artifact from a trusted candidate run
+node scripts/toolchain.mjs stage ../medical-imaging candidate.json --gate gate.json --dry-run
+node scripts/toolchain.mjs stage ../medical-imaging candidate.json --gate gate.json
+(cd ../medical-imaging && ./medol upgrade --prepare)
+# Inspect .medol/upgrade/review.json and .medol/upgrade/diff/ and decide each conflict.
+node scripts/toolchain.mjs apply-upgrade ../medical-imaging candidate.json --gate gate.json
+# To repeat verification before committing
+node scripts/toolchain.mjs verify-upgrade ../medical-imaging candidate.json --gate gate.json
 ```
 
 Stage updates the three references in the canonical two-space-indented
 `toolchain` block and stores v2 metadata as an inline `toolchainRelease`
-mapping in `.medol/medol.yml`. The lock, launcher and outputs stay unchanged
-until apply. Projects with a v2 release reject legacy manifests. Digest-locked
+mapping in `.medol/medol.yml`. The lock and launcher stay unchanged until apply. Prepare refreshes the
+export and starts a review. Projects with a v2 release reject legacy manifests. Digest-locked
 images cannot revert to tags.
 
 The first v2 upgrade recognizes the original v1 launcher by its exact hash
@@ -254,23 +254,79 @@ node scripts/toolchain.mjs release dev-002 local.json
 node scripts/ci-gate.mjs local local.json local-report.json
 ```
 
+### Compatibility and downstream admission
+
+`scripts/compatibility.json` defines the supported MEDOL and generator version
+pairs, manifest and gate formats, CodegenModel, lock and baseline versions,
+launcher transitions, registry platforms and target sets per downstream project.
+Treat release tags as opaque identifiers. CI tests exact commits and image
+digests. Reusing a locked version for different content fails admission.
+Changing the matrix requires a fresh report. Keep the policy and original
+artifact available with the upgrade commit for recovery.
+
+Registry staging requires the original candidate file and a passing v2 gate
+report from a trusted release run. Report hashes detect drift and do not prove
+publisher identity. Keep both files outside the downstream checkout. A local
+report can exercise the same commands with a local development build. Local
+development staging without a report remains available. Rehearsal reports
+cannot authorize registry upgrades.
+
+1. Start at the downstream Git root on the exact clean commit tested by CI.
+   Stage checks the manifest bytes, matrix fingerprint, both project results,
+   revisions, platform coverage, launcher and baseline. A newer project
+   commit requires updated CI pins and another run.
+2. Prepare using the project launcher and review locally. Only accept the
+   launcher replacement if its diff is expected. Stop on unexpected changes.
+   The host `apply-upgrade` command compares the prepared project and decisions
+   with CI before invoking the launcher. Direct launcher commands do not
+   enforce host admission policy.
+3. Apply runs verification against the tested result, including the lock,
+   receipt, generation records and baselines, then runs `./medol check`.
+   Generation timestamps may vary. File bytes must still match their own
+   baseline. If post-apply verification fails, leave the changes uncommitted
+   and inspect the diff. Commit only the verified toolchain changes together
+   in a dedicated single-parent commit. Retain its full ID and the gate artifact.
+
+### Roll back a committed upgrade
+
+Use the same manifest and gate as the upgrade. The first command is read-only
+in the project. Inspect the changed paths and previous revision in the last
+JSON line, then pass its `plan` hash to authorize that exact inverse patch.
+
+```sh
+node scripts/toolchain.mjs rollback ../medical-imaging candidate.json --gate gate.json --commit "$UPGRADE_SHA"
+node scripts/toolchain.mjs rollback ../medical-imaging candidate.json --gate gate.json --commit "$UPGRADE_SHA" --apply "$PLAN"
+git -C ../medical-imaging diff --cached --stat
+```
+
+Both runs require a clean checkout, an ancestor upgrade whose parent was
+tested, and an intact installed state. The command checks that only toolchain
+paths changed, applies the inverse patch to a temporary archive of current
+HEAD, compares the restored baseline and previous tools, and runs the old
+`./medol check` there. Retain access to the old images, including original
+legacy tags. A failed check or a stale plan blocks writes. A successful
+apply stages a reverse patch for review and a new commit. Later unrelated
+business commits stay in place. No history is rewritten. This restores
+project files only. Database migrations, live services and published images
+require separate operational recovery.
+
 ### Coordinate multiple workspaces
 
 For multiple **trusted** workspaces, use a local inventory; directories are
 relative to the inventory, and each project's executable ./medol runs there.
 
 ```json
-{"schemaVersion":1,"projects":[{"id":"one","directory":"../one"},{"id":"two","directory":"../two"}]}
+{"schemaVersion":1,"projects":[{"id":"medical-imaging","directory":"../medical-imaging"},{"id":"federation-learning","directory":"../federation-learning"}]}
 ```
 
 ```sh
 node scripts/projects.mjs inventory.json doctor --report before.json
-node scripts/projects.mjs inventory.json stage --release release.json
+node scripts/projects.mjs inventory.json stage --release candidate.json --gate gate.json
 node scripts/projects.mjs inventory.json export
 node scripts/projects.mjs inventory.json review
 # Review each project's files separately; apply only approved projects.
-node scripts/projects.mjs inventory.json apply --project one
-node scripts/projects.mjs inventory.json verify --project one --report after.json
+node scripts/projects.mjs inventory.json apply-upgrade --project medical-imaging --release candidate.json --gate gate.json
+node scripts/projects.mjs inventory.json verify --project medical-imaging --report after.json
 ```
 
 Omitting --project selects all entries; repeat it to select several. Use

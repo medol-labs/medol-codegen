@@ -5,27 +5,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import contract from '../.generator/common/core/toolchain-release.js';
 import pins from './ci-pins.json' with {type: 'json'};
-import {stage} from './toolchain.mjs';
+import matrix from './compatibility.json' with {type: 'json'};
+import {compatible, policy, preparedState, projectState} from './upgrade-policy.mjs';
+import {rehearse} from './toolchain.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const projects = ['medical-imaging', 'federation-learning'];
-const platforms = ['linux/amd64', 'linux/arm64'];
+const projects = Object.keys(matrix.projects);
+
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const run = (cwd, command, ...args) => execFileSync(command, args, {cwd, stdio: 'inherit'});
 const commit = cwd => execFileSync('git', ['rev-parse', 'HEAD'], {cwd, encoding: 'utf8'}).trim();
 
 export function checkRelease(manifest, revisions, registry) {
-    contract.validateRelease(manifest);
+    compatible(manifest);
     for (const name of ['medol', 'generator']) {
         assert.equal(manifest.sources[name].commit, revisions[name], name + ' commit mismatch');
     }
     if (registry) {
         assert.equal(manifest.distribution, 'registry');
         assert.equal(manifest.registry, registry);
-        assert.deepEqual([...manifest.platforms].sort(), platforms);
     } else {
         assert.equal(manifest.distribution, 'local');
     }
@@ -75,29 +75,33 @@ function regress(name, file, manifest) {
         const medol = (...args) => run(dir, './medol', ...args);
         const lock = () => json(path.join(dir, '.medol/medol.lock'));
         const targets = lock().targets;
-        stage(dir, file, false);
+        const before = projectState(dir, name, manifest).fingerprint;
+        rehearse(dir, file);
         medol('upgrade', '--prepare');
         const reviewFile = path.join(dir, '.medol/upgrade/review.json');
         const review = json(reviewFile);
         checkReview(review, manifest.launcher);
         fs.writeFileSync(reviewFile, JSON.stringify(review, null, 2));
+        const prepared = preparedState(dir, name, manifest);
         medol('upgrade', '--apply');
         const current = lock();
         assert.deepEqual(current.targets, targets);
         assert.deepEqual({...current.tools.release, images: current.tools.images}, manifest);
         assert.equal(sha(fs.readFileSync(path.join(dir, 'medol'))), manifest.launcher.sha256);
         medol('doctor');
+        const after = projectState(dir, name, manifest).fingerprint;
+        const result = {targets, before, prepared, after, status: 'passed'};
         if (name === 'medical-imaging') {
             run(dir, 'bash', 'scripts/generate-baseline.sh', '--check');
-            return {targets};
+            return result;
         }
         const model = path.join(dir, '.medol/codegen-model.json');
-        const before = sha(fs.readFileSync(model));
+        const modelBefore = sha(fs.readFileSync(model));
         medol('export');
-        assert.equal(sha(fs.readFileSync(model)), before, 'Non-repeatable project export');
+        assert.equal(sha(fs.readFileSync(model)), modelBefore, 'Non-repeatable project export');
         medol('check');
         run(dir, process.execPath, '--test', 'dictionary-init/init-dictionaries.test.mjs');
-        return {targets, dictionary: verifySeed(dir)};
+        return {...result, dictionary: verifySeed(dir)};
     } finally {
         fs.rmSync(dir, {recursive: true, force: true});
     }
@@ -144,7 +148,9 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
         throw Error('Expected local MANIFEST REPORT or registry MANIFEST REPORT REGISTRY');
     }
     assert.ok(!fs.existsSync(report), 'Use a fresh report path');
-    const manifest = json(file);
+    const raw = fs.readFileSync(file);
+    const original = sha(raw);
+    const manifest = JSON.parse(raw);
     const revisions = {medol: pins.medol, generator: commit(root)};
     assert.equal(commit(path.resolve(root, '../medol')), pins.medol);
     checkRelease(manifest, revisions, registry);
@@ -154,6 +160,9 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     }
     const results = {};
     for (const name of projects) results[name] = {commit: pins[name], ...regress(name, file, manifest)};
-    fs.writeFileSync(report, JSON.stringify({schemaVersion: 1, mode, revisions, projects: results,
-        platforms: manifest.platforms, manifestSha256: sha(fs.readFileSync(file))}, null, 2) + '\n', {flag: 'wx'});
+    assert.equal(sha(fs.readFileSync(file)), original, 'Manifest changed during gate');
+    const rehearsal = registry?.startsWith('localhost:');
+    fs.writeFileSync(report, JSON.stringify({schemaVersion: matrix.gate, policy, status: 'passed',
+        mode: rehearsal ? 'rehearsal' : mode, revisions, projects: results,
+        platforms: manifest.platforms, manifestSha256: original}, null, 2) + '\n', {flag: 'wx'});
 }

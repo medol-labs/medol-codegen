@@ -2,20 +2,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
 import {spawnSync} from 'node:child_process';
+import {applyUpgrade, verifyUpgrade} from './upgrade-policy.mjs';
 import {stage} from './toolchain.mjs';
 
 const actions = {
     doctor: ['doctor'], verify: ['verify'], preview: ['upgrade', '--dry-run'],
     export: ['export', '--upgrade'], review: ['upgrade', '--review'],
-    refresh: ['upgrade', '--refresh'], apply: ['upgrade', '--apply'], stage: null,
+    refresh: ['upgrade', '--refresh'], apply: ['upgrade', '--apply'], stage: null, 'apply-upgrade': null, 'verify-upgrade': null,
 };
 const {values, positionals} = parseArgs({allowPositionals: true, options: {
     project: {type: 'string', multiple: true}, report: {type: 'string'},
-    release: {type: 'string'}, 'dry-run': {type: 'boolean'},
+    gate: {type: 'string'}, release: {type: 'string'}, 'dry-run': {type: 'boolean'},
 }});
 const [inventory, action] = positionals;
 if (positionals.length !== 2 || !Object.hasOwn(actions, action)
-    || (action === 'stage' ? !values.release : values.release !== undefined || values['dry-run'])) {
+    || (actions[action] === null ? !values.release : values.release !== undefined || values.gate !== undefined)
+    || (action !== 'stage' && values['dry-run'])) {
     throw Error('Expected INVENTORY ' + Object.keys(actions).join('|') + ' (stage requires --release FILE [--dry-run])');
 }
 const {schemaVersion, projects} = JSON.parse(fs.readFileSync(inventory));
@@ -40,9 +42,15 @@ for (const id of selected) {
     let status = 1;
     try {
         if (action === 'stage') {
-            stage(cwd, values.release, values['dry-run']);
+            stage(cwd, values.release, values['dry-run'], {gate: values.gate, project: id});
+            status = 0;
+        } else if (action === 'verify-upgrade' || action === 'apply-upgrade') {
+            const operation = action === 'apply-upgrade' ? applyUpgrade : verifyUpgrade;
+            operation(cwd, values.release, {gate: values.gate, project: id});
             status = 0;
         } else {
+            if (action === 'apply' && /^toolchainRelease: .*"distribution"\s*:\s*"registry"/m.test(
+                fs.readFileSync(path.join(cwd, '.medol/medol.yml'), 'utf8'))) throw Error('Use apply-upgrade with the candidate and gate');
             const child = spawnSync('./medol', actions[action], {cwd, stdio: 'inherit'});
             if (child.error) throw child.error;
             status = child.status ?? 1;

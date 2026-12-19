@@ -4,16 +4,27 @@ import {randomUUID} from 'node:crypto';
 import {parseArgs} from 'node:util';
 import {fileURLToPath} from 'node:url';
 
+import {admit, applyUpgrade, compatible, rollback, verifyUpgrade} from './upgrade-policy.mjs';
 import {release} from './release-build.mjs';
 import contract from '../.generator/common/core/toolchain-release.js';
 
-const {builds, validateRelease, validateVersion, checkLauncher} = contract;
+const {builds, validateVersion, checkLauncher} = contract;
 
-export function stage(project, manifest, dry) {
-    const {images, ...release} = JSON.parse(fs.readFileSync(manifest));
+export function stage(project, manifest, dry, options = {}) {
+    configure(project, fs.readFileSync(manifest), dry, options ?? {});
+}
+
+// The CI runner calls this only on its own disposable Git archives before a gate exists.
+export function rehearse(project, manifest) {
+    if (fs.existsSync(path.join(project, '.git'))) throw Error('Expected disposable archive');
+    configure(project, fs.readFileSync(manifest), false, null);
+}
+
+function configure(project, raw, dry, options) {
+    const {images, ...release} = JSON.parse(raw);
     const {schemaVersion, version} = release;
     if (schemaVersion === 1) validateVersion(version);
-    else validateRelease({...release, images});
+    else compatible({...release, images});
     const dir = path.join(project, '.medol');
     const file = path.join(dir, 'medol.yml');
     if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(file).isFile()) throw Error('Expected regular project configuration');
@@ -67,7 +78,12 @@ export function stage(project, manifest, dry) {
         const newline = original.includes('\r\n') ? '\r\n' : '\n';
         updated += (updated.endsWith('\n') ? '' : newline) + metadata + newline;
     }
-    if (schemaVersion === 2) console.log('Release', version, release.channel, 'launcher v' + release.launcher.version);
+    if (schemaVersion === 2) {
+        console.log('Release', version, release.channel, 'launcher v' + release.launcher.version);
+        if (options !== null && (release.distribution === 'registry' || options.gate)) admit(project, raw, options);
+    } else if (options?.gate || Object.values(images).some(ref => ref.includes('@'))) {
+        throw Error('Published upgrades require a v2 release and gate');
+    }
     if (dry || original === updated) return;
     const tmp = file + '.' + randomUUID();
     try {
@@ -82,12 +98,18 @@ export function stage(project, manifest, dry) {
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const action = process.argv[2];
     const {values, positionals} = parseArgs({args: process.argv.slice(3), allowPositionals: true, options: {
-        'dry-run': {type: 'boolean'}, ...(action === 'release' && {
+        ...(['stage', 'release'].includes(action) && {'dry-run': {type: 'boolean'}}),
+        ...(action !== 'release' && {gate: {type: 'string'}, project: {type: 'string'}}),
+        ...(action === 'rollback' && {commit: {type: 'string'}, apply: {type: 'string'}}),
+        ...(action === 'release' && {
             generator: {type: 'string'}, 'medol-ref': {type: 'string'}, 'generator-ref': {type: 'string'}, platform: {type: 'string'},
             registry: {type: 'string'}, push: {type: 'boolean'}, medol: {type: 'string'},
         }),
     }});
-    if (positionals.length !== 2 || !['stage', 'release'].includes(action)) throw Error('Expected release VERSION FILE or stage PROJECT FILE');
+    if (positionals.length !== 2 || !['stage', 'release', 'apply-upgrade', 'verify-upgrade', 'rollback'].includes(action)) throw Error('Expected release VERSION FILE or stage|apply-upgrade|verify-upgrade|rollback PROJECT FILE');
     if (action === 'release') release(...positionals, values);
-    else stage(...positionals, values['dry-run']);
+    else if (action === 'rollback') rollback(...positionals, values);
+    else if (action === 'apply-upgrade') applyUpgrade(...positionals, values);
+    else if (action === 'verify-upgrade') verifyUpgrade(...positionals, values);
+    else stage(...positionals, values['dry-run'], values);
 }

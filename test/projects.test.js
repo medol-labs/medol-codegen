@@ -73,7 +73,7 @@ fi
 }
 
 test('release requires all three snapshots, pins pushed digests, and stages only selected projects', t => {
-    const {run, read, write, publish, commit} = releaseFixture(t);
+    const {run, read, write, publish, commit, release} = releaseFixture(t);
     const result = publish('release.json', '--platform', 'linux/amd64,linux/arm64');
     assert.equal(result.status, 0, result.stderr);
     const manifest = JSON.parse(read('release.json'));
@@ -84,14 +84,15 @@ test('release requires all three snapshots, pins pushed digests, and stages only
     assert.equal(read('calls').trim().split('\n').length, 3);
     assert.match(read('calls'), /--platform linux\/amd64,linux\/arm64/);
     assert.notEqual(publish('release.json').status, 0);
-    const command = ['inventory.json', 'stage', '--project', 'b', '--release', 'release.json'];
+    assert.equal(release('dev.json').status, 0);
+    const command = ['inventory.json', 'stage', '--project', 'b', '--release', 'dev.json'];
     const file = 'b project/.medol/medol.yml';
     const before = read(file);
     assert.equal(run('projects', ...command, '--dry-run').status, 0);
     assert.equal(read(file), before);
     assert.equal(run('projects', ...command).status, 0);
     assert.equal(read('a project/.medol/medol.yml'), before);
-    assert.match(read(file), /registry:5000\/team\/medol-codegen@sha256:f{64} # local/);
+    assert.match(read(file), /medol-codegen:v2 # local/);
     assert.equal(read('b project/.medol/medol.lock'), '{}');
     write(file, before + 'toolchain:\n');
     assert.notEqual(run('projects', ...command).status, 0);
@@ -140,7 +141,7 @@ test('failed, repeated or incomplete registry builds cannot produce a usable rel
 
 test('staging validates the full release before touching the project and refuses digest downgrades', t => {
     const {publish, release, run, read, write} = releaseFixture(t);
-    assert.equal(publish('release.json').status, 0);
+    assert.equal(publish('release.json', '--platform', 'linux/amd64,linux/arm64').status, 0);
     const file = 'b project/.medol/medol.yml';
     const before = read(file);
     const stage = () => run('toolchain', 'stage', 'b project', 'candidate.json');
@@ -165,13 +166,15 @@ test('staging validates the full release before touching the project and refuses
     assert.match(stage().stderr, /Local launcher changes/);
     assert.equal(read(file), before);
     write('b project/medol', launcher);
+    assert.notEqual(stage().status, 0);
+    assert.equal(read(file), before);
+    assert.equal(release('local.json').status, 0);
+    write('candidate.json', read('local.json'));
     assert.equal(stage().status, 0);
     const staged = read(file);
     assert.equal(stage().status, 0);
     assert.equal(read(file), staged);
     write('b project/.medol/medol.lock', JSON.stringify({tools: {release: {distribution: 'registry'}}}));
-    assert.equal(release('local.json').status, 0);
-    write('candidate.json', read('local.json'));
     assert.match(stage().stderr, /downgrade/);
     assert.equal(read(file), staged);
 });
@@ -246,4 +249,149 @@ test('foreign platform smoke selects only an unambiguous child of the pinned ind
     assert.throws(() => platformImage(parent, index, 'linux/amd64'));
     assert.throws(() => platformImage(parent, {manifests: [child, child]}, 'linux/arm64'));
     assert.throws(() => platformImage(parent, {manifests: [{...child, digest: 'tag'}]}, 'linux/arm64'));
+});
+
+async function downstream(t) {
+    const {policy, projectState} = await import('../scripts/upgrade-policy.mjs');
+    const {cwd, run, read, write, publish, commit} = releaseFixture(t);
+    assert.equal(publish('release.json', '--platform', 'linux/amd64,linux/arm64').status, 0);
+    const manifest = JSON.parse(read('release.json'));
+    const {images, ...release} = manifest;
+    const id = 'medical-imaging';
+    const dir = path.join(cwd, 'b project');
+    const git = (...args) => require('node:child_process').execFileSync('git',
+        ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', '-c', 'commit.gpgsign=false', ...args],
+        {cwd: dir, encoding: 'utf8'}).trim();
+    git('init', '-q');
+    write('docker', '#!/bin/sh\nexit 0\n');
+    const targets = ['axon5', 'refine'];
+    const original = {schema: 1, medol: '0.1.0', generator: '1.0.0'};
+    const put = (name, data) => write('b project/.medol/' + name, JSON.stringify(data, null, 2));
+    const save = () => {
+        git('add', '.');
+        git('commit', '-qm', 'fixture');
+        return git('rev-parse', 'HEAD');
+    };
+    put('medol.lock', {version: 2, targets, tools: original});
+    fs.mkdirSync(path.join(dir, '.medol/baselines'));
+    for (const target of targets) put('baselines/' + target + '.json', {version: 1, target, files: {}});
+    write('b project/.medol/source.medol', 'context Sample {}');
+    put('codegen-model.json', {});
+    const base = save();
+    const fingerprint = () => projectState(dir, id, manifest).fingerprint;
+    const before = fingerprint();
+    const entry = {targets, commit: base, before, prepared: 'c'.repeat(64), after: '0'.repeat(64), status: 'passed'};
+    const gate = {schemaVersion: 2, policy, mode: 'registry', status: 'passed', platforms: manifest.platforms,
+        manifestSha256: require('node:crypto').createHash('sha256').update(read('release.json')).digest('hex'),
+        revisions: {medol: commit, generator: commit}, projects: {
+            [id]: entry, 'federation-learning': {...entry, targets: ['axon5', 'operations', 'refine'], commit}
+        }};
+    const writeGate = (value = gate) => write('gate.json', JSON.stringify(value));
+    const cli = (command, ...args) => run('toolchain', command, 'b project', 'release.json', '--gate', 'gate.json', ...args);
+    const success = (command, ...args) => {
+        const result = cli(command, ...args);
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trim();
+    };
+    writeGate();
+    const apply = () => {
+        success('stage');
+        const tools = {...original, release, images, exporter: release.sources.medol.sha256, sha256: release.sources.generator.sha256};
+        put('medol.lock', {version: 2, targets, tools});
+        put('upgrade.json', {version: 1, tools, previous: original});
+        entry.after = fingerprint();
+        writeGate();
+    };
+    return {cwd, manifest, gate, writeGate, cli, success, apply, save, git, run, read, write, put, fingerprint, before, base};
+}
+
+test('candidate admission rejects missing, incomplete, stale and unrelated evidence before writing', async t => {
+    const {gate, writeGate, cli, success, git, run, put} = await downstream(t);
+    assert.match(run('toolchain', 'stage', 'b project', 'release.json').stderr, /requires --gate/);
+    for (const mutate of [
+        g => {g.mode = 'rehearsal';}, g => {g.policy.sha256 = 'stale';}, g => {g.schemaVersion = 1;},
+        g => {g.status = 'failed';}, g => {g.revisions.generator = 'new';}, g => {g.platforms.pop();},
+        g => {g.manifestSha256 = 'other';}, g => {delete g.projects['federation-learning'];},
+        g => {g.projects['federation-learning'].status = 'failed';},
+        g => {g.projects['medical-imaging'].before = 'b'.repeat(64);},
+        g => {g.projects['medical-imaging'].commit = 'a'.repeat(40);},
+        g => {g.projects['medical-imaging'].targets.pop();}
+    ]) {
+        const invalid = structuredClone(gate);
+        mutate(invalid);
+        writeGate(invalid);
+        assert.notEqual(cli('stage').status, 0);
+        assert.equal(git('status', '--porcelain'), '');
+    }
+    writeGate();
+    assert.match(cli('stage', '--project', 'federation-learning').stderr, /identity/);
+    assert.match(success('stage', '--dry-run'), /Admitted medical-imaging/);
+    assert.equal(git('status', '--porcelain'), '');
+    put('medol.lock', {version: 5});
+    assert.match(cli('stage').stderr, /Dirty/);
+});
+
+test('rollback previews a verified inverse, rejects stale plans and preserves later business commits', async t => {
+    const {success, cli, apply, git, save, read, write, fingerprint, before} = await downstream(t);
+    apply();
+    success('verify-upgrade');
+    const args = ['--commit', save()];
+    const preview = () => JSON.parse(success('rollback', ...args)).plan;
+    const first = preview();
+    assert.equal(git('status', '--porcelain'), '');
+    write('b project/adapter.kt', 'business change');
+    assert.match(cli('rollback', ...args).stderr, /Dirty/);
+    const latest = save();
+    assert.match(cli('rollback', ...args, '--apply', first).stderr, /Stale rollback/);
+    const next = preview();
+    write('docker', '#!/bin/sh\nexit 2\n');
+    assert.notEqual(cli('rollback', ...args, '--apply', next).status, 0);
+    assert.equal(git('status', '--porcelain'), '');
+    write('docker', '#!/bin/sh\nexit 0\n');
+    success('rollback', ...args, '--apply', next);
+    assert.equal(fingerprint(), before);
+    assert.equal(git('rev-parse', 'HEAD'), latest);
+    assert.match(git('diff', '--cached', '--name-only'), /medol.lock/);
+    assert.equal(read('b project/adapter.kt'), 'business change');
+    assert.notEqual(cli('rollback', ...args, '--apply', next).status, 0);
+});
+
+test('mixed business and tool changes cannot be admitted or rolled back', async t => {
+    const {apply, cli, save, write, git} = await downstream(t);
+    apply();
+    write('b project/adapter.kt', 'manual changes');
+    assert.match(cli('verify-upgrade').stderr, /Unrelated/);
+    assert.match(cli('rollback', '--commit', save()).stderr, /Unrelated/);
+    assert.equal(git('status', '--porcelain'), '');
+});
+
+test('incompatible installations and changed review decisions block application', async t => {
+    const {cwd, success, cli, manifest, write, read, put, gate, writeGate, fingerprint} = await downstream(t);
+    const {preparedState} = await import('../scripts/upgrade-policy.mjs');
+    success('stage');
+    const original = JSON.parse(read('b project/.medol/medol.lock'));
+    put('medol.lock', {...original, tools: {...original.tools, generator: '100.0.0'}});
+    assert.throws(fingerprint, /Unsupported MEDOL/);
+    put('medol.lock', original);
+    const dir = path.join(cwd, 'b project');
+    fs.mkdirSync(path.join(dir, '.medol/upgrade'));
+    write('b project/.git/info/exclude', '.medol/upgrade/\n');
+    const {images, ...release} = manifest;
+    const review = {tools: {images, release}, conflicts: [{decision: 'replace'}]};
+    put('upgrade/review.json', review);
+    gate.projects['medical-imaging'].prepared = preparedState(dir, 'medical-imaging', manifest);
+    writeGate();
+    review.conflicts[0].decision = 'keep';
+    put('upgrade/review.json', review);
+    assert.match(cli('apply-upgrade').stderr, /Review differs/);
+    assert.deepEqual(JSON.parse(read('b project/.medol/medol.lock')), original);
+});
+
+test('fleet enforces registry gates and rejects the legacy apply shortcut', async t => {
+    const {run, write} = await downstream(t);
+    write('inventory.json', JSON.stringify({schemaVersion: 1, projects: [{id: 'medical-imaging', directory: 'b project'}]}));
+    const fleet = (...args) => run('projects', 'inventory.json', ...args);
+    assert.notEqual(fleet('stage', '--release', 'release.json').status, 0);
+    assert.equal(fleet('stage', '--release', 'release.json', '--gate', 'gate.json').status, 0);
+    assert.match(fleet('apply').stderr, /Use apply-upgrade/);
 });

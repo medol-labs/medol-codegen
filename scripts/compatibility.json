@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "manifest": 2,
+  "gate": 2,
+  "contracts": { "codegenModelSchema": 1, "projectLockVersion": 2, "baselineVersion": 1 },
+  "toolPairs": [
+    { "medol": "0.1.0", "generator": "1.0.0" }
+  ],
+  "launcher": { "current": 2, "upgradeFrom": [1, 2] },
+  "registryPlatforms": ["linux/amd64", "linux/arm64"],
+  "projects": {
+    "medical-imaging": ["axon5", "refine"],
+    "federation-learning": ["axon5", "operations", "refine"]
+  }
+}

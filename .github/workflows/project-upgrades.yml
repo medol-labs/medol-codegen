@@ -1,14 +1,140 @@
 name: Project upgrade checks
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Unique candidate tag to publish to GHCR from main
+        required: true
+        type: string
 permissions:
   contents: read
+
 jobs:
   upgrade:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci --prefix .generator --no-audit --no-fund
-      - run: node --test test/*.test.js .generator/docs/app/test/*.test.js .generator/simulation/app/test/*.test.* .generator/axon5/app/test/journey-interface.test.js
+      - name: Test generator contracts without private checkouts
+        working-directory: .generator
+        run: |
+          # The engine import test loads federation-learning and runs in release-gate.
+          node --test --test-skip-pattern='^engine import checks bytes' common/test/*.test.js ./*/app/test/*.test.js
+      - run: node --test test/*.test.js .generator/common/test/*.test.mjs .generator/operations/app/test/*.test.mjs .generator/simulation/app/test/*.test.mjs
+
+  release-gate:
+    needs: upgrade
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'toolchain-candidate' || 'toolchain-ci' }}
+    concurrency:
+      group: toolchain-${{ github.event_name }}-${{ inputs.version || github.sha }}
+      cancel-in-progress: false
+    env:
+      REGISTRY: ${{ github.event_name == 'workflow_dispatch' && 'ghcr.io/medol-labs' || 'localhost:5000/medol-ci' }}
+      VERSION: ${{ inputs.version || format('ci-{0}-{1}', github.run_id, github.run_attempt) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: code-generator
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: pins
+        working-directory: code-generator
+        run: |
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const pins = require('./scripts/ci-pins.json');
+          for (const key of ['medol', 'medical-imaging', 'federation-learning']) {
+            if (!/^[a-f0-9]{40}$/.test(pins[key])) throw Error(key);
+            console.log(key + '=' + pins[key]);
+          }
+          NODE
+      - uses: actions/checkout@v4
+        with:
+          repository: medol-labs/medol
+          ref: ${{ steps.pins.outputs.medol }}
+          path: medol
+          token: ${{ secrets.MEDOL_READ_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: medol-labs/medical-imaging
+          ref: ${{ steps.pins.outputs['medical-imaging'] }}
+          path: medical-imaging
+          token: ${{ secrets.MEDOL_READ_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: medol-labs/federation-learning
+          ref: ${{ steps.pins.outputs['federation-learning'] }}
+          path: federation-learning
+          token: ${{ secrets.MEDOL_READ_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Run full generator suite with the pinned engine
+        working-directory: code-generator
+        run: |
+          npm ci --prefix .generator --no-audit --no-fund
+          npm test --prefix .generator
+      - name: Test pinned MEDOL and build the editor
+        working-directory: medol
+        run: |
+          npm ci --no-audit --no-fund
+          node --import tsx --test --test-concurrency=3 'src/**/*.test.ts'
+          npm run build
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."localhost:5000"]
+              http = true
+      - name: Start disposable registry
+        if: github.event_name == 'push'
+        run: |
+          docker run -d -p 127.0.0.1:5000:5000 registry:2
+          curl --retry 10 --retry-connrefused --fail http://localhost:5000/v2/
+      - name: Build candidate indexes from the tested commits
+        working-directory: code-generator
+        env:
+          REGISTRY_USER: ${{ secrets.MEDOL_REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.MEDOL_REGISTRY_TOKEN }}
+          MEDOL_REF: ${{ steps.pins.outputs.medol }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          fi
+          unset REGISTRY_TOKEN REGISTRY_USER
+          node scripts/toolchain.mjs release "$VERSION" ../candidate.json --push --registry "$REGISTRY" \
+            --generator-ref "$GITHUB_SHA" --medol-ref "$MEDOL_REF" --platform linux/amd64,linux/arm64
+      - name: Verify published digests and both downstream archives
+        working-directory: code-generator
+        run: node scripts/ci-gate.mjs registry ../candidate.json ../gate.json "$REGISTRY"
+      - if: always() && github.event_name == 'workflow_dispatch'
+        run: docker logout ghcr.io
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: toolchain-${{ github.event_name == 'workflow_dispatch' && 'candidate' || 'rehearsal' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            candidate.json
+            gate.json
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: incomplete-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: candidate.json.partial

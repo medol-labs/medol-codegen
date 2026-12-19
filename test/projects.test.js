@@ -175,3 +175,75 @@ test('staging validates the full release before touching the project and refuses
     assert.match(stage().stderr, /downgrade/);
     assert.equal(read(file), staged);
 });
+
+test('registry gate binds both tested revisions, registry and both architectures', async t => {
+    const {checkRelease} = await import('../scripts/ci-gate.mjs');
+    const {read, publish, commit, release} = releaseFixture(t);
+    const registry = 'registry:5000/team';
+    const revisions = {generator: commit, medol: commit};
+    assert.equal(publish('both.json', '--platform', 'linux/arm64,linux/amd64').status, 0);
+    const both = JSON.parse(read('both.json'));
+    checkRelease(both, revisions, registry);
+    assert.throws(() => checkRelease(both, revisions, 'another.team'));
+    for (const key of Object.keys(revisions)) {
+        assert.throws(() => checkRelease(both, {...revisions, [key]: 'b'.repeat(40)}, registry), /commit mismatch/);
+    }
+    assert.throws(() => checkRelease({...both, platforms: ['linux/amd64']}, revisions, registry));
+    assert.equal(release('local.json').status, 0);
+    const local = JSON.parse(read('local.json'));
+    checkRelease(local, revisions);
+    assert.throws(() => checkRelease(local, revisions, registry));
+});
+
+test('downstream rehearsal accepts only pinned launcher replacement and provenance refresh', async () => {
+    const {checkReview} = await import('../scripts/ci-gate.mjs');
+    const {launcher} = require('../scripts/ci-pins.json');
+    const candidate = {sha256: launcher.to};
+    const entry = {target: 'launcher', name: 'medol', kind: 'launcher', decision: null,
+        local: launcher.from, generated: launcher.to};
+    const targets = {axon5: {update: ['backend/.medol/generation/axon5.json'], create: [], delete: []}};
+    const review = {targets, conflicts: [{...entry}]};
+    checkReview(review, candidate);
+    assert.equal(review.conflicts[0].decision, 'replace');
+    checkReview({targets, conflicts: []}, candidate);
+    for (const change of [{kind: 'generated'}, {local: 'other'}, {generated: 'other'}, {decision: 'keep'}]) {
+        assert.throws(() => checkReview({targets, conflicts: [{...entry, ...change}]}, candidate), /Unapproved/);
+    }
+    assert.throws(() => checkReview({targets, conflicts: [entry, entry]}, candidate));
+    for (const key of ['update', 'create', 'delete']) {
+        const changed = structuredClone(targets);
+        changed.axon5[key].push('src/Adapter.kt');
+        assert.throws(() => checkReview({targets: changed, conflicts: []}, candidate));
+    }
+});
+
+test('dictionary gate verifies both the retained file and the freshly generated seed', async t => {
+    const {verifySeed} = await import('../scripts/ci-gate.mjs');
+    const {cwd, write} = workspace(t);
+    const hash = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+    const seed = 'federation-learning-platform/federation-learning-support/src/main/resources/dictionary/bootstrap/dictionary-seed.json';
+    for (const dir of [path.dirname(seed), '.medol/baselines', 'dictionary-init']) fs.mkdirSync(path.join(cwd, dir), {recursive: true});
+    const generated = JSON.stringify({dictionaries: [{values: []}]}, null, 2) + '\n';
+    const retained = '{"dictionaries":[]}';
+    write(seed, retained);
+    write('dictionary-init/dictionaries.json', '{"dictionaries":[{"values":[{"active":false}]}]}');
+    const record = {kind: 'keep', sha256: hash(retained), generated: hash(generated)};
+    write('.medol/baselines/axon5.json', JSON.stringify({files: {[seed]: record}}));
+    assert.equal(verifySeed(cwd), 'keep');
+    write(seed, generated);
+    assert.throws(() => verifySeed(cwd), /Packaged dictionary drift/);
+    write(seed, retained);
+    write('dictionary-init/dictionaries.json', retained);
+    assert.throws(() => verifySeed(cwd), /Candidate dictionary drift/);
+});
+
+test('foreign platform smoke selects only an unambiguous child of the pinned index', async () => {
+    const {platformImage} = await import('../scripts/ci-gate.mjs');
+    const parent = 'localhost:5000/team/editor@sha256:' + 'a'.repeat(64);
+    const child = {platform: {os: 'linux', architecture: 'arm64'}, digest: 'sha256:' + 'b'.repeat(64)};
+    const index = {manifests: [{platform: {os: 'unknown', architecture: 'unknown'}}, child]};
+    assert.equal(platformImage(parent, index, 'linux/arm64'), 'localhost:5000/team/editor@' + child.digest);
+    assert.throws(() => platformImage(parent, index, 'linux/amd64'));
+    assert.throws(() => platformImage(parent, {manifests: [child, child]}, 'linux/arm64'));
+    assert.throws(() => platformImage(parent, {manifests: [{...child, digest: 'tag'}]}, 'linux/arm64'));
+});

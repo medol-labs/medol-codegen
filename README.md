@@ -200,6 +200,62 @@ exporter, generator and launcher fingerprints, installs the executable and
 records the release in the lock and upgrade receipt. Commit the reviewed
 launcher and configuration with the resulting project changes.
 
+### Toolchain CI and candidate admission
+
+The MEDOL repository runs its TypeScript tests and editor build on pushes
+and pull requests. The release workflow lives in medol-codegen under
+`.github/workflows/project-upgrades.yml`. It tests the generator checkout
+and the exact MEDOL and downstream revisions in `scripts/ci-pins.json`.
+Update those pins by reviewed changes after the commits are available on
+GitHub. A passing MEDOL build alone does not change an existing candidate.
+
+| Trigger | Checks and outputs |
+| --- | --- |
+| Pull request or branch push | Install locked generator dependencies and run repository-local tests without private checkouts. |
+| Main push | Also run the complete generator suite including the Federation Learning engine import contract, MEDOL tests and production build. Build dual-platform indexes in a disposable registry and exercise both downstream projects. The rehearsal artifact refers to a registry that disappears with the runner. |
+| Manual dispatch on main | Supply a unique candidate version. Run the same gates using GHCR. Only a successful run produces the candidate artifact. |
+
+For private sibling repositories, set `MEDOL_READ_TOKEN` with read access to
+the three pinned repositories. Restrict both `toolchain-ci` and
+`toolchain-candidate` environments to main. Configure required reviewers and
+the `MEDOL_REGISTRY_USER` and `MEDOL_REGISTRY_TOKEN` secrets for GHCR package
+access **only** on `toolchain-candidate`. Use immutable version tags.
+Keep generated registry credentials out of the project workspaces.
+
+The gate probes all three images on linux/amd64 and linux/arm64 and checks
+their revision labels. The native runner executes downstream checks by index
+digest. The other architecture runs a smoke check by the child digest from
+that same index. Each regression starts from a temporary Git archive.
+The only automated conflict resolution is the exact launcher transition
+pinned in the inventory. Unexpected additions, removals and updates outside
+generation records block admission. The project lock must match the candidate.
+
+- Medical Imaging runs its baseline check, repeat export and business contracts.
+- Federation Learning repeats the project export, verifies all targets,
+  runs dictionary initialization tests and checks both the packaged dictionary
+  and the expected active seed against the generation baseline. A recorded
+  `keep` is preserved and reported. The legacy consistency command compares
+  non-project exports and assumes the packaged seed is always generated.
+
+The success artifact pairs `candidate.json` with `gate.json`, which records
+the manifest SHA-256, source commits, platforms and downstream targets.
+Only the manual candidate artifact is suitable for review before staging.
+A registry tag can exist even when a later check fails. Inspect the job log
+and any incomplete build journal, then retry with a fresh version.
+This workflow does not promote stable releases or deploy projects.
+
+To rehearse with sibling checkouts at the pinned commits and a clean
+committed generator revision, run the following from medol-codegen.
+Use new paths for each run. Local mode checks one platform and cannot
+produce a registry admission report.
+
+```sh
+node scripts/toolchain.mjs release dev-002 local.json
+node scripts/ci-gate.mjs local local.json local-report.json
+```
+
+### Coordinate multiple workspaces
+
 For multiple **trusted** workspaces, use a local inventory; directories are
 relative to the inventory, and each project's executable ./medol runs there.
 

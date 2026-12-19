@@ -1,9 +1,9 @@
 name: Medol Generated System
 
 toolchain:
-  editorImage: medol-project:p1.2
+  editorImage: medol-project:p3.3
   exporterImage: medol-export:p1.2
-  generatorImage: medol-codegen:p2.0
+  generatorImage: medol-codegen:p3.3
 
 generators:
   axon5:

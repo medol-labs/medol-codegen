@@ -1,20 +1,71 @@
 # medol-codegen
 
+## Local project CLI
+
+Build the tool images below first. From an empty project directory, use the
+generator image to bootstrap the launcher and a local model. No running MEDOL
+service, SQLite workspace, host Node.js or global CLI install is needed.
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:/workspace" medol-codegen:p3.3 gen init Orders
+./medol status
+./medol studio
+# After editing the model:
+./medol sync
+./medol check
+```
+
+Alternatively run `sh /path/to/es-code-generator/.generator/common/templates/workspace/medol.tpl init Orders`.
+Only `init` targets the caller's working directory. It creates a domain and
+an empty context, preserving existing files. For an existing source run
+`gen init` (or `./medol init`) **without** a name and follow the adoption
+instructions before generating over existing applications. Locked projects
+cannot be reinitialized. The legacy container command `init` without the
+`gen` prefix remains the service-based workflow.
+
+| Project command | Behavior |
+| --- | --- |
+| `./medol status` | Show source/export/lock presence, pending reviews and active vs configured images. Does not run containers or check drift. |
+| `./medol context [ContextName.SliceName]` | Read-only coding brief. Start without a selector, then pass a context, qualified slice or ID. Add `--json` for tools, `--diff` for impact against HEAD or `--base previous.json` for a project-relative export. |
+| `./medol studio --diff` | Compare the current export with Git HEAD and mount the temporary report read-only in the editor. Re-export and restart to update it. Plain studio does not load a report. |
+| `./medol sync` | Export then generate all enabled targets. Refuses pending reviews or changed pinned image references. |
+| `./medol check` | Validate the model, then verify the generation baseline. Both steps mount the project read-only. |
+| `./medol upgrade --prepare` | Export with candidate tools and start a locked upgrade review. Inspect before running `./medol upgrade --apply`. |
+
+The coding brief requires a current export, but does not require a generation
+lock. Slice briefs list direct neighbors, contracts, Axon5 and Refine paths
+from the last file baselines, and existing or proposed Kotlin extension
+directories. Model/config matches do not certify file contents: use
+`./medol ownership FILE` and `./medol check` for drift. New workspaces include
+agent guidance; merge changes to existing project instructions manually.
+
+After building the local tool images, run `node --test test/project-smoke.docker.js`
+from this repository. It uses a disposable workspace to exercise the launcher,
+standalone backend and frontend generation, model evolution, extension
+preservation and drift detection. It does not compile or start applications.
+
+These commands stop at the first failure. A successful export (including
+translation synchronization) remains if a later step fails. For preview use
+`./medol export`, `./medol diff` and `./medol generate --dry-run` separately.
+Refresh older launchers before using the new commands. Run `./medol help`
+for the individual steps.
+
 ## Locked project workflow
 
 New workspaces include an executable `./medol`. For an existing project copy
 `.generator/common/templates/workspace/medol.tpl` to `medol` at its root,
 run `chmod +x medol` and add the toolchain block below. Build the local
-generator with `docker build -f Dockerfile.codegen -t medol-codegen:p2.0 .`
+generator with `docker build -f Dockerfile.codegen -t medol-codegen:p3.3 .`
 and build the MEDOL project and exporter images as documented in MEDOL.
 Use plain, unquoted image references, preferably registry digests for CI.
 Local development tags are mutable and cannot reproduce an overwritten image.
 
 ```yaml
 toolchain:
-  editorImage: medol-project:p1.2
+  editorImage: medol-project:p3.3
   exporterImage: medol-export:p1.2
-  generatorImage: medol-codegen:p2.0
+  generatorImage: medol-codegen:p3.3
 ```
 
 From the trusted project root run `./medol validate` then `./medol export`.
@@ -24,6 +75,41 @@ for new projects. The launcher accepts the same generator arguments as
 edit the configured references, run `./medol export --upgrade` (writes the
 candidate export), then use the review flow below. A preview does not roll
 back configuration changes or a prior export.
+
+### Review model impact
+
+After editing the project model, export it first. The diff command is read-only
+and verifies the current export's local source and import hashes. The default
+baseline is the last **committed export** (Git HEAD), not the index or generation
+lock. To compare against another release or without Git, supply its exported
+model as a project-relative file.
+
+```sh
+./medol export
+./medol diff
+./medol diff --json
+./medol diff --base .medol/previous.json
+# With a refreshed launcher and candidate generator while the lock is older:
+./medol diff --upgrade --json
+# Directly inside the generator container:
+gen diff --base .medol/previous.json --json
+```
+
+Compare exports produced by the same exporter when isolating a model edit.
+Tool changes are flagged but not subtracted. Stable IDs match elements; an ID
+change appears as removal and addition. Array position alone does not identify
+a slice. Changes are separate from potential downstream impact. Each affected
+element includes one shortest ID path in its indicated version, including old
+consumers of removed nodes. Deployments, frontends and journeys are candidates
+by context, not evidence of a runtime call.
+
+JSON `review` lists logical command/query contracts (not HTTP routes), projections,
+specification IDs for matching generated case drafts via `sourceSpecificationId`,
+and compatibility review candidates. These are review hints, not a compatibility
+proof or a list of all manual tests. The graph uses exported links, value type
+references and unambiguous projection lookups. Check unresolved references,
+project-wide changes and hand-written integrations separately. Differences exit
+successfully; invalid or stale inputs fail the command.
 
 ### Review a locked upgrade
 

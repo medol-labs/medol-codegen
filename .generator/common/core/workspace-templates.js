@@ -24,22 +24,26 @@ const GENERATOR_WORKSPACE_FILES = [
     ['.gitignore', 'gitignore.tpl']
 ];
 
-function writeInitialWorkspaceFiles(root, options = {}) {
+function renderInitialWorkspace(options, writeFile) {
     writeTemplates({
         files: INITIAL_WORKSPACE_FILES,
         overwrite: options.overwrite,
         variables: readmeVariables(undefined, { title: options.title ?? 'Medol Generated System' }),
-        writeFile: (file, content) => {
-            const destination = path.join(root, file);
-            if (!options.overwrite && fs.existsSync(destination)) {
-                console.error(`Kept existing ${destination}`);
-                return;
-            }
-            fs.mkdirSync(path.dirname(destination), { recursive: true });
-            fs.writeFileSync(destination, content);
-            if (file === 'medol') fs.chmodSync(destination, 0o755);
-            console.error(`Wrote ${destination}`);
+        writeFile
+    });
+}
+
+function writeInitialWorkspaceFiles(root, options = {}) {
+    renderInitialWorkspace(options, (file, content) => {
+        const destination = path.join(root, file);
+        if (!options.overwrite && fs.existsSync(destination)) {
+            console.error(`Kept existing ${destination}`);
+            return;
         }
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        fs.writeFileSync(destination, content);
+        if (file === 'medol') fs.chmodSync(destination, 0o755);
+        console.error(`Wrote ${destination}`);
     });
 }
 
@@ -218,6 +222,7 @@ function renderTemplate(templateName, variables = {}) {
 }
 
 module.exports = {
+    renderInitialWorkspace,
     writeGeneratorWorkspaceFiles,
     writeInitialWorkspaceFiles
 };

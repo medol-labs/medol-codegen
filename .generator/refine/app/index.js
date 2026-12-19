@@ -237,6 +237,9 @@ const RefineGenerator = class extends Generator {
     }
 
     _writeFrontendApplication(frontendApp) {
+        if (this.opts.withSkeleton && this.answers.generatorType === 'all') {
+            this._writeSkeleton(frontendApp);
+        }
         if (this.answers.generatorType === 'Skeleton') {
             this._writeSkeleton(frontendApp);
             const model = buildFrontendModel(codegenModel, undefined, { frontendApp, i18n: this.i18nOptions });

@@ -369,6 +369,7 @@ module.exports = {
     infrastructurePortForCommand,
     manualInfrastructurePortPath,
     manualInfrastructurePortPathForCommand,
+    slicePortPath,
     resultFieldsForEvent,
     infrastructurePortWriterMethods
 };

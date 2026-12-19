@@ -142,6 +142,72 @@ const allowed = ['axon5', 'refine', 'operations', 'simulation', 'docs'];
 const encode = value => JSON.stringify(value, null, 2) + '\n';
 const baselinePath = target => '.medol/baselines/' + target + '.json';
 
+function checkSources(root, raw, required) {
+    const sources = raw.metadata.dependencies;
+    if (!sources || sources[inputs[1]] !== raw.metadata.source.sha256) {
+        throw new Error('Missing project dependency manifest; run MEDOL project export');
+    }
+    for (const [name, digest] of Object.entries(sources)) {
+        if (name.startsWith('<builtin:')) continue;
+        required?.(name);
+        if (snapshot(safe(root, name)) !== digest) throw new Error('Re-export changed model dependency: ' + name);
+    }
+}
+
+function projectModel(root) {
+    const bytes = fs.readFileSync(safe(root, inputs[2]));
+    const model = JSON.parse(bytes);
+    if (!require('./generation-provenance').modelMetadata(model)) throw Error('Expected project export with model metadata');
+    checkSources(root, model);
+    return {model, hash: sha256(bytes)};
+}
+
+function compareExport(root, base, {model, hash}) {
+    const {modelMetadata} = require('./generation-provenance');
+    const {impact} = require('./model-impact');
+    const prior = fs.readFileSync(base === '-' ? 0 : safe(root, base), 'utf8');
+    if (!prior.trim()) throw Error('Missing baseline; use diff --base <previous-export.json>');
+    const before = JSON.parse(prior);
+    if (!modelMetadata(before)) throw Error('Expected baseline with model metadata');
+    return {...impact(before, model), afterExport: hash};
+}
+
+function diff(root, base, json) {
+    const report = compareExport(root, base, projectModel(root));
+    return json ? JSON.stringify(report, null, 2) : require('./model-impact').formatImpact(report);
+}
+
+function context(root, selector, options = {}) {
+    const current = projectModel(root);
+    const workspace = loadMedolWorkspace(root, {medolConfig: inputs[0]});
+    const lock = safe(root, lockPath);
+    const locked = fs.existsSync(lock) ? JSON.parse(fs.readFileSync(lock)) : null;
+    if (locked && (locked.version !== 2 || !Array.isArray(locked.targets))) throw Error('Unsupported generation lock');
+    const targets = [];
+    const files = [];
+    const enabled = allowed.filter(key => workspace.config.generators?.[key] && workspace.config.generators[key].enabled !== false);
+    for (const target of new Set([...enabled, ...(locked?.targets ?? [])])) {
+        if (!allowed.includes(target)) throw Error('Unknown generation target');
+        const output = generatorOutputRoot(workspace, target);
+        if (output !== '.') safe(root, output);
+        let state = 'not generated';
+        if (locked?.targets.includes(target)) {
+            const record = JSON.parse(fs.readFileSync(safe(root, baselinePath(target))));
+            if (record.target !== target || record.version !== 1) throw Error('Invalid baseline: ' + target);
+            state = !enabled.includes(target) ? 'disabled' : record.inputs[inputs[2]] !== current.hash ||
+                record.inputs[inputs[0]] !== snapshot(safe(root, inputs[0])) ? 'model/config changed' : 'model/config match';
+            if (selector) for (const [name, entry] of Object.entries(record.files)) {
+                if (name.includes('/src/') || name.startsWith('src/')) files.push({target, name, kind: entry.kind});
+            }
+        }
+        targets.push({target, output, state});
+    }
+    const {describe, format} = require('./coding-context');
+    const report = describe(current.model, selector, targets, files, name => safe(root, name),
+        options.base && compareExport(root, options.base, current));
+    return options.json ? JSON.stringify(report, null, 2) : format(report);
+}
+
 function dependencies(root, workspace, target, raw) {
     const paths = new Set(inputs);
     const required = name => {
@@ -157,15 +223,7 @@ function dependencies(root, workspace, target, raw) {
     for (const entry of workspace.config.skipTranslations ? [] : fs.readdirSync(safe(root, '.medol'))) {
         if (/^(translations|model-translations(\..+)?)\.json$/.test(entry)) required('.medol/' + entry);
     }
-    const sources = raw.metadata.dependencies;
-    if (!sources || sources[inputs[1]] !== raw.metadata.source.sha256) {
-        throw new Error('Missing project dependency manifest; run MEDOL project export');
-    }
-    for (const [name, digest] of Object.entries(sources)) {
-        if (name.startsWith('<builtin:')) continue;
-        required(name);
-        if (snapshot(safe(root, name)) !== digest) throw new Error('Re-export changed model dependency: ' + name);
-    }
+    checkSources(root, raw, required);
     const settings = workspace.config.generators[target] ?? {};
     const environment = settings.environment ?? 'dev';
     if (!/^[a-z][a-z0-9-]*$/.test(environment)) throw new Error('Invalid environment');
@@ -180,17 +238,45 @@ function dependencies(root, workspace, target, raw) {
     return {hashes, environment};
 }
 
+function initialize(root, domain) {
+    const {renderInitialWorkspace} = require('./workspace-templates');
+    if (domain !== undefined && !/^[A-Za-z][A-Za-z0-9_]*$/.test(domain)) throw Error('Expected a domain identifier');
+    for (const name of [lockPath, '.medol/adoption/review.json', '.medol/upgrade/review.json']) {
+        if (fs.existsSync(safe(root, name))) throw Error('Cannot initialize with existing ' + name);
+    }
+    const writes = [];
+    const exists = name => {
+        const file = safe(root, name);
+        if (!fs.existsSync(file)) return false;
+        if (!fs.statSync(file).isFile()) throw Error('Expected file: ' + name);
+        return true;
+    };
+    if (exists(inputs[1])) {
+        if (domain !== undefined) throw Error('Existing source.medol: run init without a domain to preserve it');
+    } else {
+        if (!domain) throw Error('Use init <DomainName> or supply .medol/source.medol');
+        const content = 'domain ' + domain + ' {\n  context ' + domain + 'Context {\n  }\n}\n';
+        writes.push({name: inputs[1], current: null, content});
+    }
+    renderInitialWorkspace({title: domain}, (name, content) => {
+        if (!exists(name)) writes.push({name, current: null, content, mode: name === 'medol' ? 0o755 : 0o644});
+    });
+    fs.mkdirSync(safe(root, '.medol'), {recursive: true});
+    apply(root, writes);
+    console.log('Initialized local project. Run ./medol studio or ./medol validate.');
+}
+
 function apply(root, writes) {
     const guard = safe(root, '.medol/generating');
     fs.mkdirSync(guard);
     const undo = [];
     try {
-        for (const {name, current, source, content} of writes) {
+        for (const {name, current, source, content, mode} of writes) {
             const dest = safe(root, name);
             if (snapshot(dest) !== current) throw new Error('Concurrent modification: ' + name);
             const backup = current && {bytes: fs.readFileSync(dest), mode: fs.statSync(dest).mode};
             if (source) replace(dest, fs.readFileSync(source), fs.statSync(source).mode);
-            else if (content !== undefined) replace(dest, content, 0o644);
+            else if (content !== undefined) replace(dest, content, mode ?? 0o644);
             else fs.unlinkSync(dest);
             undo.push(() => backup ? replace(dest, backup.bytes, backup.mode) : fs.unlinkSync(dest));
         }
@@ -299,7 +385,8 @@ function run(root, action, dry, cli, only, revisit) {
                 for (const key of ['CODEGEN_FRONTEND_APP', 'CODEGEN_TRANSLATIONS_PATH', 'CODEGEN_UI_I18N', 'CODEGEN_UI_LOCALE']) delete env[key];
                 const args = [cli, '--generator', target, '--generator-type', 'all', '--skip-workspace-files', '--force', '--environment', environment];
                 const frontend = workspace.config.generators[target]?.frontendApp;
-                if (target === 'refine') args.push('--all-commands', '--frontend-app', frontend || '__all__');
+                // Each project render starts in an empty stage, even during upgrades.
+                if (target === 'refine') args.push('--all-commands', '--with-skeleton', '--frontend-app', frontend || '__all__');
                 if (workspace.config.skipTranslations) args.push('--skip-translations');
                 execFileSync(process.execPath, args, {cwd: stage, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, env});
                 if (!files(stage).some(name => !Object.hasOwn(hashes, name))) throw new Error('No output from generator: ' + target);
@@ -346,4 +433,4 @@ function run(root, action, dry, cli, only, revisit) {
     }
 }
 
-module.exports = {plan, run, apply, explainOwnership};
+module.exports = {plan, run, apply, explainOwnership, diff, initialize, context};

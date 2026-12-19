@@ -57,6 +57,31 @@ function resolveGeneratorPath(value) {
 
 async function main() {
   const input = process.argv.slice(2);
+  if (input[0] === 'init') {
+    if (input.length > 2) throw new Error('Expected gen init [DomainName]');
+    return require(path.join(generatorRoot, 'common/core/project-generation')).initialize(process.cwd(), input[1]);
+  }
+  if (input[0] === 'context') {
+    const {options, positionals} = parseArgs(input.slice(1));
+    if (positionals.length > 1 || (options.json !== undefined && options.json !== true)
+        || (options.base !== undefined && (typeof options.base !== 'string' || !options.base))
+        || Object.keys(options).some(key => !['base', 'json'].includes(key))) {
+      throw new Error('Expected gen context [Context[.Slice] | ID] [--base FILE] [--json]');
+    }
+    const {context} = require(path.join(generatorRoot, 'common/core/project-generation'));
+    console.log(context(process.cwd(), positionals[0], options));
+    return;
+  }
+  if (input[0] === 'diff') {
+    const {options, positionals} = parseArgs(input.slice(1));
+    if (positionals.length || typeof options.base !== 'string' || (options.json !== undefined && options.json !== true)
+        || Object.keys(options).some(key => !['base', 'json'].includes(key))) {
+      throw new Error('Expected gen diff --base <project-relative-export.json | -> [--json]');
+    }
+    const {diff} = require(path.join(generatorRoot, 'common/core/project-generation'));
+    console.log(diff(process.cwd(), options.base, options.json));
+    return;
+  }
   if (input[0] === 'ownership') {
     if (input.length !== 2) throw new Error('Expected gen ownership <relative-file>');
     const {explainOwnership} = require(path.join(generatorRoot, 'common/core/project-generation'));

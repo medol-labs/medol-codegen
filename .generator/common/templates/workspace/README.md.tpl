@@ -6,7 +6,26 @@ The generated project is intended to be open and reviewable: keep the model,
 generated artifacts, and hand-written business extensions in clear boundaries so
 the system can be regenerated without losing domain-specific code.
 
-## Locked projects
+## Project CLI
+
+Run `./medol status` for files, pending reviews and configured images.
+Use `./medol studio` to edit the local model. On a new project or for
+routine updates, `./medol sync` exports then generates enabled targets.
+For an existing project without a lock use `./medol export` and review
+`./medol adopt` before applying. Run `./medol check` for read-only validation
+and generation verification. Use `./medol upgrade --prepare` for a tool
+change; it exports with candidate images and stops before applying changes.
+
+After a model edit, run `./medol export`, then `./medol diff` to inspect the
+impact against the Git HEAD export. Use `--base previous.json` to supply a
+project-relative comparison export, or `--json` for dependency paths and IDs.
+Launch `./medol studio --diff` for a read-only snapshot in Project status.
+
+Use `./medol context` to list contexts, then `./medol context ContextName` to
+list slices. Run `./medol context ContextName.SliceName --diff --json` for
+contracts, adjacent model elements, tracked files, extension points and
+impact relative to Git HEAD. Omit `--diff` when there is no committed export.
+
 
 With a project lock and the current launcher, run `./medol validate` and
 `./medol verify` in CI. Inspect a file with `./medol ownership <path>`.

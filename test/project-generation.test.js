@@ -23,7 +23,9 @@ test('workspace launcher uses pinned tools until explicit upgrade and mounts pre
     assert.match(launch('doctor'), /workspace:ro generator:old gen doctor/);
     assert.match(launch('export'), /workspace:rw exporter:old export/);
     assert.match(launch('export', '--upgrade'), /medol-export:p1\.2 export/);
-    assert.match(launch('upgrade', '--dry-run'), /workspace:ro medol-codegen:p2\.0 gen upgrade --dry-run/);
+    assert.match(launch('upgrade', '--dry-run'), /workspace:ro medol-codegen:p3\.3 gen upgrade --dry-run/);
+    assert.match(launch('diff', '--base', 'before.json'), /workspace:ro generator:old gen diff --base before.json/);
+    assert.match(launch('diff', '--upgrade', '--base', 'before.json'), /workspace:ro medol-codegen:p3\.3 gen diff/);
     assert.match(launch('verify'), /workspace:ro generator:old gen verify/);
     assert.match(launch('ownership', 'test.txt'), /workspace:ro generator:old gen ownership test.txt/);
 });

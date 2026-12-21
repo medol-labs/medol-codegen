@@ -217,6 +217,9 @@ const applicationWriterMethods = {
         require('./document-generation-writer').writeRuntime(this);
         require('./management-writer').writeRuntime(this);
         this._writeEventProcessorConfiguration();
+        this.fs.copyTpl(this.templatePath('AxonExecutionResources.kt.tpl'),
+            this._rootKotlinPath('shared/infrastructure/configuration/AxonExecutionResources.kt'),
+            {rootPackage: this.model.rootPackage});
         writeTenantBootstrap(this);
         writeTenantMigrations(this);
         this.fs.copyTpl(this.templatePath('README.md.tpl'), this._destPath('README.md'), {
@@ -234,6 +237,9 @@ const applicationWriterMethods = {
             deploymentFrontends: runtime.deploymentFrontends,
             imageTarName: this._imageTarName()
         });
+        this.fs.copyTpl(this.templatePath('AxonExecutorPoolsTest.kt.tpl'),
+            this._rootTestKotlinPath('shared/infrastructure/configuration/AxonExecutorPoolsTest.kt'),
+            {rootPackage: this.model.rootPackage});
         this.fs.copyTpl(this.templatePath('ApplicationTest.kt.tpl'), this._rootTestKotlinPath('ApplicationTest.kt'), {
             rootPackage: this.model.rootPackage,
             applicationClass,

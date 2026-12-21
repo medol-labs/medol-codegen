@@ -4,6 +4,28 @@
 
 这项能力直接使用已有 CodegenModel，不增加 MEDOL 语法。重新生成 Axon5 Skeleton 可更新公共代码、推理适配器和测试。业务状态机和 Provider 接口保持不变。页面等待和结果订阅见 [Interaction](interaction.md)。ModelInference 的队列、调度、限流和回执处理由 medol-ai-runtime 执行。
 
+## Axon 事件处理线程池
+
+每个 Spring 应用上下文提供一组共享的调度线程池。Axon Spring 创建的 pooled streaming 处理器（包括自动发现的处理器）通过模块定制器接入。默认值如下。
+
+```yaml
+medol:
+  axon:
+    executors:
+      enabled: true
+      coordinator-threads: 4
+      automation-threads: 8
+      projection-threads: 8
+      runtime-threads: 4
+      shutdown-timeout: 10s
+```
+
+协调任务独立运行。名称以 `automation-` 或 `integration-` 开头的处理器使用自动化池，`readmodel-` 使用投影池，其余处理器使用运行时池。四个池分别使用 `axon-coord-`、`axon-auto-`、`axon-view-` 和 `axon-runtime-` 线程名前缀。线程数和退出等待时间必须为正。线程按需启动，默认总计最多 24 个池线程。这个上限不包含 UmaDB 订阅读取线程、AI 推理、HTTP 和其他基础设施线程。
+
+共享池统一设置处理器的协调和工作执行器，覆盖单个处理器的执行器设置。需要沿用 Axon 原有执行器策略时，将 `medol.axon.executors.enabled` 设为 `false` 并重启。该开关不改变处理器名称、事件排序、分段、Token Store 或批量大小，无需重置消费进度。
+
+每个处理器只借用执行器。Axon 停止处理器后由 Spring 销毁池，取消未来的延迟任务和周期任务，所有池共用一个排空期限。超时后向剩余任务发送中断，阻塞操作需要自行响应中断。调度线程池限制并发线程数，队列仍需结合事件积压和 Token 续租延迟监控。调整线程数时同时检查数据库连接占用和慢处理器。
+
 ## 配置推理执行
 
 在应用的外部 Spring 配置文件添加以下配置。配置按后端实例生效。

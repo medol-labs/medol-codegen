@@ -21,7 +21,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -173,7 +176,151 @@ class UmaDbEventStorageEngineTest {
     }
 
     @Test
-    void streamUsesUmaDbSubscribeAndWakesWhenSubscribedBatchArrives() {
+    void closingIdleStreamCancelsGrpcBeforeDeadline() throws Exception {
+        var subscribed = new CountDownLatch(1);
+        var cancelled = new CountDownLatch(1);
+        var service = new umadb.v1.DCBGrpc.DCBImplBase() {
+            @Override
+            public void subscribe(umadb.v1.Umadb.SubscribeRequest request,
+                                  io.grpc.stub.StreamObserver<umadb.v1.Umadb.SubscribeResponse> observer) {
+                var response = (io.grpc.stub.ServerCallStreamObserver<umadb.v1.Umadb.SubscribeResponse>) observer;
+                response.setOnCancelHandler(cancelled::countDown);
+                subscribed.countDown();
+            }
+        };
+        var server = io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder
+                .forAddress(new java.net.InetSocketAddress("127.0.0.1", 0)).addService(service).build().start();
+        var properties = new UmaDbEventStorageProperties("127.0.0.1:" + server.getPort(), true, "", 8,
+                Duration.ofSeconds(30), 2);
+        try (var transport = new GrpcUmaDbClient(properties)) {
+            var stream = new UmaDbEventStorageEngine(properties, transport).stream(StreamingCondition.conditionFor(
+                    new GlobalSequenceTrackingToken(4), EventCriteria.havingTags(Tag.of("Order", "order-1"))));
+            try {
+                assertTrue(stream.next().isEmpty());
+                assertTrue(subscribed.await(5, TimeUnit.SECONDS));
+            } finally {
+                stream.close();
+            }
+            assertTrue(cancelled.await(3, TimeUnit.SECONDS));
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
+    @Test
+    void oversizedBatchWaitsForDemandAndCloseReleasesFullReader() throws Exception {
+        var reader = new AtomicReference<Thread>();
+        var batchSize = new AtomicInteger();
+        var pulls = new AtomicInteger();
+        var closed = new AtomicInteger();
+        var allow = new CountDownLatch(1);
+        var ready = new CountDownLatch(1);
+        var pulledAgain = new CountDownLatch(1);
+        var client = new RecordingUmaDbClient() {
+            @Override
+            public Subscription openSubscription(SubscribeRequest request) {
+                reader.set(Thread.currentThread());
+                batchSize.set(request.batchSize());
+                return new Subscription() {
+                    @Override
+                    public ReadResult nextBatch() {
+                        if (pulls.incrementAndGet() > 1) pulledAgain.countDown();
+                        try {
+                            allow.await();
+                        } catch (InterruptedException ex) {
+                            throw new IllegalStateException(ex);
+                        }
+                        return new ReadResult(java.util.stream.LongStream.of(4, 5, 5, 6, 7, 8, 9, 10)
+                                .mapToObj(i -> new SequencedStoredEvent(i,
+                                        stored("id-" + i, "OrderCreated", Map.of(), "Order", "order-1")))
+                                .toList());
+                    }
+
+                    @Override
+                    public void close() {
+                        closed.incrementAndGet();
+                    }
+                };
+            }
+        };
+        var engine = new UmaDbEventStorageEngine(
+                new UmaDbEventStorageProperties("localhost:50051", true, "", 16, Duration.ofSeconds(1), 2), client);
+        var stream = engine.stream(StreamingCondition.conditionFor(new GlobalSequenceTrackingToken(4),
+                EventCriteria.havingTags(Tag.of("Order", "order-1"))));
+        try {
+            stream.setCallback(ready::countDown);
+            assertTrue(stream.next().isEmpty());
+            allow.countDown();
+            assertTrue(ready.await(3, TimeUnit.SECONDS));
+            assertTrue(reader.get().isVirtual());
+            assertEquals(2, batchSize.get());
+            assertFalse(pulledAgain.await(100, TimeUnit.MILLISECONDS));
+            for (long i = 4; i <= 7; i++) {
+                var entry = awaitNext(stream);
+                assertEquals("id-" + i, entry.message().identifier());
+                assertEquals(i + 1, TrackingToken.fromContext(entry).orElseThrow().position().orElseThrow());
+            }
+            assertEquals(1, pulls.get());
+        } finally {
+            stream.close();
+        }
+        assertTrue(reader.get().join(Duration.ofSeconds(3)));
+        assertEquals(1, closed.get());
+    }
+
+    @Test
+    void catchUpResumesAfterQueuedEventsBeforeConsumerDrains() throws Exception {
+        var allow = new CountDownLatch(1);
+        var caughtUp = new CountDownLatch(1);
+        var client = new RecordingUmaDbClient() {
+            @Override
+            public Subscription openSubscription(SubscribeRequest request) {
+                return new Subscription() {
+                    boolean first = true;
+                    public ReadResult nextBatch() {
+                        if (!first) throw Status.DEADLINE_EXCEEDED.asRuntimeException();
+                        first = false;
+                        try {
+                            allow.await();
+                        } catch (InterruptedException ex) {
+                            throw new IllegalStateException(ex);
+                        }
+                        return new ReadResult(List.of(new SequencedStoredEvent(7,
+                                stored("queued", "OrderCreated", Map.of(), "Order", "order-1"))));
+                    }
+                    public void close() {}
+                };
+            }
+
+            @Override
+            public CompletableFuture<ReadResult> read(ReadRequest request) {
+                var result = super.read(request);
+                caughtUp.countDown();
+                return result;
+            }
+        };
+        RecordingUmaDbClient recording = client;
+        recording.events.add(new UmaDbClient.SequencedStoredEvent(8,
+                stored("recovered", "OrderCreated", Map.of(), "Order", "order-1")));
+        var engine = new UmaDbEventStorageEngine(
+                new UmaDbEventStorageProperties("localhost:50051", true, "", 1, Duration.ofSeconds(1), 2), client);
+        var stream = engine.stream(StreamingCondition.conditionFor(new GlobalSequenceTrackingToken(4),
+                EventCriteria.havingTags(Tag.of("Order", "order-1"))));
+        try {
+            assertTrue(stream.next().isEmpty());
+            allow.countDown();
+            assertTrue(caughtUp.await(3, TimeUnit.SECONDS));
+            assertEquals(8L, recording.readRequest.start());
+            assertEquals(1, recording.readRequest.limit());
+            assertEquals("queued", awaitNext(stream).message().identifier());
+            assertEquals("recovered", awaitNext(stream).message().identifier());
+        } finally {
+            stream.close();
+        }
+    }
+
+    @Test
+    void streamUsesUmaDbSubscribeAndWakesWhenSubscribedBatchArrives() throws Exception {
         var client = new RecordingUmaDbClient();
         client.events.add(new UmaDbClient.SequencedStoredEvent(
                 10,
@@ -183,15 +330,18 @@ class UmaDbEventStorageEngineTest {
                 new GlobalSequenceTrackingToken(4),
                 EventCriteria.havingTags(Tag.of("Order", "order-1"))
         ));
+        try {
+            var notified = new CountDownLatch(1);
+            stream.setCallback(notified::countDown);
+            var entry = awaitNext(stream);
 
-        var callbackCount = new AtomicInteger();
-        stream.setCallback(callbackCount::incrementAndGet);
-        var entry = awaitNext(stream);
-
-        assertEquals(3L, client.subscribeRequest.after());
-        assertTrue(callbackCount.get() > 0);
-        assertEquals("streamed", entry.message().identifier());
-        assertEquals(11L, TrackingToken.fromContext(entry).orElseThrow().position().orElseThrow());
+            assertEquals(3L, client.subscribeRequest.after());
+            assertTrue(notified.await(3, TimeUnit.SECONDS));
+            assertEquals("streamed", entry.message().identifier());
+            assertEquals(11L, TrackingToken.fromContext(entry).orElseThrow().position().orElseThrow());
+        } finally {
+            stream.close();
+        }
     }
 
     @Test
@@ -206,36 +356,42 @@ class UmaDbEventStorageEngineTest {
                 new GlobalSequenceTrackingToken(4),
                 EventCriteria.havingTags(Tag.of("Order", "order-1"))
         ));
+        try {
+            var entry = awaitNext(stream);
 
-        var entry = awaitNext(stream);
-
-        assertEquals(3L, client.subscribeRequest.after());
-        assertEquals(4L, client.readRequest.start());
-        assertEquals("catch-up", entry.message().identifier());
+            assertEquals(3L, client.subscribeRequest.after());
+            assertEquals(4L, client.readRequest.start());
+            assertEquals("catch-up", entry.message().identifier());
+        } finally {
+            stream.close();
+        }
     }
 
     @Test
-    void streamWakesAfterEventArrivesLater() {
+    void streamWakesAfterEventArrivesLater() throws Exception {
         var client = new RecordingUmaDbClient();
         client.subscriptionCompletesWhenEmpty = true;
         var stream = engine(client).stream(StreamingCondition.conditionFor(
                 new GlobalSequenceTrackingToken(4),
                 EventCriteria.havingTags(Tag.of("Order", "order-1"))
         ));
+        try {
+            var notified = new CountDownLatch(1);
+            stream.setCallback(notified::countDown);
+            assertTrue(stream.next().isEmpty());
+            assertTrue(client.reopened.await(3, TimeUnit.SECONDS));
+            client.events.add(new UmaDbClient.SequencedStoredEvent(
+                    10,
+                    stored("later", "OrderCreated", Map.of(), "Order", "order-1")
+            ));
 
-        var callbackCount = new AtomicInteger();
-        stream.setCallback(callbackCount::incrementAndGet);
-        assertTrue(stream.next().isEmpty());
-        client.events.add(new UmaDbClient.SequencedStoredEvent(
-                10,
-                stored("later", "OrderCreated", Map.of(), "Order", "order-1")
-        ));
+            var entry = awaitNext(stream);
 
-        var entry = awaitNext(stream);
-
-        assertTrue(callbackCount.get() > 0);
-        assertTrue(client.subscriptionOpenCount > 1);
-        assertEquals("later", entry.message().identifier());
+            assertTrue(notified.await(3, TimeUnit.SECONDS));
+            assertEquals("later", entry.message().identifier());
+        } finally {
+            stream.close();
+        }
     }
 
     @Test
@@ -336,8 +492,8 @@ class UmaDbEventStorageEngineTest {
         }
     }
 
-    private static final class RecordingUmaDbClient implements UmaDbClient {
-        private final List<UmaDbClient.SequencedStoredEvent> events = new ArrayList<>();
+    private static class RecordingUmaDbClient implements UmaDbClient {
+        private final List<UmaDbClient.SequencedStoredEvent> events = new CopyOnWriteArrayList<>();
         private AppendRequest appendRequest;
         private ReadRequest readRequest;
         private SubscribeRequest subscribeRequest;
@@ -345,7 +501,7 @@ class UmaDbEventStorageEngineTest {
         private RuntimeException readFailure;
         private RuntimeException subscribeFailure;
         private boolean subscriptionCompletesWhenEmpty;
-        private int subscriptionOpenCount;
+        private final CountDownLatch reopened = new CountDownLatch(2);
 
         @Override
         public CompletableFuture<AppendResult> append(AppendRequest request) {
@@ -362,7 +518,7 @@ class UmaDbEventStorageEngineTest {
 
         @Override
         public CompletableFuture<ReadResult> read(ReadRequest request) {
-            readRequest = request;
+            if (readRequest == null) readRequest = request;
             if (readFailure != null) {
                 return CompletableFuture.failedFuture(readFailure);
             }
@@ -371,8 +527,8 @@ class UmaDbEventStorageEngineTest {
 
         @Override
         public Subscription openSubscription(SubscribeRequest request) {
-            subscriptionOpenCount++;
-            subscribeRequest = request;
+            reopened.countDown();
+            if (subscribeRequest == null) subscribeRequest = request;
             if (subscribeFailure != null) {
                 throw subscribeFailure;
             }

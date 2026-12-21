@@ -23,12 +23,13 @@ class TenantEventStores(properties: TenantStorageProperties, resolver: TenantSto
     val router: RoutingUmaDbEventStorageEngine
     init {
         properties.validate()
-        val defaults = UmaDbEventStorageProperties.of(
+        val defaults = UmaDbEventStorageProperties(
             environment.getRequiredProperty("medol.axon.umadb.target"),
             environment.getProperty("medol.axon.umadb.plaintext", "true").toBoolean(),
             environment.getProperty("medol.axon.umadb.api-key", ""),
             environment.getProperty("medol.axon.umadb.batch-size", "256").toInt(),
-            Duration.parse(environment.getProperty("medol.axon.umadb.request-timeout", "PT10S"))
+            Duration.parse(environment.getProperty("medol.axon.umadb.request-timeout", "PT10S")),
+            environment.getProperty("medol.axon.umadb.subscription-capacity", "512").toInt()
         )
         check(properties.eventStores.values.none { it.target == defaults.target() }) { "A tenant event store cannot alias the control endpoint." }
         val engines = linkedMapOf<String, EventStorageEngine>()
@@ -40,7 +41,7 @@ class TenantEventStores(properties: TenantStorageProperties, resolver: TenantSto
         engines["default"] = defaultEngine
         val ids = linkedMapOf("default" to "default")
         for ((id, resource) in properties.eventStores.toSortedMap()) {
-            engines[id] = engine(UmaDbEventStorageProperties.of(resource.target, resource.plaintext, resource.apiKey, defaults.batchSize(), defaults.requestTimeout()))
+            engines[id] = engine(UmaDbEventStorageProperties(resource.target, resource.plaintext, resource.apiKey, defaults.batchSize(), defaults.requestTimeout(), defaults.subscriptionCapacity()))
             ids[id] = digest(id + "\u0000" + resource.generation + "\u0000" + resource.target)
         }
         identities = ids

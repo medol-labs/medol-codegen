@@ -8,6 +8,7 @@ public final class UmaDbEventStorageProperties {
     private final String apiKey;
     private final int batchSize;
     private final Duration requestTimeout;
+    private final int subscriptionCapacity;
 
     public UmaDbEventStorageProperties(
             String target,
@@ -16,6 +17,15 @@ public final class UmaDbEventStorageProperties {
             int batchSize,
             Duration requestTimeout
     ) {
+        this(target, plaintext, apiKey, batchSize, requestTimeout, 512);
+    }
+
+    public UmaDbEventStorageProperties(String target, boolean plaintext, String apiKey, int batchSize,
+                                       Duration requestTimeout, int subscriptionCapacity) {
+        if (subscriptionCapacity <= 0) {
+            throw new IllegalArgumentException("subscriptionCapacity must be positive");
+        }
+        this.subscriptionCapacity = subscriptionCapacity;
         this.target = requireText(target, "target");
         this.plaintext = plaintext;
         this.apiKey = apiKey == null ? "" : apiKey;
@@ -37,6 +47,10 @@ public final class UmaDbEventStorageProperties {
                 batchSize,
                 requestTimeout
         );
+    }
+
+    public int subscriptionCapacity() {
+        return subscriptionCapacity;
     }
 
     public String target() {

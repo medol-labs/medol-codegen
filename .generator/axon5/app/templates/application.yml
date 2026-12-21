@@ -105,6 +105,7 @@ medol:
       plaintext: ${UMADB_PLAINTEXT:true}
       api-key: ${UMADB_API_KEY:}
       batch-size: ${UMADB_BATCH_SIZE:256}
+      subscription-capacity: ${UMADB_SUBSCRIPTION_CAPACITY:512}
       request-timeout: ${UMADB_REQUEST_TIMEOUT:PT10S}
 <% } -%>
 <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { %>

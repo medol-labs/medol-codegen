@@ -34,16 +34,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -124,15 +123,10 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
 
     @Override
     public MessageStream<EventMessage> stream(StreamingCondition condition) {
-        var after = new AtomicLong(condition.position().position().orElse(-1L) - 1);
-        var subscription = new AtomicReference<UmaDbClient.Subscription>();
-        var queue = new LinkedBlockingQueue<UmaDbClient.SequencedStoredEvent>();
-        var closed = new AtomicBoolean(false);
-        var streamError = new AtomicReference<RuntimeException>();
+        var reader = new SubscriptionReader(condition);
         return new ContinuousMessageStream<>(
-                () -> nextQueuedBatch(after, condition, queue, streamError),
-                UmaDbEventStorageEngine::trackedEntry,
-                (stream, callback) -> registerCallback(after, condition, subscription, queue, closed, streamError, callback)
+                reader::drain, UmaDbEventStorageEngine::trackedEntry,
+                (stream, callback) -> reader.start(callback)
         );
     }
 
@@ -163,6 +157,7 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
         descriptor.describeProperty("target", properties.target());
         descriptor.describeProperty("plaintext", properties.plaintext());
         descriptor.describeProperty("batchSize", properties.batchSize());
+        descriptor.describeProperty("subscriptionCapacity", properties.subscriptionCapacity());
     }
 
     private static StoredEvent toStoredEvent(TaggedEventMessage<?> tagged) {
@@ -199,162 +194,137 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
         );
     }
 
-    private List<UmaDbClient.SequencedStoredEvent> nextQueuedBatch(
-            AtomicLong after,
-            StreamingCondition condition,
-            BlockingQueue<UmaDbClient.SequencedStoredEvent> queue,
-            AtomicReference<RuntimeException> streamError
-    ) {
-        var error = streamError.get();
-        if (error != null) {
-            throw error;
-        }
-        var events = new java.util.ArrayList<UmaDbClient.SequencedStoredEvent>(properties.batchSize());
-        queue.drainTo(events, properties.batchSize());
-        var unseenEvents = events.stream()
-                .filter(event -> event.position() > after.get())
-                .filter(event -> matches(event, condition))
-                .toList();
-        advanceAfter(after, unseenEvents);
-        return unseenEvents;
-    }
+    private final class SubscriptionReader {
+        private final StreamingCondition condition;
+        private final List<UmaDbClient.QueryItem> query;
+        private final int capacity = properties.subscriptionCapacity();
+        private final int batch = Math.min(capacity, properties.batchSize());
+        private final ArrayDeque<UmaDbClient.SequencedStoredEvent> queue = new ArrayDeque<>();
+        private final ReentrantLock lock = new ReentrantLock();
+        private final Condition space = lock.newCondition();
+        private final AtomicReference<UmaDbClient.Subscription> active = new AtomicReference<>();
+        private volatile boolean closed;
+        private volatile RuntimeException error;
+        // Only the reader advances this in-memory cursor. Axon owns the durable token.
+        private long after;
 
-    private void runSubscriptionReader(
-            AtomicLong after,
-            StreamingCondition condition,
-            AtomicReference<UmaDbClient.Subscription> subscription,
-            BlockingQueue<UmaDbClient.SequencedStoredEvent> queue,
-            AtomicBoolean closed,
-            AtomicReference<RuntimeException> streamError,
-            Runnable callback
-    ) {
-        while (!closed.get()) {
+        private SubscriptionReader(StreamingCondition condition) {
+            this.condition = condition;
+            query = queryItems(condition);
+            after = condition.position().position().orElse(-1L) - 1;
+        }
+
+        private Registration start(Runnable callback) {
+            var reader = Thread.ofVirtual().name("umadb-event-stream-reader")
+                    .inheritInheritableThreadLocals(false).start(() -> run(callback));
+            return () -> {
+                closed = true;
+                reader.interrupt();
+                closeActive();
+                lock.lock();
+                try {
+                    queue.clear();
+                } finally {
+                    lock.unlock();
+                }
+                return true;
+            };
+        }
+
+        private void closeActive() {
+            var subscription = active.getAndSet(null);
+            if (subscription != null) subscription.close();
+        }
+
+        private List<UmaDbClient.SequencedStoredEvent> drain() {
+            lock.lock();
             try {
-                var activeSubscription = subscription.updateAndGet(current ->
-                        current == null ? openSubscription(after.get(), condition) : current
-                );
-                var events = activeSubscription.nextBatch().events();
-                if (events.isEmpty()) {
-                    handleEmptySubscribedBatch(after, condition, subscription, queue, closed, callback);
-                    continue;
-                }
-                queue.addAll(events);
-                callback.run();
-            } catch (CompletionException ex) {
-                if (!handleSubscriptionFailure(after, condition, subscription, queue, closed, streamError, callback, ex)) {
-                    return;
-                }
-            } catch (RuntimeException ex) {
-                if (!handleSubscriptionFailure(after, condition, subscription, queue, closed, streamError, callback, ex)) {
-                    return;
-                }
+                // Deliver already accepted events before propagating a terminal transport error.
+                if (queue.isEmpty() && error != null) throw error;
+                if (queue.isEmpty()) return List.of();
+                int size = Math.min(queue.size(), batch);
+                var result = new ArrayList<UmaDbClient.SequencedStoredEvent>(size);
+                for (int i = 0; i < size; i++) result.add(queue.removeFirst());
+                space.signal();
+                return result;
+            } finally {
+                lock.unlock();
             }
         }
-    }
 
-    private boolean handleSubscriptionFailure(
-            AtomicLong after,
-            StreamingCondition condition,
-            AtomicReference<UmaDbClient.Subscription> subscription,
-            BlockingQueue<UmaDbClient.SequencedStoredEvent> queue,
-            AtomicBoolean closed,
-            AtomicReference<RuntimeException> streamError,
-            Runnable callback,
-            RuntimeException ex
-    ) {
-        if (closed.get()) {
-            return false;
-        }
-        if (isDeadlineExceeded(ex)) {
-            closeSubscription(subscription);
-            var catchUpEvents = readCatchUpOrSignalError(after, condition, streamError, callback);
-            if (!catchUpEvents.isEmpty()) {
-                queue.addAll(catchUpEvents);
-                callback.run();
+        private void awaitSpace(int required) throws InterruptedException {
+            lock.lockInterruptibly();
+            try {
+                while (!closed && capacity - queue.size() < required) space.await();
+                if (closed) throw new InterruptedException();
+            } finally {
+                lock.unlock();
             }
-            return streamError.get() == null;
         }
-        streamError.compareAndSet(null, ex);
-        callback.run();
-        return false;
-    }
 
-    private List<UmaDbClient.SequencedStoredEvent> readCatchUpOrSignalError(
-            AtomicLong after,
-            StreamingCondition condition,
-            AtomicReference<RuntimeException> streamError,
-            Runnable callback
-    ) {
-        try {
-            return readCatchUp(after, condition);
-        } catch (RuntimeException catchUpFailure) {
-            streamError.compareAndSet(null, catchUpFailure);
+        private void run(Runnable callback) {
+            try {
+                while (!closed) {
+                    awaitSpace(batch);
+                    try {
+                        active.set(client.openSubscription(new UmaDbClient.SubscribeRequest(after, batch, query)));
+                        while (!closed) {
+                            awaitSpace(batch);
+                            var subscription = active.get();
+                            if (subscription == null) return;
+                            var events = subscription.nextBatch().events();
+                            if (events.isEmpty()) break;
+                            publish(events, callback);
+                        }
+                    } catch (RuntimeException failure) {
+                        if (!isDeadlineExceeded(failure)) throw failure;
+                    } finally {
+                        closeActive();
+                    }
+                    // An empty stream or expired deadline may race a commit. Refill from the
+                    // last accepted position, even when the consumer still has a backlog.
+                    awaitSpace(batch);
+                    var request = new UmaDbClient.ReadRequest(Math.max(0, after + 1), batch, batch, query);
+                    var events = client.readCatchUp(request).events();
+                    if (events.isEmpty()) Thread.sleep(25);
+                    else publish(events, callback);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                if (!closed) fail(new IllegalStateException("UmaDB subscription interrupted", interrupted), callback);
+            } catch (RuntimeException failure) {
+                if (!closed) fail(failure, callback);
+            }
+        }
+
+        private void fail(RuntimeException failure, Runnable callback) {
+            error = failure;
             callback.run();
-            return List.of();
         }
-    }
 
-    private void handleEmptySubscribedBatch(
-            AtomicLong after,
-            StreamingCondition condition,
-            AtomicReference<UmaDbClient.Subscription> subscription,
-            BlockingQueue<UmaDbClient.SequencedStoredEvent> queue,
-            AtomicBoolean closed,
-            Runnable callback
-    ) {
-        closeSubscription(subscription);
-        if (closed.get()) {
-            return;
-        }
-        var catchUpEvents = readCatchUp(after, condition);
-        if (!catchUpEvents.isEmpty()) {
-            queue.addAll(catchUpEvents);
-            callback.run();
-        } else {
-            sleepBeforeReopeningSubscription();
-        }
-    }
-
-    private static void sleepBeforeReopeningSubscription() {
-        try {
-            Thread.sleep(25L);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    private List<UmaDbClient.SequencedStoredEvent> readCatchUp(AtomicLong after, StreamingCondition condition) {
-        var request = new UmaDbClient.ReadRequest(
-                Math.max(0, after.get() + 1),
-                properties.batchSize(),
-                properties.batchSize(),
-                queryItems(condition)
-        );
-        logger.debug("Reading UmaDB stream catch-up. start={}, batchSize={}, queryItems={}", request.start(), request.batchSize(), request.queryItems());
-        return client.read(request).join().events();
-    }
-
-    private UmaDbClient.Subscription openSubscription(long after, StreamingCondition condition) {
-        var request = new UmaDbClient.SubscribeRequest(
-                after,
-                properties.batchSize(),
-                queryItems(condition)
-        );
-        logger.debug("Opening UmaDB subscription. after={}, batchSize={}, queryItems={}", request.after(), request.batchSize(), request.queryItems());
-        return client.openSubscription(request);
-    }
-
-    private static void advanceAfter(AtomicLong after, List<UmaDbClient.SequencedStoredEvent> events) {
-        events.stream()
-                .mapToLong(UmaDbClient.SequencedStoredEvent::position)
-                .max()
-                .ifPresent(after::set);
-    }
-
-    private static void closeSubscription(AtomicReference<UmaDbClient.Subscription> subscription) {
-        var current = subscription.getAndSet(null);
-        if (current != null) {
-            current.close();
+        private void publish(List<UmaDbClient.SequencedStoredEvent> events, Runnable callback)
+                throws InterruptedException {
+            int offset = 0;
+            while (offset < events.size()) {
+                // Some servers may exceed the requested batch. Signal each chunk before waiting.
+                awaitSpace(1);
+                boolean notify;
+                lock.lockInterruptibly();
+                try {
+                    if (closed) return;
+                    int previous = queue.size();
+                    while (offset < events.size() && queue.size() < capacity) {
+                        var event = events.get(offset++);
+                        if (event.position() <= after) continue;
+                        if (matches(event, condition)) queue.addLast(event);
+                        after = event.position();
+                    }
+                    notify = previous == 0 && !queue.isEmpty();
+                } finally {
+                    lock.unlock();
+                }
+                if (notify && !closed) callback.run();
+            }
         }
     }
 
@@ -482,30 +452,6 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
 
     private static SimpleEntry<EventMessage> trackedEntry(UmaDbClient.SequencedStoredEvent event) {
         return new SimpleEntry<>(toEventMessage(event.event()), trackedContext(event));
-    }
-
-    private Registration registerCallback(
-            AtomicLong after,
-            StreamingCondition condition,
-            AtomicReference<UmaDbClient.Subscription> subscription,
-            BlockingQueue<UmaDbClient.SequencedStoredEvent> queue,
-            AtomicBoolean closed,
-            AtomicReference<RuntimeException> streamError,
-            Runnable callback
-    ) {
-        var reader = new Thread(
-                () -> runSubscriptionReader(after, condition, subscription, queue, closed, streamError, callback),
-                "umadb-event-stream-reader"
-        );
-        reader.setDaemon(true);
-        reader.start();
-        callback.run();
-        return () -> {
-            closed.set(true);
-            closeSubscription(subscription);
-            reader.interrupt();
-            return true;
-        };
     }
 
     private static ConsistencyMarker afterCommitMarker(UmaDbClient.AppendResult result) {

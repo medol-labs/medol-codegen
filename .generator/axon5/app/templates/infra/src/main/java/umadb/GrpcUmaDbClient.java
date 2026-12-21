@@ -10,13 +10,15 @@ import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.MetadataUtils;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import umadb.v1.DCBGrpc;
 import umadb.v1.Umadb;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -78,7 +80,12 @@ public final class GrpcUmaDbClient implements UmaDbClient, AutoCloseable {
 
     @Override
     public CompletableFuture<UmaDbClient.ReadResult> read(UmaDbClient.ReadRequest request) {
-        return CompletableFuture.supplyAsync(() -> retryTransientRead(() -> {
+        return CompletableFuture.supplyAsync(() -> readCatchUp(request));
+    }
+
+    @Override
+    public UmaDbClient.ReadResult readCatchUp(UmaDbClient.ReadRequest request) {
+        return retryTransientRead(() -> {
             var responseIterator = deadlineBlockingStub().read(toReadRequest(request));
             var events = new ArrayList<UmaDbClient.SequencedStoredEvent>();
             while (responseIterator.hasNext()) {
@@ -88,12 +95,17 @@ public final class GrpcUmaDbClient implements UmaDbClient, AutoCloseable {
                 }
             }
             return new UmaDbClient.ReadResult(events);
-        }));
+        });
     }
 
     @Override
     public UmaDbClient.Subscription openSubscription(UmaDbClient.SubscribeRequest request) {
-        return retryTransientRead(() -> new GrpcSubscription(deadlineBlockingStub().subscribe(toSubscribeRequest(request))));
+        var subscription = new GrpcSubscription();
+        // Reuse the intercepted channel, including the API key, for the asynchronous stub.
+        DCBGrpc.newStub(blockingStub.getChannel())
+                .withDeadlineAfter(properties.requestTimeout().toMillis(), TimeUnit.MILLISECONDS)
+                .subscribe(toSubscribeRequest(request), subscription);
+        return subscription;
     }
 
     @Override
@@ -174,25 +186,56 @@ public final class GrpcUmaDbClient implements UmaDbClient, AutoCloseable {
         return new UmaDbClient.ReadResult(events);
     }
 
-    private final class GrpcSubscription implements UmaDbClient.Subscription {
-        private final Iterator<Umadb.SubscribeResponse> responseIterator;
+    private record Delivery(Umadb.SubscribeResponse response, Throwable failure) {}
 
-        private GrpcSubscription(Iterator<Umadb.SubscribeResponse> responseIterator) {
-            this.responseIterator = responseIterator;
+    private final class GrpcSubscription implements UmaDbClient.Subscription,
+            ClientResponseObserver<Umadb.SubscribeRequest, Umadb.SubscribeResponse> {
+        // One requested message plus a possible terminal signal. Never block a gRPC transport thread.
+        private final ArrayBlockingQueue<Delivery> deliveries = new ArrayBlockingQueue<>(2);
+        private ClientCallStreamObserver<Umadb.SubscribeRequest> call;
+
+        @Override
+        public void beforeStart(ClientCallStreamObserver<Umadb.SubscribeRequest> stream) {
+            stream.disableAutoRequestWithInitial(0);
+            call = stream;
+        }
+
+        @Override
+        public void onNext(Umadb.SubscribeResponse response) {
+            deliveries.add(new Delivery(response, null));
+        }
+
+        @Override
+        public void onError(Throwable failure) {
+            deliveries.add(new Delivery(null, failure));
+        }
+
+        @Override
+        public void onCompleted() {
+            deliveries.add(new Delivery(null, null));
         }
 
         @Override
         public UmaDbClient.ReadResult nextBatch() {
-            if (!responseIterator.hasNext()) {
-                return new UmaDbClient.ReadResult(List.of());
+            var delivery = deliveries.poll();
+            if (delivery == null) {
+                call.request(1);
+                try {
+                    delivery = deliveries.take();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw Status.CANCELLED.withCause(interrupted).asRuntimeException();
+                }
             }
-            return toReadResult(responseIterator.next());
+            if (delivery.failure() != null) {
+                throw Status.fromThrowable(delivery.failure()).asRuntimeException();
+            }
+            return delivery.response() == null ? new UmaDbClient.ReadResult(List.of()) : toReadResult(delivery.response());
         }
 
         @Override
         public void close() {
-            // The gRPC blocking subscribe API exposes only an Iterator. The underlying call is
-            // released by gRPC when the iterator completes or when the client channel is closed.
+            call.cancel("UmaDB subscription closed", null);
         }
     }
 

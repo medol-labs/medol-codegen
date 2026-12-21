@@ -61,6 +61,11 @@ class UmaDbAxonEventStorageConfig(private val environment: Environment<% if (typ
         disableAxonServerConfigurationEnhancer()
 
     @Bean
+<% if (typeof tenancyEnabled === 'undefined' || !tenancyEnabled) { -%>
+    fun umaDbTransport() = <%= rootPackage %>.infra.umadb.GrpcUmaDbClient(umaDbProperties())
+
+    @Bean
+<% } -%>
     fun umaDbEventStorageEngineConfigurationEnhancer(): ConfigurationEnhancer =
         object : ConfigurationEnhancer {
             override fun order(): Int = 0
@@ -68,19 +73,20 @@ class UmaDbAxonEventStorageConfig(private val environment: Environment<% if (typ
             override fun enhance(registry: ComponentRegistry) {
                 registry.registerIfNotPresent(
                     EventStorageEngine::class.java,
-                    ComponentBuilder { <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { %>if (tenantProperties.eventStores.isNotEmpty()) tenantStores.router else tenantStores.defaultEngine<% } else { %>UmaDbEventStorageEngine(umaDbProperties())<% } %> },
+                    ComponentBuilder { <% if (typeof tenancyEnabled !== 'undefined' && tenancyEnabled) { %>if (tenantProperties.eventStores.isNotEmpty()) tenantStores.router else tenantStores.defaultEngine<% } else { %>UmaDbEventStorageEngine(umaDbProperties(), umaDbTransport())<% } %> },
                     SearchScope.ALL
                 )
             }
         }
 
     private fun umaDbProperties(): UmaDbEventStorageProperties =
-        UmaDbEventStorageProperties.of(
+        UmaDbEventStorageProperties(
             environment.getRequiredProperty("medol.axon.umadb.target"),
             environment.getProperty("medol.axon.umadb.plaintext", "true").toBoolean(),
             environment.getProperty("medol.axon.umadb.api-key", ""),
             environment.getProperty("medol.axon.umadb.batch-size", "256").toInt(),
-            Duration.parse(environment.getProperty("medol.axon.umadb.request-timeout", "PT10S"))
+            Duration.parse(environment.getProperty("medol.axon.umadb.request-timeout", "PT10S")),
+            environment.getProperty("medol.axon.umadb.subscription-capacity", "512").toInt()
         )
 }
 <% } -%>

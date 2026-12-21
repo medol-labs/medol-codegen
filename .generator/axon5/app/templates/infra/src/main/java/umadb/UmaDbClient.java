@@ -8,12 +8,25 @@ public interface UmaDbClient {
 
     CompletableFuture<ReadResult> read(ReadRequest request);
 
+    // Called by the virtual reader. Cancellation must also unblock a catch-up in progress.
+    default ReadResult readCatchUp(ReadRequest request) throws InterruptedException {
+        var pending = read(request);
+        try {
+            return pending.get();
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            throw interrupted;
+        } catch (java.util.concurrent.ExecutionException failure) {
+            throw new java.util.concurrent.CompletionException(failure.getCause());
+        }
+    }
+
     default CompletableFuture<ReadResult> subscribe(SubscribeRequest request) {
         return CompletableFuture.supplyAsync(() -> {
             try (var subscription = openSubscription(request)) {
                 return subscription.nextBatch();
             }
-        });
+        }, task -> Thread.ofVirtual().name("umadb-one-shot-reader").start(task));
     }
 
     Subscription openSubscription(SubscribeRequest request);

@@ -43,6 +43,9 @@ spring:
     locations: classpath:db/migration
 
 axon:
+  eventhandling:
+    tokenstore:
+      claim-timeout: ${AXON_TOKEN_CLAIM_TIMEOUT:30s}
   update-check:
     disabled: ${AXON_UPDATE_CHECK_DISABLED:false}
   converter:

@@ -1,5 +1,6 @@
 package <%= rootPackage %>
 
+import <%= rootPackage %>.shared.infrastructure.configuration.AxonSegmentMigration
 import org.axonframework.extension.springboot.autoconfig.JpaEventStoreAutoConfiguration
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan
@@ -16,5 +17,9 @@ import org.springframework.scheduling.annotation.EnableScheduling
 class <%= applicationClass %>
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "axon-segments") {
+        AxonSegmentMigration.run(args.drop(1))
+        return
+    }
     runApplication<<%= applicationClass %>>(*args)
 }

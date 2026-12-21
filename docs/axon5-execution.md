@@ -26,6 +26,38 @@ medol:
 
 每个处理器只借用执行器。Axon 停止处理器后由 Spring 销毁池，取消未来的延迟任务和周期任务，所有池共用一个排空期限。超时后向剩余任务发送中断，阻塞操作需要自行响应中断。调度线程池限制并发线程数，队列仍需结合事件积压和 Token 续租延迟监控。调整线程数时同时检查数据库连接占用和慢处理器。
 
+## 分段和 Token 续租
+
+每个应用模块生成 `AxonSegmentPolicy` 和 `AxonSegmentMigration`。策略通过 Spring 模块定制器接入 pooled streaming 处理器，关闭共享线程池时仍然生效。各节点使用相同的策略。以下为默认值，`overrides` 使用完整处理器名称，优先于分类配置。包含点号的名称用 Spring Map 的方括号语法保留原键。
+
+```yaml
+axon:
+  eventhandling:
+    tokenstore:
+      claim-timeout: 30s
+medol:
+  axon:
+    segments:
+      projection: 2
+      automation: 2
+      runtime: 2
+      overrides: {}
+      claim-interval: 5s
+      renewal-threshold: 10s
+      coordinator-renewal: true
+```
+
+分段数允许 1 到 1024 之间的二次幂。`readmodel-` 对应 projection，`automation-` 和 `integration-` 对应 automation，其他处理器使用 runtime。领取检查间隔和续租阈值均至少 1 毫秒。为续租和调度留出余量，Token Store 占用超时须大于两倍续租阈值加领取检查间隔。升级保留了自定义 application.yml 的项目时，请确认已配置占用超时。该值增加会延长异常退出后的接管等待时间。自定义 Token Store 还需核对自身的超时实现。
+
+初始分段数只影响新处理器。对于 PostgreSQL JPA 的 OID 版 token_entry，使用后端 JAR 附带的离线命令。命令读取 Spring 配置文件和环境变量，不启动消费者。用 `SPRING_DATASOURCE_URL` 明确指定 JDBC 地址和目标 schema，设置对应用户名和密码。
+
+1. 备份数据库与大对象。等待进度追平并停止所有相关节点，确认已释放占用。
+2. 执行 `java -jar app.jar axon-segments --processor=NAME` 预览。可用 `--target=N` 指定目标，或将单处理器参数换成 `--all` 处理整个表。共享库优先按名称操作。
+3. 核对数据库、范围和计划，保留预览参数并追加 `--offline --apply=PLAN_ID` 执行。事务内会锁表、重新验证计划、记录变更前的 Token 引用并校验映射。冲突或异常使整批回滚。
+4. 再次预览确认变化数为零，再恢复实例。逆向调整使用当前进度重新规划。保留 `medol_axon_segment_history` 引用的大对象。
+
+只迁移均衡拓扑的 GlobalSequenceTrackingToken 或 ReplayToken。缩容按目标掩码分组，仅合并类型和内容逐字节一致的同组分段。扩容为每个新增子分段复制原进度。若进度不齐，先恢复消费并等待追平，禁止直接清空 Token 表。
+
 ## 配置推理执行
 
 在应用的外部 Spring 配置文件添加以下配置。配置按后端实例生效。

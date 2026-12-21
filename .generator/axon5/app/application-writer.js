@@ -217,7 +217,7 @@ const applicationWriterMethods = {
         require('./document-generation-writer').writeRuntime(this);
         require('./management-writer').writeRuntime(this);
         this._writeEventProcessorConfiguration();
-        for (const name of ['AxonExecutionResources', 'AxonSegmentPolicy', 'AxonSegmentMigration']) {
+        for (const name of ['AxonExecutionResources', 'AxonSegmentPolicy', 'AxonSegmentCapacity', 'AxonSegmentMigration']) {
             this.fs.copyTpl(this.templatePath(`${name}.kt.tpl`),
                 this._rootKotlinPath(`shared/infrastructure/configuration/${name}.kt`),
                 {rootPackage: this.model.rootPackage});
@@ -239,6 +239,9 @@ const applicationWriterMethods = {
             deploymentFrontends: runtime.deploymentFrontends,
             imageTarName: this._imageTarName()
         });
+        this.fs.copyTpl(this.templatePath('AxonSegmentCapacityTest.kt.tpl'),
+            this._rootTestKotlinPath('shared/infrastructure/configuration/AxonSegmentCapacityTest.kt'),
+            {rootPackage: this.model.rootPackage});
         this.fs.copyTpl(this.templatePath('AxonSegmentPolicyTest.kt.tpl'),
             this._rootTestKotlinPath('shared/infrastructure/configuration/AxonSegmentPolicyTest.kt'),
             {rootPackage: this.model.rootPackage});

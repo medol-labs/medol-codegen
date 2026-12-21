@@ -68,6 +68,33 @@ medol:
 
 只迁移均衡拓扑的 GlobalSequenceTrackingToken 或 ReplayToken。缩容按目标掩码分组，仅合并类型和内容逐字节一致的同组分段。扩容为每个新增子分段复制原进度。若进度不齐，先恢复消费并等待追平，禁止直接清空 Token 表。
 
+## 动态分段领取上限
+
+每个 Spring 应用上下文有一个 `AxonSegmentCapacity`。它为 pooled streaming 处理器安装 Axon 的 `MaxSegmentProvider`，按处理器全名查询当前实例允许持有的分段数量。初始快照版本为 0。默认没有条目，保留已有提供器的上限。若已有更低上限，则两者取较小值。后续自定义配置不得覆盖已安装的提供器。
+
+```yaml
+medol:
+  axon:
+    capacity:
+      limits:
+        readmodel-example: 2
+```
+
+启动配置允许 1 到 32767。Axon 5.1.1 在创建 Coordinator 时检查正数。处理器全部启动后，应用内的协调组件可以注入 `AxonSegmentCapacity`，发布取值为 0 到 32767 的完整快照。例如对同一个已启动的处理器执行以下步骤，每步之间等待 Token Store 确认归属。
+
+```kotlin
+capacity.publish(AxonCapacitySnapshot(1L, mapOf("readmodel-example" to 2)))
+// After checking actual ownership, pause this processor on the local node.
+capacity.publish(AxonCapacitySnapshot(2L, mapOf("readmodel-example" to 0)))
+// Resume without recreating the processor.
+capacity.publish(AxonCapacitySnapshot(3L, mapOf("readmodel-example" to 4)))
+```
+
+- 每次发布替换整个映射。遗漏的处理器回到 Axon 原有上限，包括曾在启动配置中出现的名称。若需继续暂停，必须保留显式 0。名称必须与实际注册名完全一致，包括租户后缀等限定信息。
+- 新版本原子替换并返回 `true`。旧版本或同版本同内容重复投递返回 `false`。同版本冲突、负版本、空白名称和非法容量会抛出异常。发布方应在处理器启动完成后使用单调递增版本。版本和快照仅在本进程内有效，重启后从启动配置恢复。
+- 回调读取内存快照。Axon Coordinator 在原生领取周期中释放超额分段、重新领取可用 Token。该过程异步完成，可能需要多个检查周期。通过 `processingStatus()` 以及 Token Store 的实际所有者确认。容量控制不指定分段编号，不重置 Token，不调整分段拓扑。
+- 所有实例的可用容量之和不足时，会有分段暂停消费。计划交接应先为目标实例留出容量，再降低源实例上限。此组件不提供节点发现、集群分配算法、持久计划或外部管理接口。涉及外部副作用的处理器仍需要幂等写入和重试保护。
+
 ## 配置推理执行
 
 在应用的外部 Spring 配置文件添加以下配置。配置按后端实例生效。

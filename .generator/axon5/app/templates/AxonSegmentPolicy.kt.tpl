@@ -56,12 +56,15 @@ data class AxonSegmentPolicy(
 }
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(AxonSegmentPolicy::class, TokenStoreProperties::class)
+@EnableConfigurationProperties(AxonSegmentPolicy::class, AxonCapacitySettings::class, TokenStoreProperties::class)
 class AxonSegmentConfiguration {
     @Bean
-    fun axonSegmentCustomization(policy: AxonSegmentPolicy, store: TokenStoreProperties):
+    fun axonSegmentCapacity(settings: AxonCapacitySettings) = AxonSegmentCapacity(settings)
+
+    @Bean
+    fun axonSegmentCustomization(policy: AxonSegmentPolicy, store: TokenStoreProperties, capacity: AxonSegmentCapacity):
         PooledStreamingEventProcessorModule.Customization {
         policy.validateTimeout(store.claimTimeout)
-        return PooledStreamingEventProcessorModule.Customization { _, processor -> policy.configure(processor) }
+        return PooledStreamingEventProcessorModule.Customization { _, processor -> capacity.install(policy.configure(processor)) }
     }
 }

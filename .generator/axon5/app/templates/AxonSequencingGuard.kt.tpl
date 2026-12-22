@@ -34,7 +34,9 @@ data class AxonSequencingSettings(val mode: Mode = Mode.LEGACY) {
     enum class Mode { LEGACY, VERIFY }
 }
 
-class AxonSequencingGuard(private val settings: AxonSequencingSettings) {
+class AxonSequencingGuard(
+    private val settings: AxonSequencingSettings, private val clustered: Boolean = false
+) {
     enum class Status { VERIFIED, MISSING, MISMATCH, RESERVED, UNMAPPED, UNKNOWN }
     data class Registration(
         val namespace: String, val status: Status, val expected: List<String>, val actual: List<String>,
@@ -68,6 +70,9 @@ class AxonSequencingGuard(private val settings: AxonSequencingSettings) {
         val name = processor.processorName()
         check(processor.errorHandler() === PropagatingErrorHandler.INSTANCE) {
             "Axon processor $name requires PropagatingErrorHandler to prevent Token advancement on failure"
+        }
+        check(!clustered || processor.tokenStore() is RegisteredTokenStore) {
+            "Axon processor $name requires RegisteredTokenStore for cluster admission"
         }
         checked.add(name)
         processor
@@ -120,7 +125,8 @@ class AxonSequencingGuard(private val settings: AxonSequencingSettings) {
 @EnableConfigurationProperties(AxonSequencingSettings::class)
 class AxonSequencingConfiguration {
     @Bean
-    fun axonSequencingGuard(settings: AxonSequencingSettings) = AxonSequencingGuard(settings)
+    fun axonSequencingGuard(settings: AxonSequencingSettings, environment: org.springframework.core.env.Environment) =
+        AxonSequencingGuard(settings, environment.getProperty("medol.axon.cluster.enabled", Boolean::class.java, false))
 
     @Bean
     @Primary

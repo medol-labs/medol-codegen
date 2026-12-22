@@ -25,7 +25,8 @@ data class AxonNodeSettings(
     val joinDelay: Duration = Duration.ofSeconds(10),
     val handoverInterval: Duration = Duration.ofSeconds(5),
     val handoverBatch: Int = 32,
-    val maxPendingReleases: Int = 64
+    val maxPendingReleases: Int = 64,
+    val sequencingEpochs: Map<String, Long> = emptyMap()
 ) {
     fun role(name: String): String = requiredRoles[name] ?: when {
         name.startsWith("readmodel-") -> projectionRole
@@ -35,6 +36,7 @@ data class AxonNodeSettings(
 
     init {
         if (enabled) {
+            require(sequencingEpochs.all { it.key.isNotBlank() && it.value > 0 }) { "Invalid Axon sequencing epoch" }
             require(!joinDelay.isNegative && joinDelay <= Duration.ofDays(1) &&
                 handoverInterval in Duration.ofMillis(1)..Duration.ofDays(1) &&
                 handoverBatch > 0 && maxPendingReleases > 0) { "Invalid Axon allocation timing or limits" }
@@ -64,13 +66,14 @@ data class AxonMember(
 
 /** Independent control transactions. Never join an event handler's transaction or use the Token table. */
 class AxonNodeRegistry(private val dataSource: DataSource, private val settings: AxonNodeSettings) {
+    private val timeout = settings.heartbeatInterval.seconds.coerceAtLeast(1).toInt()
     private val scope = listOf(settings.clusterId, settings.applicationId)
 
     private fun <T> query(sql: String, args: List<Any?>, read: (java.sql.ResultSet) -> T): List<T> =
         dataSource.connection.use { connection ->
             connection.autoCommit = true
             connection.prepareStatement(sql).use { statement ->
-                statement.queryTimeout = settings.heartbeatInterval.seconds.coerceAtLeast(1).toInt()
+                statement.queryTimeout = timeout
                 args.forEachIndexed { i, arg -> statement.setObject(i + 1, arg) }
                 statement.executeQuery().use { rows -> buildList { while (rows.next()) add(read(rows)) } }
             }
@@ -86,6 +89,7 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
             on conflict (cluster_id,application_id,node_id) do update set
               generation=n.generation+1,incarnation_id=excluded.incarnation_id,state='STARTING',
               roles=excluded.roles,weight=excluded.weight,processor_catalog_digest='',processor_catalog=null,allocation_ready_at=null,
+              sequencing_contracts=null,sequencing_incarnation_id=null,
               started_at=clock_timestamp(),heartbeat_at=clock_timestamp(),
               expires_at=clock_timestamp()+? * interval '1 millisecond'
             where n.state='STOPPED' or n.expires_at<=clock_timestamp()
@@ -98,22 +102,77 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         }
     }
 
-    internal fun renew(id: UUID, generation: Long, state: AxonNodeState, catalog: String, processors: String? = null): Boolean {
-        val sql = """
-            update medol_axon_node set state=?,processor_catalog_digest=?,
-                allocation_ready_at=case when ?='READY' then coalesce(allocation_ready_at,clock_timestamp()) end,
-                processor_catalog=coalesce(?,processor_catalog),heartbeat_at=clock_timestamp(),
-                expires_at=clock_timestamp()+? * interval '1 millisecond'
-            where cluster_id=? and application_id=? and node_id=? and incarnation_id=? and generation=?
-              and expires_at>clock_timestamp() and state<>'STOPPED'
-              and (state=? or state='STARTING' or ? in ('DRAINING','STOPPED'))
-            returning generation
-        """
-        require(state != AxonNodeState.EXPIRED)
+    internal fun renew(
+        id: UUID, generation: Long, state: AxonNodeState, catalog: String, processors: String?,
+        contracts: AxonConsumptionContracts, admission: Boolean
+    ): Boolean {
+        require(state != AxonNodeState.EXPIRED && (!admission || state == AxonNodeState.READY))
+        val gated = state == AxonNodeState.READY || state == AxonNodeState.DRAINING
         val ttl = if (state == AxonNodeState.STOPPED) 0L else settings.membershipTimeout.toMillis()
-        return query(sql, listOf(state.name, catalog, state.name, processors, ttl) + scope +
-            listOf(settings.nodeId, id, generation, state.name, state.name)) { it.getLong(1) }.isNotEmpty()
+        return dataSource.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                // Bootstrap only epoch-one LEGACY groups, in deterministic order. A loser
+                // reads the winner's committed contracts in the next READ COMMITTED statement.
+                if (admission) connection.prepareStatement("""
+                    insert into medol_axon_sequencing
+                        (cluster_id,application_id,processor_name,effective_mode,effective_digest,epoch)
+                    select ?,?,key,'LEGACY',value->>'digest',1 from jsonb_each(?::jsonb)
+                    where value->>'mode'='LEGACY' and value->>'epoch'='1'
+                    order by key on conflict do nothing
+                """).use { ps ->
+                    ps.queryTimeout = timeout
+                    ps.setString(1, settings.clusterId)
+                    ps.setString(2, settings.applicationId)
+                    ps.setString(3, contracts.json)
+                    ps.executeUpdate()
+                }
+                val accepted = connection.prepareStatement("""
+                    with expected as (select ?::jsonb as bindings),
+                    matched as materialized (
+                        select s.processor_name from expected e, jsonb_each(e.bindings) p
+                        join medol_axon_sequencing s on s.processor_name=p.key
+                        where s.cluster_id=? and s.application_id=? and not s.blocked
+                          and s.effective_mode=p.value->>'mode' and s.effective_digest=p.value->>'digest'
+                          and s.epoch=(p.value->>'epoch')::bigint
+                        order by s.processor_name for share of s
+                    )
+                    update medol_axon_node set state=?,processor_catalog_digest=?,
+                        sequencing_contracts=case when ? and state='STARTING' then bindings else sequencing_contracts end,
+                        sequencing_incarnation_id=case when ? then incarnation_id else sequencing_incarnation_id end,
+                        allocation_ready_at=case when ?='READY' then coalesce(allocation_ready_at,clock_timestamp()) end,
+                        processor_catalog=coalesce(?,processor_catalog),heartbeat_at=clock_timestamp(),
+                        expires_at=clock_timestamp()+? * interval '1 millisecond'
+                    from expected
+                    where cluster_id=? and application_id=? and node_id=? and incarnation_id=? and generation=?
+                      and expires_at>clock_timestamp() and state<>'STOPPED'
+                      and (state=? or state='STARTING' or ? in ('DRAINING','STOPPED'))
+                      and (not ? or state='STARTING')
+                      and (not ? or ((state='STARTING' or sequencing_contracts=bindings)
+                           and (select count(*) from matched)=?))
+                """).use { ps ->
+                    ps.queryTimeout = timeout
+                    val args = listOf(contracts.json) + scope + listOf(state.name, catalog, gated, gated, state.name, processors, ttl) +
+                        scope + listOf(settings.nodeId, id, generation, state.name, state.name, admission, gated, contracts.names.size)
+                    args.forEachIndexed { i, value -> ps.setObject(i + 1, value) }
+                    ps.executeUpdate() == 1
+                }
+                if (accepted) connection.commit() else connection.rollback()
+                accepted
+            } catch (failure: Exception) {
+                connection.rollback()
+                throw failure
+            }
+        }
     }
+
+    /** Read-only diagnostic view, never used to adopt a new epoch during startup. */
+    fun sequencingPolicies(): Map<String, AxonEffectivePolicy> = query("""
+        select processor_name,effective_mode,effective_digest,epoch,blocked
+        from medol_axon_sequencing where cluster_id=? and application_id=? order by processor_name
+    """, scope) { row ->
+        row.getString(1) to AxonEffectivePolicy(row.getString(2), row.getString(3), row.getLong(4), row.getBoolean(5))
+    }.toMap()
 
     /** Both discovery and actual topology come from one PostgreSQL statement snapshot. */
     internal fun allocationInputs(owner: String): AxonObservation {
@@ -129,6 +188,7 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
                   from medol_axon_node
                  where cluster_id=? and application_id=? and state='READY'
                    and expires_at>statement_timestamp() and processor_catalog is not null
+                   and sequencing_incarnation_id=incarnation_id and sequencing_contracts is not null
             )
             select node_id,incarnation_id,generation,weight,processor_catalog,stable,
                    null::text,null::int,null::int,null::int,null::int from ready
@@ -155,7 +215,8 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
 
     /** EXPIRED is derived, so a crash needs no cleanup job and a stale process cannot revive the row. */
     fun members(): List<AxonMember> = query("""
-        select *, case when state<>'STOPPED' and expires_at<=statement_timestamp() then 'EXPIRED'
+        select *, case when state='READY' and sequencing_incarnation_id is distinct from incarnation_id then 'EXPIRED'
+                       when state<>'STOPPED' and expires_at<=statement_timestamp() then 'EXPIRED'
                        else state end effective_state
         from medol_axon_node where cluster_id=? and application_id=? order by node_id
     """, scope) { row ->

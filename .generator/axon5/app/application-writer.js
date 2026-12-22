@@ -202,6 +202,8 @@ const applicationWriterMethods = {
         this.fs.copy(this.templatePath(catalogMigration), this._destPath(`src/main/resources/db/migration/${catalogMigration}`));
         const readyMigration = 'V2026122203__axon_allocation_ready.sql';
         this.fs.copy(this.templatePath(readyMigration), this._destPath(`src/main/resources/db/migration/${readyMigration}`));
+        const sequencingMigration = 'V2026122204__axon_sequencing.sql';
+        this.fs.copy(this.templatePath(sequencingMigration), this._destPath(`src/main/resources/db/migration/${sequencingMigration}`));
         writeTenantBootstrap(this);
         writeTenantMigrations(this);
         this.fs.copyTpl(this.templatePath('README.md.tpl'), this._destPath('README.md'), {

@@ -433,3 +433,37 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 | UNMAPPED | 已知组无候选策略，保持原有行为，不计入已核验覆盖 |
 
 运行 `cd .generator && npm run test:sequencing-runtime`。B4 在 Spring ApplicationContextRunner 中加载 Axon 自动配置和真实模块构建器，以测试替身提供事件源、TokenStore 和工作单元。覆盖最终吞错扩展、非法配置、测试注解、重复工厂、重定向、默认分组、缺失和重复注册。B3 的带注解处理器只存在于临时工程测试源码，仍用独立的真实 UmaDB 和 JPA TokenStore 验证消费与恢复。两组测试均不改动现有部署和 Token。
+
+## R5-F2-C1 持久化生效策略与消费资格
+
+启用 `medol.axon.cluster.enabled=true` 后，生成的消费节点必须使用受保护的 RegisteredTokenStore。即使关闭分段均衡，节点也只能领取已登记且角色允许的处理组。未启用集群的单机模式继续按原方式运行。共享 Token 表的所有消费者必须启用门禁并使用同一组 cluster-id 和 application-id。
+
+### 持久化边界
+
+Flyway 迁移 `V2026122204__axon_sequencing.sql` 新增以下数据。
+
+| 数据 | 用途 |
+|---|---|
+| medol_axon_sequencing | 按 cluster_id、application_id、processor_name 保存 effective_mode、effective_digest、epoch、blocked |
+| medol_axon_node.sequencing_contracts | 进程首次进入 READY 时确认的各处理组策略快照 |
+| medol_axon_node.sequencing_incarnation_id | 把快照绑定到当前进程 UUID，防止复用逻辑节点时继承旧证明 |
+
+切换代次按处理组独立递增。节点重启只改变进程代次。当前唯一可执行的模式是 LEGACY。生效摘要取 UTF-8 JSON 数组 `["medol-axon-legacy-v1",处理组名,排序后的实际方法签名列表]` 的 SHA-256，保留重复次数。实际方法集合或 JVM 类名改变时需要离线复核。候选键、候选摘要、容量和进程身份变化不会改变 LEGACY 摘要。不同角色的节点只对各自实际消费的组承担校验责任。
+
+### 领取与续租
+
+1. 节点启动时注册 STARTING。Spring 就绪后冻结实际注册、最终错误传播检查通过且角色允许的处理组。目录不匹配或方法身份无法解析时拒绝相应节点进入 READY。建议在上线前使用 B4 的 VERIFY 模式检查缺失组和目录外组。
+2. 首次准入仅允许为缺失的 LEGACY 第 1 代建立基线。在同一事务内按名称排序插入，遇到已有行不覆盖，随后批量加共享锁核验模式、摘要、代次和封锁状态，再更新节点。任何一组失败都会回滚整次准入和新增基线。
+3. READY 与 DRAINING 心跳均核对本机冻结快照、节点登记证明及持久化策略。续租不补建缺失行。明确拒绝后进程进入 EXPIRED。连接或查询异常只能使用上次确认的本地租约，超时后拒绝消费。封锁传播存在心跳窗口，不能假设数据库写入后所有线程立即停止。
+4. 领取、事件处理入口、延长持有和写入 Token 只读本地资格。DRAINING 停止新领取，允许已有任务在有效租约内完成。失效后仍允许释放。已发生的外部副作用需要业务幂等保护。
+5. 使用 `AxonNodeRegistry.sequencingPolicies()` 查看持久化策略和封锁状态，与 `AxonNodeLifecycle.effectivePolicies()` 的本机快照对比。判断当前资格还需检查节点状态和租约。过期进程保留的快照仅供排查。
+
+### 升级与切换限制
+
+迁移会拒绝没有当前进程证明的 READY 写入，包括旧版本的续租。升级前应排空旧节点，隔离不会登记或可能自动重启的旧二进制，备份数据库并核验实际 Token owner。迁移保留历史登记行。旧逻辑节点取得新进程身份时清空证明。不要在仍有旧消费者运行时切换策略。
+
+配置 `medol.axon.cluster.sequencing-epochs` 为处理组名到正整数的映射，未指定时使用 1。该配置只声明本机预期代次，不修改数据库。已有组不允许删除、改名或原地覆盖。必须先封锁，待相应 READY 和 DRAINING 租约结束后，才允许以恰好下一代重新开放。回滚也需要新代次。不能通过重启自动采纳新代次。应用运行账号应禁止清空策略表和绕过触发器。
+
+C1 不包含离线切换工具，不检查 Token 是否追平，也不启用 KEYED 或 SERIAL。数据库触发器只约束登记租约与代次。正式切换仍需停写、排空、确认无 owner、验证共同 Token 边界和历史事件兼容性。
+
+运行 `cd .generator && npm run test:sequencing-runtime`，使用临时 PostgreSQL 16 与 UmaDB 容器。集群测试在同一 JVM 内创建多个独立消费节点，覆盖并发建档、冲突回滚、角色和作用域隔离、封锁、旧证明复用、失效及代次推进。

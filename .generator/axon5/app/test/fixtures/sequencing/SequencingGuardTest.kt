@@ -7,6 +7,7 @@ import org.axonframework.extension.spring.config.EventProcessorDefinition.EventH
 import org.axonframework.extension.spring.config.ProcessorModuleFactory
 import org.axonframework.extension.springboot.autoconfig.EventProcessingAutoConfiguration
 import org.axonframework.messaging.eventhandling.processing.streaming.pooled.PooledStreamingEventProcessorModule
+import org.axonframework.messaging.eventhandling.processing.streaming.token.store.TokenStore
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.*
@@ -58,6 +59,30 @@ class SequencingGuardTest {
             assertEquals(EventSequencing.Mode.LEGACY, entry.effective)
             assertTrue(entry.propagating)
             assertEquals(entry.expected, entry.actual)
+        }
+    }
+
+    @Test fun clusterAcceptsGuardedStoreForActualRegisteredProcessor() {
+        val guarded = RegisteredTokenStore(mock(TokenStore::class.java), mock(AxonNodeLifecycle::class.java))
+        runner.withPropertyValues("medol.axon.cluster.enabled=true").withBean(
+            PooledStreamingEventProcessorModule.Customization::class.java, {
+                PooledStreamingEventProcessorModule.Customization { _, config -> config.tokenStore(guarded) }
+            }
+        ).run { ctx ->
+            configure(ctx.getBean(ProcessorModuleFactory::class.java))
+            val settings = AxonNodeSettings(true, "test", "orders", "node")
+            val contracts = AxonConsumptionContracts.freeze(settings, setOf(name),
+                ctx.getBean(AxonSequencingGuard::class.java).snapshot())
+            assertEquals("LEGACY", contracts.policies.getValue(name).mode)
+            assertNotEquals(EventSequencing.groups.getValue(name).digest, contracts.policies.getValue(name).digest)
+        }
+    }
+
+    @Test fun clusterRejectsUnguardedStore() {
+        runner.withPropertyValues("medol.axon.cluster.enabled=true").run { ctx ->
+            val factory = ctx.getBean(ProcessorModuleFactory::class.java)
+            val failure = assertThrows(IllegalStateException::class.java) { configure(factory) }
+            assertTrue(failure.message.orEmpty().contains("RegisteredTokenStore"))
         }
     }
 

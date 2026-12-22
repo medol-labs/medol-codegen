@@ -16,14 +16,27 @@ data class AxonNodeSettings(
     val weight: Int = 100,
     val heartbeatInterval: Duration = Duration.ofSeconds(5),
     val membershipTimeout: Duration = Duration.ofSeconds(20),
-    val autoReady: Boolean = true
+    val autoReady: Boolean = true,
+    val allocationEnabled: Boolean = false,
+    val projectionRole: String = "consumer",
+    val automationRole: String = "consumer",
+    val runtimeRole: String = "consumer",
+    val requiredRoles: Map<String, String> = emptyMap()
 ) {
+    fun role(name: String): String = requiredRoles[name] ?: when {
+        name.startsWith("readmodel-") -> projectionRole
+        name.startsWith("automation-") || name.startsWith("integration-") -> automationRole
+        else -> runtimeRole
+    }
+
     init {
         if (enabled) {
             val identifier = Regex("[A-Za-z0-9_.:-]{1,128}")
             require(listOf(clusterId, applicationId, nodeId).all(identifier::matches)) {
                 "Axon cluster-id, application-id and node-id are required"
             }
+            require((listOf(projectionRole, automationRole, runtimeRole) + requiredRoles.values).all(identifier::matches)
+                && requiredRoles.keys.none { it.isBlank() }) { "Invalid Axon processor role" }
             require(weight > 0 && roles.isNotEmpty() && roles.all(identifier::matches) &&
                 roles.joinToString(",").length <= 1024) { "Invalid Axon consumer roles or weight" }
             require(heartbeatInterval.toMillis() >= 100 && membershipTimeout <= Duration.ofDays(1) &&
@@ -46,7 +59,7 @@ data class AxonMember(
 class AxonNodeRegistry(private val dataSource: DataSource, private val settings: AxonNodeSettings) {
     private val scope = listOf(settings.clusterId, settings.applicationId)
 
-    private fun <T> query(sql: String, args: List<Any>, read: (java.sql.ResultSet) -> T): List<T> =
+    private fun <T> query(sql: String, args: List<Any?>, read: (java.sql.ResultSet) -> T): List<T> =
         dataSource.connection.use { connection ->
             connection.autoCommit = true
             connection.prepareStatement(sql).use { statement ->
@@ -65,7 +78,7 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
                     clock_timestamp()+? * interval '1 millisecond')
             on conflict (cluster_id,application_id,node_id) do update set
               generation=n.generation+1,incarnation_id=excluded.incarnation_id,state='STARTING',
-              roles=excluded.roles,weight=excluded.weight,processor_catalog_digest='',
+              roles=excluded.roles,weight=excluded.weight,processor_catalog_digest='',processor_catalog=null,
               started_at=clock_timestamp(),heartbeat_at=clock_timestamp(),
               expires_at=clock_timestamp()+? * interval '1 millisecond'
             where n.state='STOPPED' or n.expires_at<=clock_timestamp()
@@ -78,9 +91,10 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         }
     }
 
-    internal fun renew(id: UUID, generation: Long, state: AxonNodeState, catalog: String): Boolean {
+    internal fun renew(id: UUID, generation: Long, state: AxonNodeState, catalog: String, processors: String? = null): Boolean {
         val sql = """
-            update medol_axon_node set state=?,processor_catalog_digest=?,heartbeat_at=clock_timestamp(),
+            update medol_axon_node set state=?,processor_catalog_digest=?,
+                processor_catalog=coalesce(?,processor_catalog),heartbeat_at=clock_timestamp(),
                 expires_at=clock_timestamp()+? * interval '1 millisecond'
             where cluster_id=? and application_id=? and node_id=? and incarnation_id=? and generation=?
               and expires_at>clock_timestamp() and state<>'STOPPED'
@@ -89,8 +103,29 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         """
         require(state != AxonNodeState.EXPIRED)
         val ttl = if (state == AxonNodeState.STOPPED) 0L else settings.membershipTimeout.toMillis()
-        return query(sql, listOf(state.name, catalog, ttl) + scope +
+        return query(sql, listOf(state.name, catalog, processors, ttl) + scope +
             listOf(settings.nodeId, id, generation, state.name, state.name)) { it.getLong(1) }.isNotEmpty()
+    }
+
+    /** Both discovery and actual topology come from one PostgreSQL statement snapshot. */
+    internal fun allocationInputs(): AxonAllocationInputs {
+        val nodes = mutableListOf<AxonCandidate>()
+        val counts = mutableMapOf<String, Int>()
+        query("""
+            select node_id,incarnation_id,generation,weight,processor_catalog,null::text,null::int
+              from medol_axon_node
+             where cluster_id=? and application_id=? and state='READY'
+               and expires_at>statement_timestamp() and processor_catalog is not null
+            union all
+            select null,null,null,null,null,processor_name,count(*)::int
+              from token_entry group by processor_name
+        """, scope) { row ->
+            if (row.getString(1) == null) counts[row.getString(6)] = row.getInt(7)
+            else nodes.add(AxonCandidate(row.getString(1), row.getObject(2, UUID::class.java), row.getLong(3),
+                row.getInt(4), AxonProcessorCatalog.decode(row.getString(5))))
+            Unit
+        }
+        return AxonAllocationInputs(nodes.sortedBy { it.nodeId }, counts)
     }
 
     /** EXPIRED is derived, so a crash needs no cleanup job and a stale process cannot revive the row. */

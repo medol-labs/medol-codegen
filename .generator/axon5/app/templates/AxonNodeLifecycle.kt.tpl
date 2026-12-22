@@ -36,10 +36,11 @@ import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 
 /** Reads never wait for a connection. A lost lease is terminal for this process. */
-class AxonNodeLifecycle(
+class AxonNodeLifecycle @JvmOverloads constructor(
     private val settings: AxonNodeSettings,
     private val registry: AxonNodeRegistry,
-    private val context: ApplicationContext
+    private val context: ApplicationContext,
+    private val capacity: AxonSegmentCapacity = AxonSegmentCapacity(AxonCapacitySettings())
 ) : InitializingBean, DisposableBean {
     val incarnationId: UUID = UUID.randomUUID()
     val tokenOwner = "axon-$incarnationId"
@@ -54,6 +55,15 @@ class AxonNodeLifecycle(
     @Volatile private var lease = Lease(AxonNodeState.STARTING, 0)
     private var started = false
     private var catalog = ""
+    private val allocation = if (settings.allocationEnabled) AxonNodeAllocation(settings, registry, this) else null
+    private var advertisedVersion = -1L
+
+    fun allocationSnapshot(): AxonCapacitySnapshot? = if (eligible()) allocation?.snapshot() else null
+
+    internal fun ceiling(name: String, local: Int): Int {
+        if (allocation == null) return local
+        return minOf(local, allocationSnapshot()?.limits?.get(name) ?: 0)
+    }
 
     internal fun processor(name: String) { processors.add(name) }
 
@@ -91,18 +101,24 @@ class AxonNodeLifecycle(
         if (eligible()) return
         check(started && state() == AxonNodeState.STARTING) { "Axon node cannot become READY from ${state()}" }
         check(transition(AxonNodeState.READY)) { "Axon readiness rejected for generation $generation" }
+        allocation?.start()
     }
 
     private fun transition(target: AxonNodeState): Boolean {
         // Start the local deadline before the round trip, never at receipt of the response.
         val until = System.nanoTime() + settings.membershipTimeout.toNanos()
-        if (state() == AxonNodeState.EXPIRED || !registry.renew(incarnationId, generation, target, catalog) ||
+        val local = capacity.snapshot()
+        val entries = if (allocation != null && target == AxonNodeState.READY && advertisedVersion != local.version)
+            AxonProcessorCatalog.encode(processors, settings, local) else null
+        if (state() == AxonNodeState.EXPIRED || !registry.renew(incarnationId, generation, target, catalog, entries) ||
             state() == AxonNodeState.EXPIRED || System.nanoTime() - until >= 0) {
             lease = Lease(AxonNodeState.EXPIRED, 0)
+            allocation?.stop()
             scheduler.shutdown()
             log.error("Axon node {} generation {} lost its registration", settings.nodeId, generation)
             return false
         }
+        if (entries != null) advertisedVersion = local.version
         lease = Lease(target, until)
         return true
     }
@@ -127,12 +143,14 @@ class AxonNodeLifecycle(
     fun drain() {
         if (state() !in setOf(AxonNodeState.STARTING, AxonNodeState.READY)) return
         lease = lease.copy(state = AxonNodeState.DRAINING)
+        allocation?.stop()
         runCatching { transition(AxonNodeState.DRAINING) }
             .onFailure { log.warn("Axon drain registration failed", it) }
     }
 
     @Synchronized
     override fun destroy() {
+        allocation?.stop()
         scheduler.shutdownNow()
         if (generation == 0L || state() in setOf(AxonNodeState.EXPIRED, AxonNodeState.STOPPED)) return
         lease = lease.copy(state = AxonNodeState.DRAINING)
@@ -148,14 +166,14 @@ internal class RegisteredTokenStore(private val delegate: TokenStore, private va
         UnableToClaimTokenException("Axon consumer is ${node.state()}"))
 
     override fun fetchAvailableSegments(name: String, context: ProcessingContext?) =
-        if (node.eligible()) delegate.fetchAvailableSegments(name, context)
+        if (node.eligible() && node.ceiling(name, 1) > 0) delegate.fetchAvailableSegments(name, context)
         else CompletableFuture.completedFuture(emptyList<Segment>())
 
     override fun fetchToken(name: String, segment: Segment, context: ProcessingContext?) =
-        if (node.eligible()) delegate.fetchToken(name, segment, context) else denied<TrackingToken>()
+        if (node.eligible() && node.ceiling(name, 1) > 0) delegate.fetchToken(name, segment, context) else denied<TrackingToken>()
 
     override fun fetchToken(name: String, segment: Int, context: ProcessingContext?) =
-        if (node.eligible()) delegate.fetchToken(name, segment, context) else denied<TrackingToken>()
+        if (node.eligible() && node.ceiling(name, 1) > 0) delegate.fetchToken(name, segment, context) else denied<TrackingToken>()
 
     override fun storeToken(token: TrackingToken?, name: String, segment: Int, context: ProcessingContext?) =
         if (node.canFinish()) delegate.storeToken(token, name, segment, context) else denied<Void>()
@@ -178,8 +196,8 @@ class AxonNodeConfiguration {
     fun axonNodeRegistry(source: DataSource, settings: AxonNodeSettings) = AxonNodeRegistry(source, settings)
 
     @Bean
-    fun axonNodeLifecycle(settings: AxonNodeSettings, registry: AxonNodeRegistry, context: ApplicationContext) =
-        AxonNodeLifecycle(settings, registry, context)
+    fun axonNodeLifecycle(settings: AxonNodeSettings, registry: AxonNodeRegistry, context: ApplicationContext,
+                          capacity: AxonSegmentCapacity) = AxonNodeLifecycle(settings, registry, context, capacity)
 
     @Bean
     fun tokenStore(factory: EntityManagerFactory, properties: TokenStoreProperties,
@@ -196,7 +214,8 @@ class AxonNodeConfiguration {
             // Construction needs a positive ceiling. STARTING is blocked inside the TokenStore.
             processor.maxSegmentProvider(MaxSegmentProvider { name ->
                 when (node.state()) {
-                    AxonNodeState.STARTING, AxonNodeState.READY -> capacity.getMaxSegments(name)
+                    AxonNodeState.STARTING -> capacity.getMaxSegments(name)
+                    AxonNodeState.READY -> node.ceiling(name, capacity.getMaxSegments(name))
                     else -> 0
                 }
             }).withInterceptor(MessageHandlerInterceptor<EventMessage> { message, context, chain ->

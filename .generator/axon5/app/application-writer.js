@@ -217,13 +217,15 @@ const applicationWriterMethods = {
         require('./document-generation-writer').writeRuntime(this);
         require('./management-writer').writeRuntime(this);
         this._writeEventProcessorConfiguration();
-        for (const name of ['AxonExecutionResources', 'AxonSegmentPolicy', 'AxonSegmentCapacity', 'AxonNodeRegistry', 'AxonNodeLifecycle', 'AxonSegmentMigration']) {
+        for (const name of ['AxonExecutionResources', 'AxonSegmentPolicy', 'AxonSegmentCapacity', 'AxonNodeRegistry', 'AxonNodeLifecycle', 'AxonNodeAllocation', 'AxonSegmentMigration']) {
             this.fs.copyTpl(this.templatePath(`${name}.kt.tpl`),
                 this._rootKotlinPath(`shared/infrastructure/configuration/${name}.kt`),
                 {rootPackage: this.model.rootPackage});
         }
         const nodeMigration = 'V2026122201__axon_node.sql';
         this.fs.copy(this.templatePath(nodeMigration), this._destPath(`src/main/resources/db/migration/${nodeMigration}`));
+        const catalogMigration = 'V2026122202__axon_processor_catalog.sql';
+        this.fs.copy(this.templatePath(catalogMigration), this._destPath(`src/main/resources/db/migration/${catalogMigration}`));
         writeTenantBootstrap(this);
         writeTenantMigrations(this);
         this.fs.copyTpl(this.templatePath('README.md.tpl'), this._destPath('README.md'), {
@@ -241,6 +243,9 @@ const applicationWriterMethods = {
             deploymentFrontends: runtime.deploymentFrontends,
             imageTarName: this._imageTarName()
         });
+        this.fs.copyTpl(this.templatePath('AxonNodeAllocationTest.kt.tpl'),
+            this._rootTestKotlinPath('shared/infrastructure/configuration/AxonNodeAllocationTest.kt'),
+            {rootPackage: this.model.rootPackage});
         this.fs.copyTpl(this.templatePath('AxonNodeLifecycleTest.kt.tpl'),
             this._rootTestKotlinPath('shared/infrastructure/configuration/AxonNodeLifecycleTest.kt'),
             {rootPackage: this.model.rootPackage});

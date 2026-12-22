@@ -12,8 +12,14 @@ import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.support.JdbcTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import tech.medo.ai.runtime.api.InferenceServiceClass as Tier
+import org.springframework.transaction.event.TransactionalEventListener
+import tech.medo.ai.runtime.core.inference.BATCH_SIGNAL
+import tech.medo.ai.runtime.core.inference.INTERACTIVE_SIGNAL
+import tech.medo.ai.runtime.core.inference.SUBMIT_SIGNAL
+import tech.medo.ai.runtime.core.inference.CONTROL_SIGNAL
 import tech.medo.ai.runtime.core.inference.InferenceQueueStore
 import tech.medo.ai.runtime.core.inference.InferenceSql
+import <%= rootPackage %>.shared.infrastructure.configuration.RuntimeObservations
 import java.sql.ResultSet
 
 private class SpringInferenceSql(private val jdbc: JdbcTemplate) : InferenceSql {
@@ -37,11 +43,27 @@ private class SpringInferenceSql(private val jdbc: JdbcTemplate) : InferenceSql 
 @Component
 @Namespace("model-inference-queue")
 @DisallowReplay
-class InferenceQueue(jdbc: JdbcTemplate, events: ApplicationEventPublisher) :
+class InferenceQueue(jdbc: JdbcTemplate, private val timings: RuntimeObservations = RuntimeObservations(null, "local"),
+                     events: ApplicationEventPublisher) :
     InferenceQueueStore(SpringInferenceSql(jdbc), { events.publishEvent(WorkAvailable(it)) }, tiered = <%= serviceClasses %>) {
+    // The execution runtime receives the same local hint after commit, or immediately without a transaction.
+    @TransactionalEventListener(fallbackExecution = true)
+    fun observeSignal(event: WorkAvailable) {
+        val lane = when (event.key) {
+            BATCH_SIGNAL -> "BATCH"
+            INTERACTIVE_SIGNAL -> "INTERACTIVE"
+            SUBMIT_SIGNAL -> "SUBMIT"
+            CONTROL_SIGNAL -> "CONTROL"
+            else -> return
+        }
+        timings.signal(lane, event.publishedAtNanos)
+    }
+
     @EventHandler
     fun on(e: InferenceDispatchQueuedEvent) =
-        dispatch(e.taskId, e.attemptId<% if (serviceClasses) { %>, Tier.valueOf(e.serviceClass.name)<% } %>)
+        timings.stage("enqueue", <% if (serviceClasses) { %>e.serviceClass.name<% } else { %>"BATCH"<% } %>, e.attemptId) {
+            dispatch(e.taskId, e.attemptId<% if (serviceClasses) { %>, Tier.valueOf(e.serviceClass.name)<% } %>)
+        }
 
     @EventHandler
     fun on(e: InferenceCancellationQueuedEvent) = cancel(e.taskId, e.attemptId, e.queuedAt.toString())

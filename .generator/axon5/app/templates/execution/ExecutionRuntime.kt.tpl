@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+enum class ExecutionTrigger { POLL, SIGNAL, DEADLINE, CONTINUATION }
+
 enum class DispatchMode { QUEUED, IMMEDIATE }
 
 data class ExecutionProfile(
@@ -24,7 +26,9 @@ data class ExecutionProfile(
 data class ExecutionProperties(var profiles: Map<String, ExecutionProfile> = emptyMap())
 
 // A hint only. Durable work and receipts stay in the source's store.
-data class WorkAvailable(val key: String)
+data class WorkAvailable(val key: String) {
+    val publishedAtNanos = System.nanoTime()
+}
 
 fun interface ExecutionSource {
     fun lanes(): List<ExecutionLane<*>>
@@ -34,7 +38,7 @@ class ExecutionLane<W : Any>(
     val signals: Set<String>,
     val profile: String,
     val pollMs: Long,
-    private val claim: () -> W?,
+    private val claim: (ExecutionTrigger) -> W?,
     private val process: (W) -> Unit,
     private val defer: (W, Exception) -> Unit,
     private val batchSize: Int = 16,
@@ -48,9 +52,9 @@ class ExecutionLane<W : Any>(
 
     // Both paths acquire a lease from the same store. The adapter decides
     // whether a recovered lease permits sending, reconciliation or receipt replay.
-    internal fun drain(): Boolean {
+    internal fun drain(trigger: ExecutionTrigger): Boolean {
         repeat(batchSize) {
-            val work = claim() ?: return false
+            val work = claim(trigger) ?: return false
             try {
                 process(work)
             } catch (ex: Exception) {
@@ -129,17 +133,17 @@ class ExecutionRuntime(
 
         fun start() {
             repeat(profile.concurrency) {
-                pool.scheduleWithFixedDelay({ runBatch() }, 0, profile.pollMs ?: lane.pollMs, TimeUnit.MILLISECONDS)
+                pool.scheduleWithFixedDelay({ runBatch(ExecutionTrigger.POLL) }, 0, profile.pollMs ?: lane.pollMs, TimeUnit.MILLISECONDS)
             }
         }
 
-        fun wake() {
+        fun wake(trigger: ExecutionTrigger = ExecutionTrigger.SIGNAL) {
             if (profile.dispatch != DispatchMode.IMMEDIATE || pool.isShutdown) return
             val slot = pending.firstOrNull { it.compareAndSet(false, true) } ?: return
             try {
                 pool.execute {
                     slot.set(false)
-                    runBatch()
+                    runBatch(trigger)
                 }
             } catch (_: RejectedExecutionException) {
                 slot.set(false) // Shutdown raced with commit. The next scan will recover the work.
@@ -161,14 +165,14 @@ class ExecutionRuntime(
                     dueAt = Long.MAX_VALUE
                     timer = null
                 }
-                runBatch()
+                runBatch(ExecutionTrigger.DEADLINE)
             }, (at - System.currentTimeMillis()).coerceAtLeast(1L), TimeUnit.MILLISECONDS)
         }
 
-        private fun runBatch() {
+        private fun runBatch(trigger: ExecutionTrigger) {
             if (pool.isShutdown) return
             try {
-                if (lane.drain()) wake()
+                if (lane.drain(trigger)) wake(ExecutionTrigger.CONTINUATION)
                 else if (profile.dispatch == DispatchMode.IMMEDIATE) lane.nextDueMs?.invoke()?.let { schedule(it) }
             } catch (ex: Exception) {
                 // Never cancel future fixed-delay scans on transient store failures.

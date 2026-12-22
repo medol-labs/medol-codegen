@@ -330,3 +330,23 @@ REPEATED_UNARY 选择 Invoke，NATIVE_STREAM 选择 Stream。目录解析版本�
 - 到期事件阻止继续使用租约。分配器在验证实际资源已回收后发送 ReclaimStreamAllocation，再由控制端发送 ConfirmSessionReleased。正常停止则依次使用 ReleaseStreamAllocation 和 ConfirmStreamAllocationReleased。未获得资源的申请可提交 RejectStreamAllocation。
 - RecordStreamCheckpoint 只用于恢复边界。RecordStreamingMetrics 接收低频汇总窗口，时延单位为毫秒。两个命令都校验当前输入代次。实时运行时仍需在接收帧和结果时检查资源持有者及截止时间。
 - 在同部署的 ModelIntegration 和 ModelStreamingInference 样例中运行 `./mvnw '-Dtest=StreamingBindingFlowTest,StreamLeasesTest' test`，覆盖过期扫描、旧版本续租、检查点、统计窗口和释放顺序。
+
+## R5-F1 事件与推理观测
+
+默认启用本地 Micrometer 记录，沿用已有的 OTLP 导出设置。设置 `MEDOL_OBSERVABILITY_RUNTIME_ENABLED=false` 可关闭这组记录，无需修改 Axon 执行器、事件日志或分段策略。节点取 `medol.axon.cluster.node-id`，空值使用 local，多副本应配置不同节点名。指标不会开启新的 HTTP 端点。
+
+| 指标 | 除 node 外的标签 | 口径 |
+|---|---|---|
+| medol.axon.event.hits | processor, segment | Pooled streaming 拦截器入口次数，分段来自当前 ProcessingContext 的 Segment.RESOURCE_KEY，缺失记 unknown |
+| medol.axon.event.age | processor, segment | 事件时间戳至处理入口，包含回放、积压和时钟偏移，跳过负值 |
+| medol.axon.event.handle | processor, segment, result | 从处理入口到消息流成功或失败，包含同步异常，不含后续事务提交 |
+| medol.inference.signal | lane | WorkAvailable 发布至本进程提交后监听器。没有事务时使用即时回调，计数不等于实际唤醒次数 |
+| medol.inference.claim | lane, trigger, result | 每次领取调用的耗时，结果为 claimed、empty 或 error，empty 包含当前不可领取的情况 |
+| medol.inference.dispatch.to.claim | tier | 匹配的 submit 尝试从领域 queuedAt 到领取返回后的时间，含派发消费及重试等待，排除状态检查耗时 |
+| medol.inference.stage | tier, stage, result | enqueue、process、inspect、prepare、admit、provider.submit/observe/cancel、receipt、record、release、defer、reroute、reschedule |
+
+除 hits 为 Counter 外，其余均为 Timer。按相同时间窗口比较 count 和 totalTime 增量，按处理器和节点聚合后再计算均值。耗时使用单调时钟，跨进程时间差依赖系统时钟同步。事件命中包含重试，代表处理调用数。process 覆盖领取后的处理，内部各阶段与其重叠。success 代表方法正常返回，absent 代表返回空值，rejected 代表返回 false，error 代表抛出异常。Provider 返回业务失败回执也可能是一次成功调用。
+
+trigger 表示启动本批扫描的来源，POLL 为定时扫描，SIGNAL 为本地提示，DEADLINE 为到期计时器，CONTINUATION 为上批满载后的继续扫描。领取节点和入队节点可不同。每次领取只调用一次原队列，采样不增加 SQL。
+
+需要串联单次尝试时，可在各节点统一设置 `MEDOL_OBSERVABILITY_RUNTIME_ATTEMPT_SAMPLE_RATE` 为 0 至 1 的概率，默认 0。按 attempt UUID 稳定采样的 INFO 日志包含该 UUID、节点、阶段、结果及纳秒耗时。仅在受控日志环境启用。指标标签不包含业务 ID、异常详情、输入或输出。信号只按通道聚合，不能与某次领取一一对应。

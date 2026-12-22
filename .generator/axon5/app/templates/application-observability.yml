@@ -2,6 +2,10 @@
 medol:
   observability:
     enabled: ${MEDOL_OBSERVABILITY_ENABLED:false}
+    # Local Micrometer recording is independent of OTLP export. Sampled logs include attempt UUIDs.
+    runtime:
+      enabled: ${MEDOL_OBSERVABILITY_RUNTIME_ENABLED:true}
+      attempt-sample-rate: ${MEDOL_OBSERVABILITY_RUNTIME_ATTEMPT_SAMPLE_RATE:0}
     # Use a Pod UID or another unique ID in multi-host deployments.
     instance-id: ${OTEL_SERVICE_INSTANCE_ID:${HOSTNAME:local}-${spring.application.name}-${server.port:8080}}
 management:

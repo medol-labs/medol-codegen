@@ -29,6 +29,7 @@ import <%= rootPackage %>.shared.infrastructure.execution.ExecutionLane
 import <%= rootPackage %>.shared.infrastructure.execution.ExecutionSource
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Component
+import <%= rootPackage %>.shared.infrastructure.configuration.RuntimeObservations
 import java.time.ZoneOffset
 import java.util.UUID
 <% if (integrated) { -%>
@@ -93,6 +94,7 @@ class InferenceObservationHints(private val gateway: CommandGateway, private val
 @org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("\${medol.inference.worker-enabled:\${spring.flyway.enabled:true}}")
 class InferenceWorker(private val queue: InferenceQueue, private val gateway: CommandGateway,
                       private val providers: List<InferenceProvider>,
+                      private val timings: RuntimeObservations,
                       @Value("\${medol.inference.poll-ms:1000}") private val pollMs: Long,
                       @Value("\${medol.inference.execution.submit:default}") private val submit: String,
                       @Value("\${medol.inference.execution.control:default}") private val control: String,
@@ -114,30 +116,63 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
     private val schedule = InferenceSchedule(submit, control<% if (serviceClasses) { %>,
         InferencePool(batch, InferenceLimits(batchRate, batchCapacity), ObservationCadence(batchInitial, batchMax)),
         InferencePool(interactive, InferenceLimits(interactiveRate, interactiveCapacity), ObservationCadence(interactiveInitial, interactiveMax))<% } %>)
-    private val engine = InferenceEngine(queue, schedule) { action, attempt, ex ->
+    private fun <T> timed(w: InferenceWork, stage: String, block: () -> T) =
+        timings.stage(stage, w.serviceClass.name, w.attempt, block)
+
+    private val observedQueue = object : AttemptQueue by queue {
+        override fun begin(w: InferenceWork, timeout: Long, limits: InferenceLimits) =
+            timed(w, "admit") { queue.begin(w, timeout, limits) }
+        override fun save(w: InferenceWork, receipt: String) =
+            timed(w, "receipt") { queue.save(w, receipt) }
+        override fun release(w: InferenceWork, action: String, delay: Long) =
+            timed(w, "release") { queue.release(w, action, delay) }
+        override fun defer(w: InferenceWork) = timed(w, "defer") { queue.defer(w) }
+        override fun reroute(w: InferenceWork, tier: InferenceServiceClass) =
+            timed(w, "reroute") { queue.reroute(w, tier) }
+        override fun observeLater(w: InferenceWork, delayMs: Long) =
+            timed(w, "reschedule") { queue.observeLater(w, delayMs) }
+    }
+
+    private val engine = InferenceEngine(observedQueue, schedule) { action, attempt, ex ->
         log.warn("Inference {} unresolved attempt={} error={}", action, attempt, ex.javaClass.simpleName)
     }
 
     override fun lanes() = schedule.lanes().map { spec ->
         ExecutionLane(spec.signals, spec.profile, pollMs,
-            { queue.claim(lane = spec.lane, limits = spec.limits) },
-            { work -> engine.process(work, spec.limits, inspect(work)) },
+            { trigger -> timings.claim(spec.lane.name, trigger.name, InferenceWork::attempt) {
+                queue.claim(lane = spec.lane, limits = spec.limits)
+            } },
+            { work ->
+                val claimedAt = System.currentTimeMillis()
+                timed(work, "process") {
+                    val adapter = timed(work, "inspect") { inspect(work, claimedAt) }
+                    engine.process(work, spec.limits, adapter)
+                }
+            },
             { work, ex ->
                 log.warn("Inference work deferred task={} attempt={} lane={} error={}",
                     work.task, work.attempt, spec.lane, ex.javaClass.simpleName)
-                queue.defer(work)
+                observedQueue.defer(work)
             }<% if (serviceClasses) { %>, nextDueMs = if (spec.lane == InferenceLane.CONTROL) queue::nextObservationMs else null<% } %>)
     }
 
-    private fun inspect(work: InferenceWork): AttemptAdapter? {
+    private fun inspect(work: InferenceWork, claimedAt: Long): AttemptAdapter? {
         val inspected = gateway.send(InspectInference(work.task)).resultMessage.join().payload() as InferenceSnapshot
         val state = inspected.state.attempt() ?: return null
+        if (work.action == "submit" && state.phase == InferencePhase.SUBMITTING &&
+            state.request.attempt.attemptId == work.attempt) {
+            inspected.state.queuedAt?.let {
+                timings.queued(work.serviceClass.name, it.toInstant(ZoneOffset.UTC), claimedAt, work.attempt)
+            }
+        }
         return object : AttemptAdapter {
             override val snapshot = state
             override val outputSchema = requireNotNull(inspected.outputSchema)
             override fun prepare(action: AttemptAction, timeoutSeconds: Long) =
-                prepareCall(inspected, snapshot.request, action, timeoutSeconds)
-            override fun record(outcome: InferenceOutcome) = recordOutcome(work, snapshot.phase, outcome)
+                timed(work, "prepare") { prepareCall(inspected, snapshot.request, action, timeoutSeconds) }
+                    ?.let { call -> PreparedInference { timed(work, "provider." + action.name.lowercase()) { call.invoke() } } }
+            override fun record(outcome: InferenceOutcome) =
+                timed(work, "record") { recordOutcome(work, snapshot.phase, outcome) }
         }
     }
 

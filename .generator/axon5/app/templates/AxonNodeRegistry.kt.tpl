@@ -21,7 +21,11 @@ data class AxonNodeSettings(
     val projectionRole: String = "consumer",
     val automationRole: String = "consumer",
     val runtimeRole: String = "consumer",
-    val requiredRoles: Map<String, String> = emptyMap()
+    val requiredRoles: Map<String, String> = emptyMap(),
+    val joinDelay: Duration = Duration.ofSeconds(10),
+    val handoverInterval: Duration = Duration.ofSeconds(5),
+    val handoverBatch: Int = 32,
+    val maxPendingReleases: Int = 64
 ) {
     fun role(name: String): String = requiredRoles[name] ?: when {
         name.startsWith("readmodel-") -> projectionRole
@@ -31,6 +35,9 @@ data class AxonNodeSettings(
 
     init {
         if (enabled) {
+            require(!joinDelay.isNegative && joinDelay <= Duration.ofDays(1) &&
+                handoverInterval in Duration.ofMillis(1)..Duration.ofDays(1) &&
+                handoverBatch > 0 && maxPendingReleases > 0) { "Invalid Axon allocation timing or limits" }
             val identifier = Regex("[A-Za-z0-9_.:-]{1,128}")
             require(listOf(clusterId, applicationId, nodeId).all(identifier::matches)) {
                 "Axon cluster-id, application-id and node-id are required"
@@ -78,7 +85,7 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
                     clock_timestamp()+? * interval '1 millisecond')
             on conflict (cluster_id,application_id,node_id) do update set
               generation=n.generation+1,incarnation_id=excluded.incarnation_id,state='STARTING',
-              roles=excluded.roles,weight=excluded.weight,processor_catalog_digest='',processor_catalog=null,
+              roles=excluded.roles,weight=excluded.weight,processor_catalog_digest='',processor_catalog=null,allocation_ready_at=null,
               started_at=clock_timestamp(),heartbeat_at=clock_timestamp(),
               expires_at=clock_timestamp()+? * interval '1 millisecond'
             where n.state='STOPPED' or n.expires_at<=clock_timestamp()
@@ -94,6 +101,7 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
     internal fun renew(id: UUID, generation: Long, state: AxonNodeState, catalog: String, processors: String? = null): Boolean {
         val sql = """
             update medol_axon_node set state=?,processor_catalog_digest=?,
+                allocation_ready_at=case when ?='READY' then coalesce(allocation_ready_at,clock_timestamp()) end,
                 processor_catalog=coalesce(?,processor_catalog),heartbeat_at=clock_timestamp(),
                 expires_at=clock_timestamp()+? * interval '1 millisecond'
             where cluster_id=? and application_id=? and node_id=? and incarnation_id=? and generation=?
@@ -103,29 +111,46 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         """
         require(state != AxonNodeState.EXPIRED)
         val ttl = if (state == AxonNodeState.STOPPED) 0L else settings.membershipTimeout.toMillis()
-        return query(sql, listOf(state.name, catalog, processors, ttl) + scope +
+        return query(sql, listOf(state.name, catalog, state.name, processors, ttl) + scope +
             listOf(settings.nodeId, id, generation, state.name, state.name)) { it.getLong(1) }.isNotEmpty()
     }
 
     /** Both discovery and actual topology come from one PostgreSQL statement snapshot. */
-    internal fun allocationInputs(): AxonAllocationInputs {
+    internal fun allocationInputs(owner: String): AxonObservation {
         val nodes = mutableListOf<AxonCandidate>()
         val counts = mutableMapOf<String, Int>()
+        val owned = mutableMapOf<String, Int>()
+        var free = 0
+        var unknown = 0
         query("""
-            select node_id,incarnation_id,generation,weight,processor_catalog,null::text,null::int
-              from medol_axon_node
-             where cluster_id=? and application_id=? and state='READY'
-               and expires_at>statement_timestamp() and processor_catalog is not null
+            with ready as (
+                select node_id,incarnation_id,generation,weight,processor_catalog,
+                       allocation_ready_at + ? * interval '1 millisecond' <= statement_timestamp() as stable
+                  from medol_axon_node
+                 where cluster_id=? and application_id=? and state='READY'
+                   and expires_at>statement_timestamp() and processor_catalog is not null
+            )
+            select node_id,incarnation_id,generation,weight,processor_catalog,stable,
+                   null::text,null::int,null::int,null::int,null::int from ready
             union all
-            select null,null,null,null,null,processor_name,count(*)::int
-              from token_entry group by processor_name
-        """, scope) { row ->
-            if (row.getString(1) == null) counts[row.getString(6)] = row.getInt(7)
-            else nodes.add(AxonCandidate(row.getString(1), row.getObject(2, UUID::class.java), row.getLong(3),
-                row.getInt(4), AxonProcessorCatalog.decode(row.getString(5))))
+            select null,null,null,null,null,null,t.processor_name,count(*)::int,
+                   count(*) filter(where t.owner=?)::int,
+                   count(*) filter(where t.owner is null)::int,
+                   count(*) filter(where t.owner is not null and r.node_id is null)::int
+              from token_entry t left join ready r on t.owner='axon-' || r.incarnation_id::text
+             group by t.processor_name
+        """, listOf(settings.joinDelay.toMillis()) + scope + owner) { row ->
+            if (row.getString(1) == null) {
+                val name = row.getString(7)
+                counts[name] = row.getInt(8)
+                owned[name] = row.getInt(9)
+                free += row.getInt(10)
+                unknown += row.getInt(11)
+            } else nodes.add(AxonCandidate(row.getString(1), row.getObject(2, UUID::class.java), row.getLong(3),
+                row.getInt(4), AxonProcessorCatalog.decode(row.getString(5)), row.getBoolean(6)))
             Unit
         }
-        return AxonAllocationInputs(nodes.sortedBy { it.nodeId }, counts)
+        return AxonObservation(nodes.sortedBy { it.nodeId }, counts, owned, free, unknown)
     }
 
     /** EXPIRED is derived, so a crash needs no cleanup job and a stale process cannot revive the row. */

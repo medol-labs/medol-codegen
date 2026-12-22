@@ -58,6 +58,9 @@ class AxonNodeLifecycle @JvmOverloads constructor(
     private val allocation = if (settings.allocationEnabled) AxonNodeAllocation(settings, registry, this) else null
     private var advertisedVersion = -1L
 
+    fun allocationStatus(): AxonBalanceStatus? = allocation?.status()
+    fun allocationFailures(): Long = allocation?.failures ?: 0
+
     fun allocationSnapshot(): AxonCapacitySnapshot? = if (eligible()) allocation?.snapshot() else null
 
     internal fun ceiling(name: String, local: Int): Int {
@@ -197,7 +200,15 @@ class AxonNodeConfiguration {
 
     @Bean
     fun axonNodeLifecycle(settings: AxonNodeSettings, registry: AxonNodeRegistry, context: ApplicationContext,
-                          capacity: AxonSegmentCapacity) = AxonNodeLifecycle(settings, registry, context, capacity)
+                          capacity: AxonSegmentCapacity,
+                          metrics: org.springframework.beans.factory.ObjectProvider<AxonBalanceMetrics>) =
+        AxonNodeLifecycle(settings, registry, context, capacity).also { node ->
+            metrics.ifAvailable { it.node = node }
+        }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "medol.axon.cluster", name = ["allocation-enabled"], havingValue = "true")
+    fun axonBalanceMetrics() = AxonBalanceMetrics()
 
     @Bean
     fun tokenStore(factory: EntityManagerFactory, properties: TokenStoreProperties,

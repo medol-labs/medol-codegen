@@ -23,7 +23,8 @@ internal object AxonProcessorCatalog {
 }
 
 internal data class AxonCandidate(
-    val nodeId: String, val incarnation: UUID, val generation: Long, val weight: Int, val limits: Map<String, Int>
+    val nodeId: String, val incarnation: UUID, val generation: Long, val weight: Int, val limits: Map<String, Int>,
+    val stable: Boolean = true
 )
 
 internal data class AxonAllocationInputs(val members: List<AxonCandidate>, val segments: Map<String, Int>)
@@ -75,9 +76,10 @@ internal class AxonNodeAllocation(
     private val worker = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "axon-node-allocation").apply { isDaemon = true }
     }
-    private data class Plan(val until: Long, val snapshot: AxonCapacitySnapshot)
-    @Volatile private var plan: Plan? = null
-    private var previous: AxonAllocationInputs? = null
+    private val balance = AxonBalanceController(settings)
+    @Volatile private var published: AxonBalanceStatus? = null
+    @Volatile var failures: Long = 0
+        private set
 
     fun start() {
         worker.scheduleWithFixedDelay(::refresh, 0, settings.heartbeatInterval.toMillis(), TimeUnit.MILLISECONDS)
@@ -85,33 +87,38 @@ internal class AxonNodeAllocation(
 
     fun stop() { worker.shutdownNow() }
 
-    fun snapshot(): AxonCapacitySnapshot? = plan?.takeIf { System.nanoTime() - it.until < 0 }?.snapshot
+    fun status(): AxonBalanceStatus? = published
+    fun snapshot(): AxonCapacitySnapshot? = published?.takeIf { it.valid() }?.applied
 
     private fun refresh() {
         if (!node.eligible()) return
-        val until = System.nanoTime() + settings.membershipTimeout.toNanos()
+        val started = System.nanoTime()
         try {
-            val input = registry.allocationInputs()
-            if (!node.eligible() || input.members.none {
+            val observation = registry.allocationInputs(node.tokenOwner)
+            if (!node.eligible() || observation.members.none {
                     it.nodeId == settings.nodeId && it.generation == node.generation && it.incarnation == node.incarnationId
                 }) {
-                plan = null
-                previous = null
+                published = null
+                balance.invalidate()
                 return
             }
-            val last = plan
-            if (last != null && input == previous) {
-                plan = last.copy(until = until)
-                return
-            }
-            val result = AxonSegmentAllocator.distribute(input)
-            val next = AxonCapacitySnapshot((last?.snapshot?.version ?: 0L) + 1, result.limits.getValue(settings.nodeId))
-            if (result.unassigned.isNotEmpty()) log.warn("Axon segments without capacity: {}", result.unassigned)
-            log.info("Axon allocation {}: {} ready nodes, {} local segments", next.version, input.members.size,
-                next.limits.values.sum())
-            previous = input
-            plan = Plan(until, next)
+            val now = System.nanoTime()
+            check(now - started < settings.membershipTimeout.toNanos()) { "Expired Axon observation" }
+            val last = published
+            if (last != null && !last.valid(now)) balance.invalidate()
+            val next = balance.update(observation, started, now)
+            published = next
+            failures = 0
+            if (next.unassigned.isNotEmpty() && next.readyNodes == next.stableNodes &&
+                (last?.unassigned != next.unassigned || last.stableNodes != next.stableNodes))
+                log.warn("Axon segments without capacity: {}", next.unassigned)
+            if (last?.applied?.version != next.applied.version || last.failures > 0)
+                log.info("Axon allocation {}: stable={}, target={}, applied={}, owned={}, pending={}, free={}",
+                    next.applied.version, next.stableNodes, next.targetTotal, next.appliedTotal, next.ownedTotal,
+                    next.pending, next.free)
         } catch (failure: Exception) {
+            failures++
+            published = published?.copy(failures = failures)
             if (node.eligible()) log.warn("Axon allocation refresh failed, keeping the previous deadline", failure)
         }
     }

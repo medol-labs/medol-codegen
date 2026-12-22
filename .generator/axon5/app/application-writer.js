@@ -196,6 +196,11 @@ const applicationWriterMethods = {
                 this._rootKotlinPath(`shared/infrastructure/configuration/${name}.kt`),
                 {rootPackage: this.model.rootPackage});
         }
+        this.fs.copyTpl(this.templatePath('AxonSequencingMigration.kt.tpl'),
+            this._rootKotlinPath('shared/infrastructure/configuration/AxonSequencingMigration.kt'),
+            {rootPackage: this.model.rootPackage, tenancyEnabled: Boolean(this.model.tenancy)});
+        const historyMigration = 'V2026122205__axon_sequencing_history.sql';
+        this.fs.copy(this.templatePath(historyMigration), this._destPath(`src/main/resources/db/migration/${historyMigration}`));
         const nodeMigration = 'V2026122201__axon_node.sql';
         this.fs.copy(this.templatePath(nodeMigration), this._destPath(`src/main/resources/db/migration/${nodeMigration}`));
         const catalogMigration = 'V2026122202__axon_processor_catalog.sql';

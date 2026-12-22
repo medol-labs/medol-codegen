@@ -1,0 +1,21 @@
+create table medol_axon_sequencing_history (
+    plan_id varchar(64) primary key,
+    cluster_id varchar(128) not null,
+    application_id varchar(128) not null,
+    processor_name text not null,
+    previous_epoch bigint not null,
+    previous_mode varchar(16) not null,
+    previous_digest varchar(64) not null,
+    next_epoch bigint not null check (next_epoch = previous_epoch + 1),
+    next_mode varchar(16) not null,
+    next_digest varchar(64) not null,
+    segment_count integer not null check (segment_count > 0),
+    token_position bigint not null,
+    token_snapshot varchar(64) not null,
+    source_fingerprint varchar(64) not null,
+    catalog_hash varchar(64) not null,
+    rollback_of varchar(64) unique references medol_axon_sequencing_history(plan_id),
+    changed_at timestamptz not null default clock_timestamp(),
+    changed_by text not null default current_user,
+    unique (cluster_id, application_id, processor_name, next_epoch)
+);

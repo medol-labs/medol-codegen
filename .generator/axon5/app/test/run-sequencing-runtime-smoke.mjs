@@ -41,7 +41,7 @@ const annotated = source.slice(0, source.indexOf('interface ')) + source.slice(s
 const tests = path.join(root, 'src/test/kotlin');
 mkdirSync(tests, {recursive: true});
 writeFileSync(path.join(tests, 'ProbeProjector.kt'), annotated);
-for (const name of ['SequencingRuntimeTest.kt', 'SequencingGuardTest.kt', 'SequencingClusterTest.kt']) {
+for (const name of ['SequencingRuntimeTest.kt', 'SequencingGuardTest.kt', 'SequencingClusterTest.kt', 'SequencingMigrationTest.kt']) {
     copyFileSync(path.join(fixture, name), path.join(tests, name));
 }
 
@@ -56,7 +56,7 @@ try {
     docker('exec', postgres, 'sh', '-c', 'for i in $(seq 1 60); do pg_isready -h 127.0.0.1 -U postgres && exit 0; sleep 1; done; exit 1');
     const target = docker('port', container, '50051/tcp');
     if (!/^127\.0\.0\.1:\d+$/.test(target)) throw new Error('Expected a loopback-only UmaDB fixture');
-    execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', '-Dtest=SequencingRuntimeTest,SequencingGuardTest,SequencingClusterTest,AxonNodeLifecycleTest,AxonNodeAllocationTest,AxonNodeBalanceTest',
+    execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', '-Dtest=SequencingRuntimeTest,SequencingGuardTest,SequencingClusterTest,SequencingMigrationTest,AxonNodeLifecycleTest,AxonNodeAllocationTest,AxonNodeBalanceTest',
         `-Dc1.database=jdbc:postgresql://${database}/postgres`,
         '-Dkotlin.compiler.daemon=false', `-Db3.target=${target}`, 'test'], {cwd: root, stdio: 'inherit', timeout: 300000});
 } finally {

@@ -467,3 +467,52 @@ Flyway 迁移 `V2026122204__axon_sequencing.sql` 新增以下数据。
 C1 不包含离线切换工具，不检查 Token 是否追平，也不启用 KEYED 或 SERIAL。数据库触发器只约束登记租约与代次。正式切换仍需停写、排空、确认无 owner、验证共同 Token 边界和历史事件兼容性。
 
 运行 `cd .generator && npm run test:sequencing-runtime`，使用临时 PostgreSQL 16 与 UmaDB 容器。集群测试在同一 JVM 内创建多个独立消费节点，覆盖并发建档、冲突回滚、角色和作用域隔离、封锁、旧证明复用、失效及代次推进。
+
+## R5-F2-C2 离线顺序策略切换与回滚
+
+`axon-sequencing` 在生成应用的 main 入口读取 Spring 配置，直接连接 PostgreSQL 和 UmaDB，完成后退出。它不启动 Spring 容器、消费线程、定时任务或 Flyway。先应用 `V2026122205__axon_sequencing_history.sql` 和之前的迁移。
+
+**上线限制**　C2 只变更持久化生效契约。当前 B4/C1 消费者只执行 LEGACY，会拒绝已切到 KEYED 或 SERIAL 的组。请在隔离库演练，直到目标消费者能够绑定对应方法策略、摘要和代次，并通过历史载荷及混合版本验收后，再在生产库执行切换。切换与回滚都需要维护窗口。
+
+### 维护前提
+
+1. 使用启用了集群登记的非租户应用、单一 UmaDB 事件源和 PostgreSQL JPA TokenStore。核对实际数据库、schema、集群、应用、事件源及生成目录。每次操作一个处理组，仅支持从已登记的 LEGACY 迁移到该组唯一的生成候选。预检和应用使用同一制品、配置及数据库身份。
+2. 停止所有写入来源，包括外部生产者、定时任务、补偿和在途异步副作用。先让旧消费者追平，再排空并停止该集群和应用的所有节点，隔离旧进程自动重启。备份数据库、Token 大对象和事件库。维护期间保持停写，直到完成新版本准入核验。PostgreSQL 表锁无法阻止 UmaDB 写入，提交前的再次读取也无法排除最后一次读取与提交之间的外部写入。
+3. 所有节点登记必须已停止或过期，含 STARTING 和 DRAINING。每个分段均须无 owner，分段数量须与配置一致，编号连续，mask 为数量减一。禁止同期重分段。
+4. 仅接受非空事件库及 Axon 的 GlobalSequenceTrackingToken。检查 PostgreSQL OID 大对象中的严格 JSON，唯一字段 globalIndex 必须是整数，且每段都等于 UmaDB 最末事件位置加一，与生成存储引擎写入的跟踪位置一致。回放、合并、带洞、未知、空、落后、超前和无法解码的 Token 都会阻止切换。业务处理完成不一定代表所有分段已保存同一位置。预检失败时保留当前策略，禁止手动拉齐 Token。
+
+### 预检和执行
+
+以下示例假设应用配置已指向隔离库，GROUP 为候选模式为 KEYED 的实际处理组。串行候选对应 `--target=SERIAL`。命令行不接受任意目标摘要。先只读预检，核对输出的作用域、处理组、位置、分段数、前后模式、摘要和代次。将输出的 plan 值保存为 SWITCH_PLAN。
+
+```sh
+java -jar app.jar axon-sequencing --processor="$GROUP" --target=KEYED
+java -jar app.jar axon-sequencing --processor="$GROUP" --target=KEYED \
+  --offline --apply="$SWITCH_PLAN"
+```
+
+计划 ID 绑定数据库身份、生成目录、当前策略行版本、目标策略、分段快照及事件末尾指纹。执行时以 NOWAIT 方式锁定登记表、策略表、历史表和 Token 表，锁冲突立即退出。锁粒度是整张表，维护前也应协调共享这些表的其他应用。重新计算计划并核对审批值后，在一个事务内封锁、推进一代、解除封锁、写入历史，再核对 Token 和事件源。发生变化时回滚整个事务。命令不会修改 Token 或大对象。
+
+### 回滚和提交结果核对
+
+回滚引用原切换计划，先完成同样的停写、追平、停机及备份。预检额外核对原切换的目录、当前代次、分段数和原始边界处的 UmaDB 事件指纹。若切换后已有新事件，所有分段必须追至新的共同边界。将预检返回的新 plan 值保存为 ROLLBACK_PLAN。
+
+```sh
+java -jar app.jar axon-sequencing --processor="$GROUP" --rollback="$SWITCH_PLAN"
+java -jar app.jar axon-sequencing --processor="$GROUP" --rollback="$SWITCH_PLAN" \
+  --offline --apply="$ROLLBACK_PLAN"
+```
+
+回滚以新代次恢复原 LEGACY 摘要，保留最新进度。按最终 next_epoch 更新所有相关实例的 `medol.axon.cluster.sequencing-epochs`，核验准入和运行时实际方法策略后再恢复写入。
+
+若连接在提交时中断，按计划 ID 查询历史并核对当前策略行。历史已存在且当前行与该次结果一致时，勿重复执行。当前行已推进到更高代次时，先核查后续变更。历史缺失时重新预检。
+
+```sql
+select h.plan_id, h.rollback_of, h.changed_at, h.changed_by, h.token_position,
+       h.next_mode, h.next_digest, h.next_epoch, s.effective_mode, s.effective_digest, s.epoch, s.blocked
+from medol_axon_sequencing_history h
+join medol_axon_sequencing s using (cluster_id, application_id, processor_name)
+where h.plan_id = :plan_id;
+```
+
+`cd .generator && npm run test:sequencing-runtime` 使用临时 PostgreSQL 和 UmaDB 验证生成命令入口、审批失效、锁冲突、异常 Token、末尾变化、切换和跨新边界回滚。迁移测试通过 Axon Jackson2Converter 构造 PostgreSQL Token 行，独立的 B3 测试覆盖真实处理器消费。

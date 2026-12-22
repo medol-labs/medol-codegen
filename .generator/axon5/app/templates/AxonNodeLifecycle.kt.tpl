@@ -46,6 +46,11 @@ internal class AxonConsumptionContracts private constructor(val policies: Map<St
         private val mapper = com.fasterxml.jackson.databind.ObjectMapper()
         val empty = AxonConsumptionContracts(emptyMap())
 
+        fun legacyDigest(name: String, methods: List<String>): String {
+            val bytes = mapper.writeValueAsBytes(listOf("medol-axon-legacy-v1", name, methods.sorted()))
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        }
+
         fun freeze(
             settings: AxonNodeSettings, processors: Set<String>, registrations: List<AxonSequencingGuard.Registration>
         ): AxonConsumptionContracts {
@@ -57,8 +62,7 @@ internal class AxonConsumptionContracts private constructor(val policies: Map<St
                         AxonSequencingGuard.Status.UNKNOWN) && entry.effective.name == "LEGACY") {
                     "Axon sequencing cannot admit $name with status ${entry.status}"
                 }
-                val bytes = mapper.writeValueAsBytes(listOf("medol-axon-legacy-v1", name, entry.actual.sorted()))
-                val digest = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+                val digest = legacyDigest(name, entry.actual)
                 AxonEffectivePolicy(entry.effective.name, digest, settings.sequencingEpochs[name] ?: 1L)
             }
             return AxonConsumptionContracts(java.util.Collections.unmodifiableMap(policies))

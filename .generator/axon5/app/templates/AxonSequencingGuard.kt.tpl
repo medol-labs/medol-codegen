@@ -51,7 +51,7 @@ class AxonSequencingGuard(
     @Volatile private var registrations = emptyList<Registration>()
     fun snapshot() = registrations.map { it.copy(propagating = it.namespace in checked) }
 
-    private val expected = run {
+    internal val expected = run {
         val bytes = checkNotNull(javaClass.getResourceAsStream("/medol/axon-sequencing.json")) {
             "Missing Axon sequencing catalog"
         }.use { it.readBytes() }

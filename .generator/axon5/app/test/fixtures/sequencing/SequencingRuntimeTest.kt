@@ -5,7 +5,6 @@ import org.axonframework.conversion.jackson2.Jackson2Converter
 import org.axonframework.eventsourcing.eventstore.*
 import org.axonframework.eventsourcing.eventstore.inmemory.InMemoryEventStorageEngine
 import org.axonframework.messaging.core.*
-import org.axonframework.messaging.core.annotation.ClasspathHandlerDefinition
 import org.axonframework.messaging.core.annotation.ClasspathParameterResolverFactory
 import org.axonframework.messaging.core.unitofwork.SimpleUnitOfWorkFactory
 import org.axonframework.messaging.eventhandling.*
@@ -27,7 +26,12 @@ import org.junit.jupiter.api.Test
 import tech.medo.infra.umadb.*
 import tech.medo.orders.events.OrderRecordedEvent
 import tech.medo.orders.progress.OrderProgressReadModelProjectionUpdater
-import tech.medo.orders.progress.ProbeProjector as OrderProgressReadModelProjector
+import tech.medo.orders.progress.OrderProgressReadModelProjector
+import tech.medo.orders.progress.SerialProgressReadModelProjectionUpdater
+import tech.medo.orders.progress.SerialProgressReadModelProjector
+import org.axonframework.extension.spring.config.annotation.HandlerDefinitionFactoryBean
+import tech.medo.shared.infrastructure.configuration.AxonSequencingGuard
+import tech.medo.shared.infrastructure.configuration.AxonSequencingSettings
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.*
@@ -43,19 +47,50 @@ class SequencingRuntimeTest {
             calls.add(event)
         }
     })
+    private val name = "readmodel-order-progress"
+    private val guard = AxonSequencingGuard(
+        AxonSequencingSettings(AxonSequencingSettings.Mode.BOUND, mapOf(name to "a".repeat(64))), true)
+    private val definition = HandlerDefinitionFactoryBean(emptyList(), listOf(guard.bindings)).apply {
+        setBeanClassLoader(handler.javaClass.classLoader)
+    }.getObject()
     private val component = AnnotatedEventHandlingComponent(handler,
         ClasspathParameterResolverFactory.forClass(handler.javaClass),
-        ClasspathHandlerDefinition.forClass(handler.javaClass), resolver,
+        definition, resolver,
         DelegatingEventConverter(Jackson2Converter(ObjectMapper().findAndRegisterModules())))
 
     private fun message(payload: Any, metadata: Map<String,String> = emptyMap()) =
         GenericEventMessage(type, payload, metadata)
+
+    @Test fun serialPolicyUsesAConstantAcrossKeys() {
+        val serial = "readmodel-serial-progress"
+        val binding = AxonSequencingGuard(
+            AxonSequencingSettings(AxonSequencingSettings.Mode.BOUND, mapOf(serial to "b".repeat(64))), true)
+        val projector = SerialProgressReadModelProjector(object : SerialProgressReadModelProjectionUpdater {
+            override fun update(event: OrderRecordedEvent, message: EventMessage) = Unit
+        })
+        val definitions = HandlerDefinitionFactoryBean(emptyList(), listOf(binding.bindings)).apply {
+            setBeanClassLoader(projector.javaClass.classLoader)
+        }.getObject()
+        val serialComponent = AnnotatedEventHandlingComponent(projector,
+            ClasspathParameterResolverFactory.forClass(projector.javaClass), definitions, resolver,
+            DelegatingEventConverter(Jackson2Converter(ObjectMapper().findAndRegisterModules())))
+        val ctx = PooledStreamingEventProcessorConfiguration(EventProcessorConfiguration("probe", null))
+            .schedulingProcessingContextProvider().get()
+        for (id in listOf(UUID(0,2), UUID(0,3))) {
+            val event = message(OrderRecordedEvent(id, "serial"))
+            check(serialComponent.sequenceIdentifierFor(event, ctx) == "medol:serial:v1")
+            check(component.sequenceIdentifierFor(event, ctx) == id)
+        }
+        check(binding.bindings.complete(binding.expected.getValue(serial)))
+        check(!binding.bindings.complete(binding.expected.getValue(name)))
+    }
 
     @Test fun methodPolicy() {
         val id = UUID(3, 27)
         val ctx = PooledStreamingEventProcessorConfiguration(EventProcessorConfiguration("probe", null)).schedulingProcessingContextProvider().get()
         val event = message(OrderRecordedEvent(id, "ok"))
         val key = component.sequenceIdentifierFor(event, ctx)
+        check(guard.bindings.complete(guard.expected.getValue(name)))
         check(key == id) { "wrong sequence identifier: ${key.javaClass}" }
         check((0..3).count { Segment(it, 3).matches(key) } == 1)
         val future = GenericEventMessage(MessageType(type.qualifiedName(), "99.0.0"), event.payload())

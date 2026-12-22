@@ -73,28 +73,39 @@ object AxonSequencingMigration {
     private fun Connection.bind(sql: String, values: List<Any?>): PreparedStatement =
         prepareStatement(sql).apply { values.forEachIndexed { i, value -> setObject(i + 1, value) } }
 
-    private fun tokens(db: Connection, name: String, count: Int, boundary: Boundary): String {
+    internal fun verifyResume(db: Connection, name: String, cutover: AxonCutover, timeout: Int) {
+        tokens(db, name, cutover.segments, Boundary(cutover.position, cutover.source), timeout)
+    }
+
+    private fun tokens(db: Connection, name: String, count: Int, boundary: Boundary, resumeTimeout: Int? = null): String {
         AxonSegmentPolicy.validateCount(count)
         val proof = mutableListOf<List<Any>>()
         db.bind("""
             select segment,mask,owner,token_type,token::text,lo_get(token),timestamp,xmin::text
             from token_entry where processor_name=? order by segment
         """, listOf(name)).use { query ->
+            if (resumeTimeout != null) query.queryTimeout = resumeTimeout
             query.executeQuery().use { row ->
                 while (row.next()) {
                     val id = row.getInt(1)
                     check(!row.wasNull() && id == proof.size && row.getInt(2) == count - 1 && !row.wasNull()) {
                         "Invalid segment topology for $name"
                     }
-                    check(row.getString(3) == null) { "Claimed segment $name/$id" }
+                    check(resumeTimeout != null || row.getString(3) == null) { "Claimed segment $name/$id" }
                     check(row.getString(4) == GlobalSequenceTrackingToken::class.java.name) {
                         "Unsupported, replaying or missing Token at $name/$id"
                     }
                     val bytes = checkNotNull(row.getBytes(6)) { "Missing Token at $name/$id" }
                     val tree = mapper.readTree(bytes)
                     val index = tree.path("globalIndex")
-                    check(tree.isObject && tree.size() == 1 && index.isIntegralNumber && index.canConvertToLong() &&
-                        index.longValue() == boundary.position) { "Unsafe Token at $name/$id, required ${boundary.position}" }
+                    check(tree.isObject && tree.size() == 1 && index.isIntegralNumber && index.canConvertToLong()) {
+                        "Invalid global Token at $name/$id"
+                    }
+                    val position = index.longValue()
+                    // Running peers may already have advanced after the offline switch.
+                    check(if (resumeTimeout == null) position == boundary.position else position >= boundary.position) {
+                        "Unsafe Token at $name/$id, boundary ${boundary.position}"
+                    }
                     proof.add(listOf(id, count - 1, row.getString(5), hash(bytes), row.getString(7), row.getString(8)))
                 }
             }

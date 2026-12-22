@@ -64,7 +64,7 @@ data class AxonMember(
     val startedAt: Instant, val heartbeatAt: Instant, val expiresAt: Instant
 )
 
-/** Independent control transactions. Never join an event handler's transaction or use the Token table. */
+/** Independent control transactions. Never join an event handler's transaction or modify the Token table. */
 class AxonNodeRegistry(private val dataSource: DataSource, private val settings: AxonNodeSettings) {
     private val timeout = settings.heartbeatInterval.seconds.coerceAtLeast(1).toInt()
     private val scope = listOf(settings.clusterId, settings.applicationId)
@@ -102,6 +102,32 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         }
     }
 
+    internal fun cutover(name: String, plan: String, epoch: Long): AxonCutover =
+        checkNotNull(query("""
+            select segment_count,token_position,source_fingerprint,catalog_hash,previous_digest
+            from medol_axon_sequencing_history
+            where cluster_id=? and application_id=? and processor_name=? and plan_id=? and next_epoch=?
+              and previous_mode='LEGACY' and rollback_of is null
+        """, scope + listOf(name, plan, epoch)) { row ->
+            AxonCutover(plan, row.getInt(1), row.getLong(2), row.getString(3), row.getString(4), row.getString(5))
+        }.singleOrNull()) { "No matching sequencing cutover for $name at epoch $epoch" }
+
+    // Recheck the same immutable plan in the lease transaction, including during drain.
+    private val cutoverMatch = """
+        and (s.effective_mode='LEGACY' or exists (
+            select 1 from medol_axon_sequencing_history h
+            where h.plan_id=p.value->'cutover'->>'plan' and h.cluster_id=s.cluster_id
+              and h.application_id=s.application_id and h.processor_name=s.processor_name
+              and h.next_epoch=s.epoch and h.next_mode=s.effective_mode and h.next_digest=s.effective_digest
+              and h.previous_mode='LEGACY' and h.rollback_of is null
+              and h.previous_digest=p.value->'cutover'->>'previousDigest'
+              and h.catalog_hash=p.value->'cutover'->>'catalog'
+              and h.source_fingerprint=p.value->'cutover'->>'source'
+              and h.token_position=(p.value->'cutover'->>'position')::bigint
+              and h.segment_count=(p.value->'cutover'->>'segments')::int
+        ))
+    """
+
     internal fun renew(
         id: UUID, generation: Long, state: AxonNodeState, catalog: String, processors: String?,
         contracts: AxonConsumptionContracts, admission: Boolean
@@ -112,6 +138,9 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         return dataSource.connection.use { connection ->
             connection.autoCommit = false
             try {
+                if (admission) contracts.policies.forEach { (name, policy) ->
+                    policy.cutover?.let { AxonSequencingMigration.verifyResume(connection, name, it, timeout) }
+                }
                 // Bootstrap only epoch-one LEGACY groups, in deterministic order. A loser
                 // reads the winner's committed contracts in the next READ COMMITTED statement.
                 if (admission) connection.prepareStatement("""
@@ -135,6 +164,7 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
                         where s.cluster_id=? and s.application_id=? and not s.blocked
                           and s.effective_mode=p.value->>'mode' and s.effective_digest=p.value->>'digest'
                           and s.epoch=(p.value->>'epoch')::bigint
+                          ${if (contracts.policies.values.any { it.cutover != null }) cutoverMatch else "and s.effective_mode='LEGACY'"}
                         order by s.processor_name for share of s
                     )
                     update medol_axon_node set state=?,processor_catalog_digest=?,

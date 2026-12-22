@@ -16,6 +16,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.test.util.ReflectionTestUtils
 import tech.medo.orders.progress.OrderProgressReadModelProjector
 import tech.medo.orders.progress.ProbeProjector
+import tech.medo.orders.progress.SerialProgressReadModelProjector
 import tech.medo.shared.infrastructure.configuration.*
 import tech.medo.shared.infrastructure.configuration.AxonSequencingGuard.Status
 import tech.medo.shared.infrastructure.sequencing.EventSequencing
@@ -39,16 +40,18 @@ class SequencingGuardTest {
 
     // Exercise the actual Axon 5.1.1 builder including Spring and ordered extensions without starting consumers.
     private fun configure(factory: ProcessorModuleFactory) {
-        val module = factory.buildProcessorModules(setOf(bean())).single()
-        val builder = ReflectionTestUtils.getField(module, "customizedProcessorConfigurationBuilder") as ComponentBuilder<*>
-        val config = mock(Configuration::class.java) { invocation ->
-            val type = invocation.arguments.firstOrNull() as? Class<*>
-            if (invocation.method.name == "getOptionalComponent" && type != null &&
-                type.simpleName in setOf("StreamableEventSource", "TokenStore", "UnitOfWorkFactory")) {
-                java.util.Optional.of(mock(type))
-            } else RETURNS_DEFAULTS.answer(invocation)
+        val modules = factory.buildProcessorModules(setOf(bean(), bean(SerialProgressReadModelProjector::class.java)))
+        for (module in modules) {
+            val builder = ReflectionTestUtils.getField(module, "customizedProcessorConfigurationBuilder") as ComponentBuilder<*>
+            val config = mock(Configuration::class.java) { invocation ->
+                val type = invocation.arguments.firstOrNull() as? Class<*>
+                if (invocation.method.name == "getOptionalComponent" && type != null &&
+                    type.simpleName in setOf("StreamableEventSource", "TokenStore", "UnitOfWorkFactory")) {
+                    java.util.Optional.of(mock(type))
+                } else RETURNS_DEFAULTS.answer(invocation)
+            }
+            builder.build(config)
         }
-        builder.build(config)
     }
 
     @Test fun strictRegistrationAndPropagation() {
@@ -127,7 +130,7 @@ class SequencingGuardTest {
     @Test fun fallbackNamespaceAndDuplicateFactory() {
         base.run { ctx ->
             configure(ctx.getBean(ProcessorModuleFactory::class.java))
-            assertEquals(Status.VERIFIED, ctx.getBean(AxonSequencingGuard::class.java).snapshot().single().status)
+            assertEquals(Status.VERIFIED, ctx.getBean(AxonSequencingGuard::class.java).snapshot().single { it.namespace == name }.status)
         }
         base.withBean("otherFactory", ProcessorModuleFactory::class.java, { ProcessorModuleFactory { emptySet() } })
             .run { ctx ->
@@ -135,8 +138,32 @@ class SequencingGuardTest {
             }
     }
 
+    @Test fun plansRequireClusterAndCompleteMethodCoverage() {
+        val plan = "a".repeat(64)
+        for (options in listOf(
+            listOf("mode=BOUND"), listOf("plans.$name=$plan"), listOf("mode=BOUND","plans.$name=$plan")
+        )) {
+            runner.withPropertyValues(*options.map { "medol.axon.sequencing.$it" }.toTypedArray())
+                .run { assertNotNull(it.startupFailure) }
+        }
+        val settings = AxonSequencingSettings(AxonSequencingSettings.Mode.BOUND, mapOf(name to plan))
+        for (plans in listOf(mapOf("unknown" to plan), mapOf(name to "bad"))) {
+            assertThrows(IllegalArgumentException::class.java) { AxonSequencingGuard(settings.copy(plans = plans), true) }
+        }
+        val guard = AxonSequencingGuard(settings, true)
+        assertThrows(IllegalStateException::class.java) { guard.verify(emptyMap()) }
+        assertThrows(IllegalStateException::class.java) { guard.verify(mapOf(bean() to name, bean() to "unexpected")) }
+        guard.verify(mapOf(bean() to name))
+        val registration = guard.snapshot().single { it.namespace == name }
+        assertFalse(registration.bound)
+        assertThrows(IllegalStateException::class.java) {
+            AxonConsumptionContracts.freeze(AxonNodeSettings(true,"lab","orders","missing"), setOf(name),
+                listOf(registration.copy(propagating = true)))
+        }
+    }
+
     @Test fun registrationDrift() {
-        for (mode in AxonSequencingSettings.Mode.entries) {
+        for (mode in listOf(AxonSequencingSettings.Mode.LEGACY, AxonSequencingSettings.Mode.VERIFY)) {
             val guard = AxonSequencingGuard(AxonSequencingSettings(mode))
             for ((routes, status) in listOf(
                 emptyMap<EventHandlerDescriptor, String>() to Status.MISSING,

@@ -2,6 +2,8 @@ package tech.medo.shared.infrastructure.configuration
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.time.Duration
+import org.axonframework.eventsourcing.eventstore.*
+import org.axonframework.messaging.eventhandling.*
 import java.time.Instant
 import java.util.UUID
 import org.axonframework.conversion.jackson2.Jackson2Converter
@@ -34,8 +36,7 @@ class SequencingMigrationTest {
             val resource = "/db/migration/V202612220${i+1}__axon_$suffix.sql"
             db.execute(checkNotNull(javaClass.getResourceAsStream(resource)).bufferedReader().use { it.readText() })
         }
-        db.execute("""create table token_entry(processor_name text,segment integer,mask integer,owner text,
-            token_type text, token oid,timestamp text, primary key(processor_name,segment))""")
+        db.execute(checkNotNull(javaClass.getResourceAsStream("/db/migration/V1__baseline.sql")).bufferedReader().use { it.readText() })
     }
 
     @AfterAll fun close() = client.close()
@@ -58,8 +59,99 @@ class SequencingMigrationTest {
         db.update("insert into medol_axon_sequencing values ('lab','orders',?,'LEGACY',?,1,false)", name, digest)
         append()
         val position = boundary().position
-        for (id in 0..1) db.update("insert into token_entry values (?,?,1,null,?,lo_from_bytea(0,?),'t')",
+        for (id in 0..1) db.update("insert into token_entry(processor_name,segment,mask,owner,token_type,token,timestamp) values (?,?,1,null,?,lo_from_bytea(0,?),'2026-01-01T00:00:00.000Z')",
             name, id, GlobalSequenceTrackingToken::class.java.name, payload(position))
+    }
+
+    // Run a second JVM on the legacy path with the same epoch: mode and digest must still fence it.
+    private fun rejectLegacyConsumer(args: Array<String>) {
+        val legacy = args.filterNot { it.startsWith("--medol.axon.sequencing.") || it.startsWith("--medol.axon.cluster.node-id=") }
+        val log = java.nio.file.Files.createTempFile("axon-legacy-", ".log")
+        val classpath = System.getProperty("surefire.test.class.path").split(java.io.File.pathSeparator)
+        val old = System.getenv("C3_LEGACY_CLASSES")
+        val childClasspath = if (old.isNullOrBlank()) classpath else {
+            check(java.io.File(old, "tech/medo/ApplicationKt.class").isFile)
+            listOf(old) + classpath.filter { it.endsWith(".jar") }
+        }
+        val process = ProcessBuilder(listOf(System.getProperty("java.home") + "/bin/java", "-cp",
+            childClasspath.joinToString(java.io.File.pathSeparator), "tech.medo.ApplicationKt") +
+            legacy + listOf("--medol.axon.cluster.node-id=old", "--medol.axon.sequencing.mode=LEGACY",
+                "--spring.jpa.hibernate.ddl-auto=none")).redirectErrorStream(true).redirectOutput(log.toFile()).start()
+        try {
+            check(process.waitFor(45, java.util.concurrent.TimeUnit.SECONDS)) { "Legacy JVM continued running. See $log" }
+            check(process.exitValue() != 0 && java.nio.file.Files.readString(log).contains("Axon readiness rejected")) {
+                "Expected legacy admission rejection. See $log"
+            }
+            val old = registry.members().single { it.nodeId == "old" }
+            assertNotEquals(AxonNodeState.READY, old.state)
+            assertEquals(0, db.queryForObject("select count(*) from token_entry where owner=?", Int::class.java,
+                "axon-${old.incarnationId}"))
+            java.nio.file.Files.delete(log)
+        } finally {
+            if (process.isAlive) process.destroyForcibly().waitFor()
+        }
+    }
+
+    @Test fun rejectsWrongPlanEpochAndRewoundTokens() {
+        val plan = change()
+        change(plan)
+        assertThrows(IllegalStateException::class.java) { registry.cutover(name, plan, 1) }
+        assertThrows(IllegalStateException::class.java) { registry.cutover(name, "1".repeat(64), 2) }
+        val proof = registry.cutover(name, plan, 2)
+        db.update("update token_entry set token=lo_from_bytea(0,?) where segment=1", payload(proof.position - 1))
+        source.connection.use { db ->
+            db.autoCommit = false
+            assertThrows(IllegalStateException::class.java) { migration.verifyResume(db, name, proof, 3) }
+            db.rollback()
+        }
+    }
+
+    @Test fun boundApplicationConsumesOnlyAfterCutover() {
+        val plan = change()
+        change(plan)
+        val serial = "readmodel-serial-progress"
+        db.update("insert into token_entry select ?,segment,mask,owner,timestamp,token_type,token from token_entry", serial)
+        val args = arrayOf("--spring.datasource.url=$url?currentSchema=c2", "--spring.datasource.username=postgres",
+            "--spring.datasource.password=sequencing-test", "--spring.flyway.enabled=false",
+            "--spring.docker.compose.enabled=false", "--server.port=0", "--medol.axon.umadb.target=$endpoint",
+            "--medol.axon.cluster.enabled=true", "--medol.axon.cluster.cluster-id=lab",
+            "--medol.axon.cluster.application-id=orders", "--medol.axon.cluster.node-id=worker",
+            "--medol.axon.cluster.sequencing-epochs.$name=2", "--medol.axon.sequencing.mode=BOUND",
+            "--medol.axon.sequencing.plans.$name=$plan", "--medol.axon.segments.claim-interval=PT0.2S",
+            "--axon.update-check.disabled=true")
+        org.springframework.boot.SpringApplication.run(tech.medo.MedolApplicationApplication::class.java, *args).use { ctx ->
+            val node = ctx.getBean(AxonNodeLifecycle::class.java)
+            assertTrue(node.eligible())
+            assertEquals("LEGACY", node.effectivePolicies().getValue(serial).mode)
+            assertEquals(plan, node.effectivePolicies().getValue(name).cutover?.plan)
+            assertTrue(ctx.getBean(AxonSequencingGuard::class.java).snapshot().single { it.namespace == name }.bound)
+            val store = ctx.getBean(org.axonframework.messaging.eventhandling.processing.streaming.token.store.TokenStore::class.java)
+            assertTrue(store.initializeTokenSegments(name, 2, null, null).isCompletedExceptionally)
+            assertTrue(store.deleteToken(name, 0, null).isCompletedExceptionally)
+            rejectLegacyConsumer(args)
+            assertTrue(node.eligible())
+            val repo = ctx.getBean(tech.medo.orders.progress.OrderProgressReadModelRepository::class.java)
+            val id = UUID.randomUUID()
+            val event = tech.medo.orders.events.OrderRecordedEvent(id, "after-switch")
+            val type = org.axonframework.messaging.core.annotation.AnnotationMessageTypeResolver()
+                .resolve(event.javaClass).orElseThrow()
+            val message = org.axonframework.messaging.eventhandling.GenericEventMessage(type, event)
+            val engine = UmaDbEventStorageEngine(UmaDbEventStorageProperties(endpoint, true, "", 8, Duration.ofSeconds(5)), client)
+            @Suppress("UNCHECKED_CAST")
+            val tx = engine.appendEvents(AppendCondition.none(), null, listOf(GenericTaggedEventMessage(message, emptySet())))
+                .join() as EventStorageEngine.AppendTransaction<Any>
+            tx.afterCommit(tx.commit().join()).join()
+            val deadline = System.nanoTime() + Duration.ofSeconds(12).toNanos()
+            while (repo.findProjectionById(id) == null) {
+                check(System.nanoTime() < deadline) { "No post-cutover projection" }
+                Thread.sleep(100)
+            }
+            node.heartbeat()
+            assertTrue(node.eligible())
+            db.update("update $history set catalog_hash=? where plan_id=?", "b".repeat(64), plan)
+            node.heartbeat()
+            assertFalse(node.eligible())
+        }
     }
 
     @Test fun switchAndRollbackAtFreshBoundary() {

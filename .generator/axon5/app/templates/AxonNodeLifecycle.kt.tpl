@@ -1,6 +1,8 @@
 package <%= rootPackage %>.shared.infrastructure.configuration
 
 import jakarta.persistence.EntityManagerFactory
+import <%= rootPackage %>.infra.umadb.GrpcUmaDbClient
+import <%= rootPackage %>.shared.infrastructure.sequencing.EventSequencing
 import org.axonframework.conversion.GeneralConverter
 import org.axonframework.extension.springboot.TokenStoreProperties
 import org.axonframework.messaging.core.MessageHandlerInterceptor
@@ -35,7 +37,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 
-data class AxonEffectivePolicy(val mode: String, val digest: String, val epoch: Long, val blocked: Boolean = false)
+data class AxonCutover(
+    val plan: String, val segments: Int, val position: Long, val source: String,
+    val catalog: String, val previousDigest: String
+)
+
+data class AxonEffectivePolicy(
+    val mode: String, val digest: String, val epoch: Long, val blocked: Boolean = false,
+    val cutover: AxonCutover? = null
+)
 
 /** Frozen once per process. Candidate digests and process generations are not effective policies. */
 internal class AxonConsumptionContracts private constructor(val policies: Map<String, AxonEffectivePolicy>) {
@@ -52,19 +62,33 @@ internal class AxonConsumptionContracts private constructor(val policies: Map<St
         }
 
         fun freeze(
-            settings: AxonNodeSettings, processors: Set<String>, registrations: List<AxonSequencingGuard.Registration>
+            settings: AxonNodeSettings, processors: Set<String>, registrations: List<AxonSequencingGuard.Registration>,
+            cutovers: Map<String, AxonCutover> = emptyMap()
         ): AxonConsumptionContracts {
             val actual = registrations.associateBy { it.namespace }
             val policies = processors.sorted().filter { settings.role(it) in settings.roles }.associateWith { name ->
                 val entry = checkNotNull(actual[name]) { "Missing Axon registration for $name" }
                 check(entry.propagating && entry.actual.isNotEmpty() && entry.actual.none { it.startsWith("unresolved:") } &&
                     entry.status in setOf(AxonSequencingGuard.Status.VERIFIED, AxonSequencingGuard.Status.UNMAPPED,
-                        AxonSequencingGuard.Status.UNKNOWN) && entry.effective.name == "LEGACY") {
+                        AxonSequencingGuard.Status.UNKNOWN)) {
                     "Axon sequencing cannot admit $name with status ${entry.status}"
                 }
                 val digest = legacyDigest(name, entry.actual)
-                AxonEffectivePolicy(entry.effective.name, digest, settings.sequencingEpochs[name] ?: 1L)
+                val epoch = settings.sequencingEpochs[name] ?: 1L
+                val cutover = cutovers[name]
+                if (entry.effective == EventSequencing.Mode.LEGACY) {
+                    check(cutover == null && entry.plan == null)
+                    AxonEffectivePolicy("LEGACY", digest, epoch)
+                } else {
+                    val group = EventSequencing.groups.getValue(name)
+                    check(entry.status == AxonSequencingGuard.Status.VERIFIED && entry.bound &&
+                        entry.effective == group.candidate && epoch > 1 && cutover != null &&
+                        cutover.plan == entry.plan && cutover.catalog == EventSequencing.catalogHash &&
+                        cutover.previousDigest == digest) { "Unverified sequencing cutover for $name" }
+                    AxonEffectivePolicy(group.candidate.name, checkNotNull(group.digest), epoch, cutover = cutover)
+                }
             }
+            check(policies.keys.containsAll(cutovers.keys)) { "Sequencing plan outside local consumer roles" }
             return AxonConsumptionContracts(java.util.Collections.unmodifiableMap(policies))
         }
     }
@@ -100,6 +124,10 @@ class AxonNodeLifecycle @JvmOverloads constructor(
     fun allocationFailures(): Long = allocation?.failures ?: 0
 
     fun allocationSnapshot(): AxonCapacitySnapshot? = if (eligible()) allocation?.snapshot() else null
+
+    // A cutover always starts from a verified topology, never from newly initialized segments.
+    internal fun fixedTopology(name: String) = (settings.sequencingEpochs[name] ?: 1L) > 1L ||
+        guard?.plans?.containsKey(name) == true
 
     internal fun ceiling(name: String, local: Int): Int {
         if (name !in contracts.names) return 0
@@ -147,8 +175,30 @@ class AxonNodeLifecycle @JvmOverloads constructor(
         if (eligible()) return
         check(started && state() == AxonNodeState.STARTING) { "Axon node cannot become READY from ${state()}" }
         val sequencing = guard ?: context.getBean(AxonSequencingGuard::class.java)
-        contracts = AxonConsumptionContracts.freeze(settings, processors, sequencing.snapshot())
+        val anchors = mutableMapOf<Long, String>()
+        val cutovers = sequencing.plans.mapValues { (name, plan) ->
+            check(name in processors && settings.role(name) in settings.roles) { "Not a local sequencing group: $name" }
+            val epoch = checkNotNull(settings.sequencingEpochs[name]) { "Missing sequencing epoch for $name" }
+            val proof = registry.cutover(name, plan, epoch)
+            check(proof.segments == context.getBean(AxonSegmentPolicy::class.java).count(name)) {
+                "Segment configuration changed since cutover for $name"
+            }
+            val source = anchors.getOrPut(proof.position) {
+                val endpoint = context.environment.getRequiredProperty("medol.axon.umadb.target")
+                val client = context.getBean(GrpcUmaDbClient::class.java)
+                AxonSequencingMigration.boundary(client, endpoint, proof.position).source
+            }
+            check(source == proof.source) {
+                "UmaDB cutover event changed for $name"
+            }
+            proof
+        }
+        contracts = AxonConsumptionContracts.freeze(settings, processors, sequencing.snapshot(), cutovers)
         check(transition(AxonNodeState.READY, admission = true)) { "Axon readiness rejected for generation $generation" }
+        contracts.policies.forEach { (name, policy) ->
+            if (policy.epoch > 1) log.info("Axon admitted processor={} mode={} epoch={} digest={} plan={}",
+                name, policy.mode, policy.epoch, policy.digest, policy.cutover?.plan)
+        }
         allocation?.start()
     }
 
@@ -212,6 +262,17 @@ internal class RegisteredTokenStore(private val delegate: TokenStore, private va
     TokenStore by delegate {
     private fun <T> denied(): CompletableFuture<T> = CompletableFuture.failedFuture(
         UnableToClaimTokenException("Axon consumer is ${node.state()}"))
+
+    override fun initializeTokenSegments(name: String, count: Int, token: TrackingToken?, context: ProcessingContext?) =
+        if (node.fixedTopology(name)) denied<List<Segment>>()
+        else delegate.initializeTokenSegments(name, count, token, context)
+
+    override fun initializeSegment(token: TrackingToken?, name: String, segment: Segment, context: ProcessingContext?) =
+        if (node.fixedTopology(name)) denied<Void>() else delegate.initializeSegment(token, name, segment, context)
+
+    override fun deleteToken(name: String, segment: Int, context: ProcessingContext?) =
+        if (node.fixedTopology(name) || !node.eligible() || node.ceiling(name, 1) == 0) denied<Void>()
+        else delegate.deleteToken(name, segment, context)
 
     override fun fetchAvailableSegments(name: String, context: ProcessingContext?) =
         if (node.eligible() && node.ceiling(name, 1) > 0) delegate.fetchAvailableSegments(name, context)

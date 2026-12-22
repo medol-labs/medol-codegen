@@ -10,6 +10,11 @@ context Orders {
   }
   concept Order { state Recorded slice RecordOrder slice Progress }
   slice Progress {
+    readmodel SerialProgress[] {
+      subscribe OrderRecorded
+      sequence serial
+      orderId: UUID id from OrderRecorded.orderId
+    }
     readmodel OrderProgress[] {
       subscribe OrderRecorded
       sequence by orderId

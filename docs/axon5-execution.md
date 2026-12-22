@@ -370,7 +370,7 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 - `src/main/kotlin/<根包>/shared/infrastructure/sequencing/EventSequencing.kt` 包含按命名空间索引的 `EventSequencing.groups`、无参策略类和强类型提取方法。
 - `src/main/resources/medol/axon-sequencing.json` 包含部署、命名空间、消费方法、事件 ID、事件类型、字段路径、目标身份和策略摘要。查看 `groups[].candidate` 可以区分 KEYED、SERIAL 和 LEGACY。
 
-所有条目的 `effective` 均为 LEGACY。生成器保留现有的处理器定义与方法注解。目录中的候选类没有注册为 Spring Bean，也没有切换配置。离线检查可通过 `group.policy?.getDeclaredConstructor()?.newInstance()` 构造候选类，向 `sequenceIdentifierFor` 传入带已反序列化载荷的 EventMessage。
+静态目录中的 `effective` 为初始值 LEGACY。C3 的进程生效状态由 `AxonNodeLifecycle.effectivePolicies()` 和消费资格共同确定。生成器保留原处理器定义和方法注解，候选类由 Axon 构造。离线检查可通过 `group.policy?.getDeclaredConstructor()?.newInstance()` 构造候选类，向 `sequenceIdentifierFor` 传入带已反序列化载荷的 EventMessage。
 
 | coverage | 含义 |
 |---|---|
@@ -392,11 +392,11 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 
 从 `.generator` 目录运行 `npm run test:sequencing-runtime`。需要 Node、相邻的 MEDOL 仓库（或设置 `MEDOL_SOURCE_ROOT`）、支持 JVM target 21 的 JDK、Maven 和本机 Docker。测试使用独立临时工作区、只监听本机随机端口的 UmaDB 0.7.8 容器和 H2 内存数据库。运行结束后删除容器，控制台打印的临时目录保留 Maven 测试报告。故障注入会产生预期异常日志，验收以断言和 Surefire 结果为准。
 
-脚本从 MEDOL 生成订单投影，先确认目录为 LEGACY 且生成方法没有顺序注解，再仅在临时副本的投影方法上加入 `@SequencingPolicy`。使用 Axon 5.1.1 的 AnnotatedEventHandlingComponent、PooledStreamingEventProcessor、Spring 事务和 JpaTokenStore。测试用两个分段、批量大小 1，先读取已有事件，再追加故障事件和同键后续事件。停止处理器后由独立的 TokenStore 实例读取已提交位置。阻塞用例使用新的处理器和 owner 在同一数据库中重试。
+脚本从 MEDOL 生成订单投影，先确认目录为 LEGACY 且生成方法没有顺序注解，通过 C3 的方法绑定器装配原始生成投影。临时副本上的 `@SequencingPolicy` 仅用于拒绝越权注解的反例。使用 Axon 5.1.1 的 AnnotatedEventHandlingComponent、PooledStreamingEventProcessor、Spring 事务和 JpaTokenStore。测试用两个分段、批量大小 1，先读取已有事件，再追加故障事件和同键后续事件。停止处理器后由独立的 TokenStore 实例读取已提交位置。阻塞用例使用新的处理器和 owner 在同一数据库中重试。
 
 | 验收场景 | 预期结果 |
 |---|---|
-| 方法注解、UUID 载荷 | 返回原始 UUID，四个分段中只有一个匹配 |
+| 方法绑定、UUID 载荷 | 返回原始 UUID，四个分段中只有一个匹配 |
 | 内存事件库和 UmaDB 正常消费 | 两个分段均推进，前后两组事件各交付一次 |
 | 缺少 UUID、历史类名失效导致 Map 回退 | 选段前失败，两个 Token 均停在故障事件之前 |
 | 未支持的事件版本 | 无论来自消息类型还是已存元数据，候选策略均拒绝取键 |
@@ -419,8 +419,9 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 |---|---|---|
 | LEGACY（默认） | 记录警告与快照 | LEGACY |
 | VERIFY | 缺失候选组、方法不匹配或未知组时终止装配 | LEGACY |
+| BOUND（C3） | 拒绝指定方法缺失、多余、改派或未绑定的计划 | 计划覆盖的组使用经 C2 审批的候选，其他组保留 LEGACY |
 
-不接受 KEYED、SERIAL、ACTIVE 或额外的 enabled 开关。两种模式都要求 classpath 上的 `medol/axon-sequencing.json` 与生成 Kotlin 内嵌的文件 SHA-256 一致。文件校验用于发现混装，包含类名与导出 ID 等构建细节。候选路由摘要仍只包含选段语义。切换前仍需 R5-F2-C 的持久化生效摘要、代次、消费资格和离线 Token 边界核验。
+不接受 KEYED、SERIAL、ACTIVE 或额外的 enabled 开关。所有模式都要求 classpath 上的 `medol/axon-sequencing.json` 与生成 Kotlin 内嵌的文件 SHA-256 一致。文件校验用于发现混装，包含类名与导出 ID 等构建细节。候选路由摘要仍只包含选段语义。切换前仍需 R5-F2-C 的持久化生效摘要、代次、消费资格和离线 Token 边界核验。
 
 核验过程观察真实选择器结果，无显式匹配时沿用 Axon 的 Namespace 或包名。按处理组比较处理类、方法名和首个事件参数类型，保留重复次数。启动日志输出各状态数量。通过 `AxonSequencingGuard.snapshot()` 可查看预期和实际方法、候选模式与摘要、生效模式、最终错误传播检查是否通过。方法核验与处理器配置分阶段执行，单独的 VERIFIED 不能证明处理器已启动。
 
@@ -448,7 +449,7 @@ Flyway 迁移 `V2026122204__axon_sequencing.sql` 新增以下数据。
 | medol_axon_node.sequencing_contracts | 进程首次进入 READY 时确认的各处理组策略快照 |
 | medol_axon_node.sequencing_incarnation_id | 把快照绑定到当前进程 UUID，防止复用逻辑节点时继承旧证明 |
 
-切换代次按处理组独立递增。节点重启只改变进程代次。当前唯一可执行的模式是 LEGACY。生效摘要取 UTF-8 JSON 数组 `["medol-axon-legacy-v1",处理组名,排序后的实际方法签名列表]` 的 SHA-256，保留重复次数。实际方法集合或 JVM 类名改变时需要离线复核。候选键、候选摘要、容量和进程身份变化不会改变 LEGACY 摘要。不同角色的节点只对各自实际消费的组承担校验责任。
+切换代次按处理组独立递增。节点重启只改变进程代次。LEGACY 的生效摘要取 UTF-8 JSON 数组 `["medol-axon-legacy-v1",处理组名,排序后的实际方法签名列表]` 的 SHA-256，保留重复次数。实际方法集合或 JVM 类名改变时需要离线复核。候选键、候选摘要、容量和进程身份变化不会改变 LEGACY 摘要。不同角色的节点只对各自实际消费的组承担校验责任。
 
 ### 领取与续租
 
@@ -472,7 +473,7 @@ C1 不包含离线切换工具，不检查 Token 是否追平，也不启用 KEY
 
 `axon-sequencing` 在生成应用的 main 入口读取 Spring 配置，直接连接 PostgreSQL 和 UmaDB，完成后退出。它不启动 Spring 容器、消费线程、定时任务或 Flyway。先应用 `V2026122205__axon_sequencing_history.sql` 和之前的迁移。
 
-**上线限制**　C2 只变更持久化生效契约。当前 B4/C1 消费者只执行 LEGACY，会拒绝已切到 KEYED 或 SERIAL 的组。请在隔离库演练，直到目标消费者能够绑定对应方法策略、摘要和代次，并通过历史载荷及混合版本验收后，再在生产库执行切换。切换与回滚都需要维护窗口。
+**上线限制**　C2 只变更持久化生效契约。未接入 C3 的 B4/C1 消费者只执行 LEGACY，会拒绝已切到 KEYED 或 SERIAL 的组。请在隔离库演练，直到目标消费者能够绑定对应方法策略、摘要和代次，并通过历史载荷及混合版本验收后，再在生产库执行切换。切换与回滚都需要维护窗口。
 
 ### 维护前提
 
@@ -516,3 +517,33 @@ where h.plan_id = :plan_id;
 ```
 
 `cd .generator && npm run test:sequencing-runtime` 使用临时 PostgreSQL 和 UmaDB 验证生成命令入口、审批失效、锁冲突、异常 Token、末尾变化、切换和跨新边界回滚。迁移测试通过 Axon Jackson2Converter 构造 PostgreSQL Token 行，独立的 B3 测试覆盖真实处理器消费。
+
+## R5-F2-C3 方法级绑定与混合版本隔离
+
+每个进程启动时显式指定本机负责的处理组、C2 已提交的切换计划 ID 和对应 next_epoch。启用前须完成 C2 停写、排空和切换，并保留切换时的完整制品及目录。示例中的变量分别指向逻辑节点、切换计划和新代次，处理组名使用生成目录的 namespace。
+
+```yaml
+medol:
+  axon:
+    cluster:
+      enabled: true
+      cluster-id: production
+      application-id: example
+      node-id: ${AXON_NODE_ID}
+      sequencing-epochs:
+        readmodel-order-progress: ${ORDER_PROGRESS_EPOCH}
+    sequencing:
+      mode: BOUND
+      plans:
+        readmodel-order-progress: ${ORDER_PROGRESS_PLAN}
+```
+
+- `plans` 的值是 C2 执行结果中 64 位小写十六进制的 plan ID。模式和候选摘要来自已校验的生成目录。计划只在 BOUND 模式下有效，BOUND 至少指定一组且必须启用集群登记。不得给本机角色无权消费的组指定计划。
+- `AxonMethodBindings` 按处理类、方法和事件参数选择目标方法，调用 Axon 5.1.1 的 `MethodSequencingPolicyEventHandlerDefinition`。KEYED 提取业务键，SERIAL 使用固定键。未选中的方法保留原处理逻辑。没有全局可变策略表，逐事件选段不查数据库。升级 Axon 后需重跑原生方法绑定及异常传播测试。
+- READY 前核对实际注册方法、全部绑定结果、错误传播和 TokenStore。核对历史计划、处理组、集群、应用、代次、完整目录哈希、旧摘要、候选模式和摘要、分段数、原边界的 UmaDB 事件指纹。处理器实际拓扑必须保持一致，恢复进度须为可解码的全局 Token，位置不得早于切换边界。正常运行的其他节点允许已领取或推进分段。离线切换仍要求没有 owner 且全部分段与末尾位置严格一致。
+- 启动和续租在同一登记事务内核对当前策略行与计划历史。任一组不匹配都会拒绝整个节点。确定的失配导致本机租约终止，数据库不可用时仅保留上次确认的截止时间。计划组和已推进代次的组禁止在消费进程内初始化或删除分段。新版本进程和旧版本进程即使声明相同代次，也必须使用相同的生效模式和摘要才能共同领取。
+- `AxonSequencingGuard.snapshot()` 提供方法核验和绑定状态。检查 `AxonNodeLifecycle.eligible()`、`effectivePolicies()` 和数据库 `medol_axon_node.sequencing_contracts` 确认准入。方法绑定完成或 Spring 启动日志单独出现时，仍可能处于 STARTING。生产监控应同时检查节点租约和实际投影进度。
+- 切换后恢复写入前，确认所有共享 Token 的消费者都遵守登记门禁。未启用集群登记的进程和早于门禁的旧镜像仍需部署层隔离。更换目录、变更拓扑及切换事件源前先安排离线维护。当前只支持 C2 允许的单一非租户 UmaDB 来源。
+- 回滚时先按 C2 重新排空并提交反向计划。删除已回滚组的 plans 条目，将 sequencing-epochs 改为回滚产生的新代次。如果没有剩余计划，移除 plans 并改回 LEGACY 或 VERIFY。重启核验后恢复写入。配置变更不会热切换现有消费者。
+
+运行 `cd .generator && npm run test:sequencing-runtime`。测试会启动独立 PostgreSQL、UmaDB 与生成应用，并在另一个 JVM 中尝试用相同代次的 LEGACY 消费者加入。默认子进程使用当前构建。可设置 `C3_LEGACY_CLASSES` 指向先前版本同一测试工程的 `target/classes`，仅复用当前 Maven 依赖运行旧版制品。

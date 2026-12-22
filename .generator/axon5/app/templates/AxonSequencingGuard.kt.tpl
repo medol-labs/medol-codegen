@@ -2,6 +2,12 @@ package <%= rootPackage %>.shared.infrastructure.configuration
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.security.MessageDigest
+import java.util.Optional
+import org.axonframework.messaging.core.annotation.HandlerEnhancerDefinition
+import org.axonframework.messaging.core.annotation.MessageHandlingMember
+import org.axonframework.messaging.core.annotation.WrappedMessageHandlingMember
+import org.axonframework.messaging.eventhandling.EventMessage
+import org.axonframework.messaging.eventhandling.annotation.MethodSequencingPolicyEventHandlerDefinition
 import java.util.HexFormat
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -29,9 +35,57 @@ import org.springframework.util.ReflectionUtils
 import <%= rootPackage %>.shared.infrastructure.sequencing.EventSequencing
 
 @ConfigurationProperties(prefix = "medol.axon.sequencing", ignoreUnknownFields = false)
-data class AxonSequencingSettings(val mode: Mode = Mode.LEGACY) {
-    // Activation requires a durable cluster migration decision. Neither mode changes routing.
-    enum class Mode { LEGACY, VERIFY }
+data class AxonSequencingSettings(
+    val mode: Mode = Mode.LEGACY, val plans: Map<String, String> = emptyMap()
+) {
+    enum class Mode { LEGACY, VERIFY, BOUND }
+
+    init {
+        require((mode == Mode.BOUND) == plans.isNotEmpty()) { "BOUND requires explicit per-group sequencing plans" }
+    }
+}
+
+/** Supply exactly the attributes consumed by Axon's native method enhancer.
+ * No process-global policy or per-event configuration lookup. */
+class AxonMethodBindings internal constructor(
+    plans: Map<String, String>, expected: Map<String, List<String>>
+) : HandlerEnhancerDefinition {
+    private val native = MethodSequencingPolicyEventHandlerDefinition()
+    private val installed = ConcurrentHashMap.newKeySet<String>()
+    private val selected = buildMap {
+        for ((name, plan) in plans) {
+            require(plan.matches(Regex("[0-9a-f]{64}"))) { "Invalid sequencing plan for $name" }
+            val group = requireNotNull(EventSequencing.groups[name]) { "Unknown sequencing group $name" }
+            val policy = requireNotNull(group.policy) { "No mapped policy for $name" }
+            val methods = expected.getValue(name)
+            require(methods.isNotEmpty() && group.digest != null && group.candidate != EventSequencing.Mode.LEGACY)
+            for (method in methods) require(put(method, policy) == null) { "Ambiguous sequencing method $method" }
+        }
+    }
+
+    internal fun selected(method: String) = method in selected
+    internal fun complete(methods: List<String>) = methods.isNotEmpty() && installed.containsAll(methods)
+
+    override fun <T : Any> wrapHandler(original: MessageHandlingMember<T>): MessageHandlingMember<T> {
+        if (selected.isEmpty() || !original.canHandleMessageType(EventMessage::class.java)) return original
+        val method = original.unwrap(java.lang.reflect.Method::class.java).orElse(null) ?: return original
+        val key = "${method.declaringClass.name}#${method.name}(${method.parameterTypes.firstOrNull()?.name})"
+        val policy = selected[key] ?: return original
+        check(original.attribute<Any>("SequencingPolicy.type").isEmpty &&
+            original.attribute<Any>("SequencingPolicy.parameters").isEmpty) { "Conflicting sequencing policy for $key" }
+        val attributes = object : WrappedMessageHandlingMember<T>(original) {
+            @Suppress("UNCHECKED_CAST")
+            override fun <R : Any> attribute(name: String): Optional<R> = when (name) {
+                "SequencingPolicy.type" -> Optional.of(policy) as Optional<R>
+                "SequencingPolicy.parameters" -> Optional.of(emptyArray<String>()) as Optional<R>
+                else -> super.attribute(name)
+            }
+        }
+        val bound = native.wrapHandler(attributes)
+        check(bound !== attributes) { "Axon did not bind $key" }
+        installed.add(key)
+        return bound
+    }
 }
 
 class AxonSequencingGuard(
@@ -43,13 +97,18 @@ class AxonSequencingGuard(
         val propagating: Boolean,
         val candidate: EventSequencing.Mode? = EventSequencing.groups[namespace]?.candidate,
         val candidateDigest: String? = EventSequencing.groups[namespace]?.digest,
-        val effective: EventSequencing.Mode = EventSequencing.Mode.LEGACY
+        val effective: EventSequencing.Mode = EventSequencing.Mode.LEGACY,
+        val plan: String? = null, val bound: Boolean = false
     )
 
     private val log = LoggerFactory.getLogger(javaClass)
     private val checked = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var registrations = emptyList<Registration>()
-    fun snapshot() = registrations.map { it.copy(propagating = it.namespace in checked) }
+    internal val plans = settings.plans.toMap()
+    init { require(plans.isEmpty() || clustered) { "Sequencing plans require cluster admission" } }
+    fun snapshot() = registrations.map {
+        it.copy(propagating = it.namespace in checked, bound = it.plan != null && bindings.complete(it.actual))
+    }
 
     internal val expected = run {
         val bytes = checkNotNull(javaClass.getResourceAsStream("/medol/axon-sequencing.json")) {
@@ -64,6 +123,8 @@ class AxonSequencingGuard(
             }.sorted()
         }
     }
+
+    internal val bindings = AxonMethodBindings(plans, expected)
 
     // Append privately after ALL Spring customizations, even those ordered LOWEST_PRECEDENCE.
     internal val finalCheck = PooledStreamingEventProcessorModule.Customization { _, processor ->
@@ -108,10 +169,15 @@ class AxonSequencingGuard(
                 methods != planned -> Status.MISMATCH
                 else -> Status.VERIFIED
             }
-            Registration(name, status, planned, methods, false)
+            val plan = plans[name]
+            check(plan != null || methods.none(bindings::selected)) { "Bound method rerouted to $name" }
+            check(plan == null || status == Status.VERIFIED) { "Cannot bind $name with registration $status" }
+            Registration(name, status, planned, methods, false,
+                effective = if (plan == null) EventSequencing.Mode.LEGACY else requireNotNull(group).candidate,
+                plan = plan)
         }
-        log.info("Axon sequencing deployment={} mode={} effective=LEGACY registrations={}",
-            EventSequencing.deployment, settings.mode, registrations.groupingBy { it.status }.eachCount())
+        log.info("Axon sequencing deployment={} mode={} plannedGroups={} registrations={}",
+            EventSequencing.deployment, settings.mode, plans.size, registrations.groupingBy { it.status }.eachCount())
         val drift = registrations.filter { it.status in setOf(Status.MISSING, Status.MISMATCH, Status.UNKNOWN) }
         if (drift.isNotEmpty()) {
             val detail = drift.joinToString { "${it.namespace}=${it.status}" }
@@ -127,6 +193,9 @@ class AxonSequencingConfiguration {
     @Bean
     fun axonSequencingGuard(settings: AxonSequencingSettings, environment: org.springframework.core.env.Environment) =
         AxonSequencingGuard(settings, environment.getProperty("medol.axon.cluster.enabled", Boolean::class.java, false))
+
+    @Bean
+    fun axonMethodBindings(guard: AxonSequencingGuard): AxonMethodBindings = guard.bindings
 
     @Bean
     @Primary

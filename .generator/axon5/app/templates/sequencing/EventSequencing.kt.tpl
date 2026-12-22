@@ -9,6 +9,7 @@ import org.axonframework.messaging.eventhandling.EventMessage
 // Offline candidates only. No beans, handler annotations or processor overrides.
 object EventSequencing {
     const val version = 1
+    const val catalogHash = "<%= catalogHash %>"
     const val deployment = <%- literal(deployment) %>
     enum class Mode { LEGACY, SERIAL, KEYED }
     data class Group(

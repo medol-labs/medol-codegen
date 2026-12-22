@@ -96,6 +96,8 @@ medol:
       default-redirect-path: ${MEDOL_SECURITY_PORTAL_SSO_DEFAULT_REDIRECT_PATH:/}
       user-source: ${MEDOL_SECURITY_PORTAL_SSO_USER_SOURCE:PORTAL_SSO}
   axon:
+    sequencing:
+      mode: ${MEDOL_AXON_SEQUENCING_MODE:LEGACY}
     flow-logging:
       enabled: ${MEDOL_AXON_FLOW_LOGGING_ENABLED:true}
     event-storage: ${MEDOL_AXON_EVENT_STORAGE:umadb}

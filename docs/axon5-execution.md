@@ -408,3 +408,28 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 当前生成的事件使用版本 `0.0.1`。UmaDB 重建 MessageType 时使用默认版本，原版本仍可能保存在 `axon_event_version`。候选策略检查消息版本和存在的已存版本，允许缺少该元数据的默认版本事件。预期版本写入候选目录并参与摘要计算。重新生成会改变 B2 的候选摘要，生效策略仍为 LEGACY。
 
 **启用限制**：必须确认实际部署中选段和处理异常可向上传播。测试中的反例会跳过数据，不能把仅记录日志的 ErrorHandler 用作安全屏障。该测试验证处理器重建，不涵盖生产 Spring 自动配置、PostgreSQL 故障切换、进程断电或真实历史数据全集。正式切换前仍需核对上述条件。
+
+## R5-F2-B4 生产装配与顺序门禁
+
+生成工程通过 `AxonSequencingConfiguration` 为 Spring 提供唯一的 `ProcessorModuleFactory`，委托 Axon 5.1.1 的 `DefaultProcessorModuleFactory` 构建模块。保留定义、Spring 设置与扩展顺序，在全部扩展后检查每个 pooled 处理器的最终 ErrorHandler。仅接受 `PropagatingErrorHandler.INSTANCE`。记录后返回、自定义包装器、重复工厂、非 pooled 模块和提前添加的类级或事件方法级顺序注解均会导致启动失败。升级 Axon 时要重新验证最终检查的执行顺序。
+
+配置项 `medol.axon.sequencing.mode` 可通过 `MEDOL_AXON_SEQUENCING_MODE` 设置。
+
+| 模式 | 目录漂移时的行为 | 实际选段 |
+|---|---|---|
+| LEGACY（默认） | 记录警告与快照 | LEGACY |
+| VERIFY | 缺失候选组、方法不匹配或未知组时终止装配 | LEGACY |
+
+不接受 KEYED、SERIAL、ACTIVE 或额外的 enabled 开关。两种模式都要求 classpath 上的 `medol/axon-sequencing.json` 与生成 Kotlin 内嵌的文件 SHA-256 一致。文件校验用于发现混装，包含类名与导出 ID 等构建细节。候选路由摘要仍只包含选段语义。切换前仍需 R5-F2-C 的持久化生效摘要、代次、消费资格和离线 Token 边界核验。
+
+核验过程观察真实选择器结果，无显式匹配时沿用 Axon 的 Namespace 或包名。按处理组比较处理类、方法名和首个事件参数类型，保留重复次数。启动日志输出各状态数量。通过 `AxonSequencingGuard.snapshot()` 可查看预期和实际方法、候选模式与摘要、生效模式、最终错误传播检查是否通过。方法核验与处理器配置分阶段执行，单独的 VERIFIED 不能证明处理器已启动。
+
+| 状态 | 含义 |
+|---|---|
+| VERIFIED | 候选组的方法完全匹配 |
+| MISSING / MISMATCH | 候选组未注册，或方法缺失、重复、增加、类型不同或无法识别 |
+| UNKNOWN | 运行时出现目录外的处理组 |
+| RESERVED | 预留命名空间，目录与运行时均无方法 |
+| UNMAPPED | 已知组无候选策略，保持原有行为，不计入已核验覆盖 |
+
+运行 `cd .generator && npm run test:sequencing-runtime`。B4 在 Spring ApplicationContextRunner 中加载 Axon 自动配置和真实模块构建器，以测试替身提供事件源、TokenStore 和工作单元。覆盖最终吞错扩展、非法配置、测试注解、重复工厂、重定向、默认分组、缺失和重复注册。B3 的带注解处理器只存在于临时工程测试源码，仍用独立的真实 UmaDB 和 JPA TokenStore 验证消费与恢复。两组测试均不改动现有部署和 Token。

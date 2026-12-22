@@ -90,6 +90,10 @@ function isDataExportExecutionAutomation(processor) {
         && emits.includes('faildataexport');
 }
 
+function triggerProcessorName(processor, ref) {
+    return `${processor.name}On${pascal(ref.slice.context)}${pascal(ref.event.name)}`;
+}
+
 function processorRoute(generator, processor, inbound) {
     if (!inbound || processor.metadata?.onKind === 'todo' || isDataExportExecutionAutomation(processor)) return;
     const outbound = dependency(processor, 'OUTBOUND', 'COMMAND');
@@ -489,7 +493,7 @@ class ${className}(
                 const ref = findEvent(this, trigger.id);
                 if (!ref) continue;
                 this._writeProcessor(slice, {...processor,
-                    name: `${processor.name}On${pascal(ref.slice.context)}${pascal(ref.event.name)}`,
+                    name: triggerProcessorName(processor, ref),
                     dependencies: processor.dependencies.filter(d => !triggers.includes(d) || d === trigger)});
             }
             return;
@@ -730,4 +734,4 @@ function eventClassName(importPath) {
     return importPath.split('.').pop();
 }
 
-module.exports = {processorWriterMethods, processorRoute};
+module.exports = {processorWriterMethods, processorRoute, triggerProcessorName};

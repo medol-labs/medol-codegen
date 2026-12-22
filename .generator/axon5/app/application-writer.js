@@ -191,7 +191,7 @@ const applicationWriterMethods = {
         require('./document-generation-writer').writeRuntime(this);
         require('./management-writer').writeRuntime(this);
         this._writeEventProcessorConfiguration();
-        for (const name of ['RuntimeObservations', 'AxonExecutionResources', 'AxonSegmentPolicy', 'AxonSegmentCapacity', 'AxonNodeRegistry', 'AxonNodeLifecycle', 'AxonNodeAllocation', 'AxonNodeBalance', 'AxonSegmentMigration']) {
+        for (const name of ['RuntimeObservations', 'AxonExecutionResources', 'AxonSequencingGuard', 'AxonSegmentPolicy', 'AxonSegmentCapacity', 'AxonNodeRegistry', 'AxonNodeLifecycle', 'AxonNodeAllocation', 'AxonNodeBalance', 'AxonSegmentMigration']) {
             this.fs.copyTpl(this.templatePath(`${name}.kt.tpl`),
                 this._rootKotlinPath(`shared/infrastructure/configuration/${name}.kt`),
                 {rootPackage: this.model.rootPackage});

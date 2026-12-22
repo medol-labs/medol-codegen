@@ -14,6 +14,7 @@ function describe(namespace, handlers, deployment, rootPackage) {
     const methods = handlers.map(h => {
         const binding = keyed && h.policy.bindings.find(b => b.eventId === h.eventId);
         return {
+            handlerClass: rootPackage + '.' + h.handlerClass, method: 'on',
             handler: h.handler, event: h.event, eventId: h.eventId, eventClass: rootPackage + '.' + h.eventClass,
             ...(policy && {origin: h.policy.origin}),
             ...(binding && {path: binding.path, type: binding.type})
@@ -61,24 +62,24 @@ function sequencingCatalog(generator, namespaces) {
     return {version: 1, deployment, groups};
 }
 
-function templateData(model, catalog) {
+function templateData(model, catalog, catalogHash) {
     const candidates = catalog.groups.filter(g => g.className).map(g => ({
         ...g, branches: [...new Map(g.methods.map(m => [m.eventClass, m])).values()]
     }));
     // Bound the bytecode size of each initializer for large processor catalogs.
     const chunks = [];
     for (let i = 0; i < catalog.groups.length; i += 64) chunks.push(catalog.groups.slice(i, i + 64));
-    return {rootPackage: model.rootPackage, deployment: catalog.deployment, candidates, chunks,
+    return {rootPackage: model.rootPackage, deployment: catalog.deployment, catalogHash, candidates, chunks,
         literal: value => JSON.stringify(value).replaceAll('$', '\\$')};
 }
 
 function writeSequencing(generator, namespaces) {
     const catalog = sequencingCatalog(generator, namespaces);
-    generator.fs.write(generator._destPath('src/main/resources/medol/axon-sequencing.json'),
-        JSON.stringify(catalog, null, 2) + '\n');
+    const resource = JSON.stringify(catalog, null, 2) + '\n';
+    generator.fs.write(generator._destPath('src/main/resources/medol/axon-sequencing.json'), resource);
     generator.fs.copyTpl(generator.templatePath('sequencing/EventSequencing.kt.tpl'),
         generator._rootKotlinPath('shared/infrastructure/sequencing/EventSequencing.kt'),
-        templateData(generator.model, catalog));
+        templateData(generator.model, catalog, createHash('sha256').update(resource).digest('hex')));
 }
 
 module.exports = {sequencingCatalog, writeSequencing};

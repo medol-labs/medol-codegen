@@ -32,17 +32,25 @@ if (source.includes('SequencingPolicy') || source.match(/@EventHandler\b/g)?.len
 }
 const annotation = '@org.axonframework.messaging.core.annotation.SequencingPolicy' +
     `(type = tech.medo.shared.infrastructure.sequencing.${candidate.className}::class)`;
-writeFileSync(projector, source.replace('@EventHandler', '@EventHandler\n    ' + annotation));
+// Keep the original for production registration checks, isolate the annotated class in test sources.
+const start = source.lastIndexOf('@Namespace(');
+if (start < 0) throw new Error('Expected a namespaced projector');
+const annotated = source.slice(0, source.indexOf('interface ')) + source.slice(start)
+    .replace('@Component', '').replace('class OrderProgressReadModelProjector', 'class ProbeProjector')
+    .replace('@EventHandler', '@EventHandler\n    ' + annotation);
 const tests = path.join(root, 'src/test/kotlin');
 mkdirSync(tests, {recursive: true});
-copyFileSync(path.join(fixture, 'SequencingRuntimeTest.kt'), path.join(tests, 'SequencingRuntimeTest.kt'));
+writeFileSync(path.join(tests, 'ProbeProjector.kt'), annotated);
+for (const name of ['SequencingRuntimeTest.kt', 'SequencingGuardTest.kt']) {
+    copyFileSync(path.join(fixture, name), path.join(tests, name));
+}
 
 const docker = (...args) => execFileSync('docker', args, {encoding: 'utf8'}).trim();
 const container = docker('run', '--rm', '-d', '-p', '127.0.0.1::50051', 'umadb/umadb:0.7.8');
 try {
     const target = docker('port', container, '50051/tcp');
     if (!/^127\.0\.0\.1:\d+$/.test(target)) throw new Error('Expected a loopback-only UmaDB fixture');
-    execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', '-Dtest=SequencingRuntimeTest',
+    execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', '-Dtest=SequencingRuntimeTest,SequencingGuardTest',
         '-Dkotlin.compiler.daemon=false', `-Db3.target=${target}`, 'test'], {cwd: root, stdio: 'inherit', timeout: 300000});
 } finally {
     docker('rm', '-f', container);

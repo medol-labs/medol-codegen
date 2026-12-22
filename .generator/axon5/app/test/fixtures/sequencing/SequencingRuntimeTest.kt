@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test
 import tech.medo.infra.umadb.*
 import tech.medo.orders.events.OrderRecordedEvent
 import tech.medo.orders.progress.OrderProgressReadModelProjectionUpdater
-import tech.medo.orders.progress.OrderProgressReadModelProjector
+import tech.medo.orders.progress.ProbeProjector as OrderProgressReadModelProjector
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.*

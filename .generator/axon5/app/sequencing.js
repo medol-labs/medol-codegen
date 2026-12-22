@@ -1,7 +1,8 @@
 const {isDataExchangeExecutionProcessor, automationProcessingGroup, integrationProcessingGroup, readModelProcessingGroupFor} = require('./axon-processing');
-const {processorRoute} = require('./processor-writer');
+const {processorRoute, triggerProcessorName} = require('./processor-writer');
 const {projectionWrites, checkProjectionKey} = require('./read-model-writer');
-const {_eventTitle} = require('../../common/util/naming');
+const {pascal} = require('./model-helpers');
+const {_eventTitle, _sliceTitle, _readmodelTitle} = require('../../common/util/naming');
 const {contextPackage} = require('../../common/util/value-types');
 const {tenantScoped} = require('./tenant-support');
 
@@ -38,9 +39,10 @@ function planSequencing(generator) {
     const deployment = generator.currentDeployment?.name ?? model.deployment ?? 'application';
     const groups = new Map();
     const events = new Map(model.slices.flatMap(s => (s.events ?? []).map(e => [e.id, e])));
-    function add(namespace, item, event) {
+    function add(namespace, item, event, slice, className) {
         if (!groups.has(namespace)) groups.set(namespace, []);
         groups.get(namespace).push({
+            handlerClass: [contextPackage(slice.context), _sliceTitle(slice.title ?? slice.name), className].join('.'),
             handler: item.modelContext + '.' + item.name, eventId: event.id,
             event: event.modelContext + '.' + event.name, policy: item.sequencing,
             eventClass: contextPackage(event.modelContext) + '.events.' + _eventTitle(event.title ?? event.name),
@@ -67,8 +69,9 @@ function planSequencing(generator) {
                         unmapped(item, 'no command handler for ' + dep.id);
                         continue;
                     }
+                    const name = inbound.length > 1 ? triggerProcessorName(item, route.eventRef) : item.name;
                     add(route.targetDeployment ? integrationProcessingGroup(slice) : automationProcessingGroup(slice),
-                        item, route.eventRef.event);
+                        item, route.eventRef.event, slice, pascal(name) + 'Processor');
                     continue;
                 }
                 const event = events.get(dep.id);
@@ -85,7 +88,7 @@ function planSequencing(generator) {
                     const source = ids.length === 1 && keySource(ids[0]);
                     checkProjectionKey(item, event, ids, source && !source.optional ? keyValue(ids[0]) : undefined);
                 }
-                add(namespace, item, event);
+                add(namespace, item, event, slice, _readmodelTitle(item.title ?? item.name) + 'Projector');
             }
         }
     }

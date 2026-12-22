@@ -241,3 +241,21 @@ test('legacy and empty catalogs emit no policy, duplicate Kotlin event types are
     assert.doesNotMatch(legacy.kotlin, /class Candidate/);
     assert.deepEqual(render({...model, slices: []}).catalog.groups, []);
 });
+
+test('compiled catalog pins generated handler names, including split automation triggers', () => {
+    const {model, processors, events} = fixture();
+    processors.pop();
+    processors[0].dependencies.push(inbound(events[1]));
+    processors[0].sequencing = keyed('Apply', events);
+    const {catalog, kotlin} = render(model);
+    const methods = catalog.groups.flatMap(g => g.methods);
+    assert.deepEqual(methods.map(m => m.handlerClass), [
+        'example.orders.record.OnCreatedOnOrdersChangedProcessor',
+        'example.orders.record.OnCreatedOnOrdersCreatedProcessor',
+        'example.orders.record.ViewReadModelProjector',
+        'example.orders.record.ViewReadModelProjector'
+    ]);
+    assert(methods.every(m => m.method === 'on'));
+    const hash = require('node:crypto').createHash('sha256').update(JSON.stringify(catalog, null, 2) + '\n').digest('hex');
+    assert(kotlin.includes('const val catalogHash = "' + hash + '"'));
+});

@@ -27,7 +27,9 @@ function describe(namespace, handlers, deployment, rootPackage) {
     // Only semantic identities participate. Export IDs, display names, source
     // order and the distinction between explicit and inferred are not routing inputs.
     const target = keyed && {context: policy.target.context, name: policy.target.name, field: policy.target.field};
-    const rule = {version: 1, deployment, namespace, candidate, encoding,
+    // The generated @Event payloads currently use Axon's default 0.0.1.
+    // A future payload revision requires an explicit conversion/compatibility decision.
+    const rule = {version: 1, eventVersion: '0.0.1', deployment, namespace, candidate, encoding,
         ...(keyed ? {target, ...(handlers[0].tenant && {tenantMetadata: 'tenantId', tenantField: 'medolTenantScope'})} : {serialKey})};
     const digest = sha256({...rule, methods: methods.map(({handler, event, path, type}) => ({handler, event, path, type}))});
     const className = 'Candidate' + pascal(namespace) + '_' + sha256(namespace).slice(0, 12);

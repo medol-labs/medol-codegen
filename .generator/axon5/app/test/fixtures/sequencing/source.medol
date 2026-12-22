@@ -1,0 +1,19 @@
+context Orders {
+  slice RecordOrder {
+    startsLifecycle
+    command RecordOrder { orderId: UUID id correlation: String }
+    event OrderRecorded {
+      orderId: UUID id
+      correlation: String
+    }
+    state Recorded
+  }
+  concept Order { state Recorded slice RecordOrder slice Progress }
+  slice Progress {
+    readmodel OrderProgress[] {
+      subscribe OrderRecorded
+      sequence by orderId
+      orderId: UUID id from OrderRecorded.orderId
+    }
+  }
+}

@@ -1,0 +1,49 @@
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, '../../../..');
+const medol = process.env.MEDOL_SOURCE_ROOT ?? path.resolve(repo, '../medol');
+const workspace = mkdtempSync(path.join(tmpdir(), 'medol-axon-sequencing-'));
+console.log('Sequencing test workspace', workspace);
+const fixture = path.join(here, 'fixtures/sequencing');
+const json = execFileSync(process.execPath, ['--import', path.join(medol, 'node_modules/tsx/dist/loader.mjs'),
+    path.join(medol, 'src/lib/dslToCodegenModelCli.ts'), path.join(fixture, 'source.medol')], {encoding: 'utf8'});
+writeFileSync(path.join(workspace, 'codegen-model.json'), json);
+execFileSync(process.execPath, [path.join(repo, 'gen.sh'), path.join(repo, '.generator/axon5/app'),
+    '--generator-type', 'all', '--output-root', 'axon5', '--force', '--skip-install'], {
+    cwd: workspace, stdio: 'inherit', env: {...process.env, CODEGEN_DEPLOYMENT: '', CODEGEN_DOMAIN: ''}
+});
+
+// Only annotate the disposable fixture. Never enable the policy via a production flag.
+const root = path.join(workspace, 'axon5');
+const catalog = JSON.parse(readFileSync(path.join(root, 'src/main/resources/medol/axon-sequencing.json'), 'utf8'));
+const candidate = catalog.groups.find(g => g.namespace === 'readmodel-order-progress');
+if (candidate?.effective !== 'LEGACY' || candidate.candidate !== 'KEYED' || !candidate.className) {
+    throw new Error('Expected an inactive generated KEYED policy');
+}
+const projector = path.join(root, 'src/main/kotlin/tech/medo/context/orders/progress/OrderProgressReadModelProjector.kt');
+const source = readFileSync(projector, 'utf8');
+if (source.includes('SequencingPolicy') || source.match(/@EventHandler\b/g)?.length !== 1) {
+    throw new Error('Expected exactly one unmodified generated event handler');
+}
+const annotation = '@org.axonframework.messaging.core.annotation.SequencingPolicy' +
+    `(type = tech.medo.shared.infrastructure.sequencing.${candidate.className}::class)`;
+writeFileSync(projector, source.replace('@EventHandler', '@EventHandler\n    ' + annotation));
+const tests = path.join(root, 'src/test/kotlin');
+mkdirSync(tests, {recursive: true});
+copyFileSync(path.join(fixture, 'SequencingRuntimeTest.kt'), path.join(tests, 'SequencingRuntimeTest.kt'));
+
+const docker = (...args) => execFileSync('docker', args, {encoding: 'utf8'}).trim();
+const container = docker('run', '--rm', '-d', '-p', '127.0.0.1::50051', 'umadb/umadb:0.7.8');
+try {
+    const target = docker('port', container, '50051/tcp');
+    if (!/^127\.0\.0\.1:\d+$/.test(target)) throw new Error('Expected a loopback-only UmaDB fixture');
+    execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', '-Dtest=SequencingRuntimeTest',
+        '-Dkotlin.compiler.daemon=false', `-Db3.target=${target}`, 'test'], {cwd: root, stdio: 'inherit', timeout: 300000});
+} finally {
+    docker('rm', '-f', container);
+}

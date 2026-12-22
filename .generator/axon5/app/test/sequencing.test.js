@@ -181,11 +181,14 @@ test('generated candidates stay inactive and distinguish reserved groups from ma
     assert.equal(catalog.version, 1);
     assert(catalog.groups.every(g => g.effective === 'LEGACY'));
     assert.deepEqual(catalog.groups.map(g => g.candidate), ['SERIAL', 'LEGACY', 'LEGACY', 'KEYED']);
+    assert.equal(catalog.groups[0].eventVersion, '0.0.1');
+    assert.equal(kotlin.match(/checkEventVersion\(message, "0.0.1"\)/g).length, 2);
+    assert.match(kotlin, /message.metadata\(\)\["axon_event_version"\]/);
     assert.equal(catalog.groups[2].coverage, 'UNVERIFIED');
     assert.equal(catalog.groups[3].methods.length, 2);
     assert.equal(catalog.groups[3].methods[0].origin, 'PROJECTION_ID');
     assert.match(kotlin, /effective: Mode get\(\) = Mode.LEGACY/);
-    assert.match(kotlin, /Any = "medol:serial:v1"/);
+    assert.match(kotlin, /return "medol:serial:v1"/);
     assert.match(kotlin, /is example.orders.events.CreatedEvent -> event.`itemId`/);
     assert.doesNotMatch(kotlin, /@Bean|@Component|@SequencingPolicy|ThreadLocal|Optional.empty|hashCode\(\) %/);
     for (const g of catalog.groups.filter(g => g.className)) {

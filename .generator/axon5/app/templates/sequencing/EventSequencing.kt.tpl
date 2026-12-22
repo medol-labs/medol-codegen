@@ -42,16 +42,28 @@ private data class TenantKey(val tenant: String, val value: Any) {
     override fun toString() = "TenantKey(redacted)"
 }
 <% } -%>
+<% if (candidates.length) { -%>
+
+// UmaDB retains the original version in metadata even when rebuilding a
+// default-version MessageType. Never let either source mask a future revision.
+private fun checkEventVersion(message: EventMessage, expected: String) {
+    val stored = message.metadata()["axon_event_version"]
+    require(message.type().version() == expected && (stored == null || stored == expected)) {
+        "Unsupported sequencing event version"
+    }
+}
+<% } -%>
 <% for (const g of candidates) { -%>
 
 class <%= g.className %> : SequencingPolicy<EventMessage> {
     override fun sequenceIdentifierFor(message: EventMessage, context: ProcessingContext?): Optional<Any> =
         Optional.of(extract(message))
 
-<% if (g.candidate === 'SERIAL') { -%>
-    fun extract(message: EventMessage): Any = <%- literal(g.serialKey) %>
-<% } else { -%>
     fun extract(message: EventMessage): Any {
+        checkEventVersion(message, "<%= g.eventVersion %>")
+<% if (g.candidate === 'SERIAL') { -%>
+        return <%- literal(g.serialKey) %>
+<% } else { -%>
 <% if (g.tenantMetadata) { -%>
         val tenant = message.metadata()[<%- literal(g.tenantMetadata) %>]
         require(!tenant.isNullOrBlank()) { "Missing tenant identity for <%= g.namespace %>" }
@@ -75,7 +87,7 @@ class <%= g.className %> : SequencingPolicy<EventMessage> {
 <% } else { -%>
         return key
 <% } -%>
-    }
 <% } -%>
+    }
 }
 <% } -%>

@@ -1,3 +1,5 @@
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
+const {contextPackage} = require('../../common/util/value-types');
 const {kebab, pascal, safeIdentifier} = require('./model-helpers');
 
 function auditDeploymentName(generator) {
@@ -39,7 +41,43 @@ function beanNameForProcessingGroup(processingGroup, usedNames = new Set()) {
     return name;
 }
 
+function deploymentName(generator) {
+    return kebab(generator.currentDeployment?.name ?? generator.model.deployment ?? generator.modulePrefix ?? 'application');
+}
+
+function deploymentScopedProcessingGroup(generator, processingGroup) {
+    const [kind, ...rest] = processingGroup.split('-');
+    return `${kind}-${deploymentName(generator)}-${rest.join('-')}`;
+}
+
+function isDeploymentScopedDataExchangeReadModel(context, readmodel) {
+    const name = kebab(readmodel.name ?? readmodel.title);
+    return contextPackage(context) === 'dataexchange' && (name === 'data-export-job-catalog' || name === 'data-import-job-catalog');
+}
+
+function readModelProcessingGroupFor(generator, context, readmodel) {
+    const group = readModelProcessingGroup(readmodel);
+    return hasBuiltinCapability(generator.model, 'DataExchange') && isDeploymentScopedDataExchangeReadModel(context, readmodel)
+        ? deploymentScopedProcessingGroup(generator, group)
+        : group;
+}
+
+function isDataExchangeExecutionProcessor(processor) {
+    const metadata = processor.metadata ?? {};
+    const uses = String(metadata.uses ?? '').toLowerCase();
+    return (metadata.on === 'DataExportRequested' || metadata.on === 'DataImportRequested')
+        && (uses === 'platformdataexchange.export'
+            || uses === 'platformdataexchange.import'
+            || uses.endsWith('dataexchange.export')
+            || uses.endsWith('dataexchange.import'));
+}
+
 module.exports = {
+    isDataExchangeExecutionProcessor,
+    deploymentName,
+    deploymentScopedProcessingGroup,
+    isDeploymentScopedDataExchangeReadModel,
+    readModelProcessingGroupFor,
     auditDeploymentName,
     auditProcessingGroup,
     hasLocalOperationAudit,

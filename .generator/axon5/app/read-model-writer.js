@@ -86,34 +86,13 @@ const {
     escapeKotlin,
     filterModelByDeployment
 } = require('./model-helpers');
-const {readModelProcessingGroup} = require('./axon-processing');
+const {deploymentName, deploymentScopedProcessingGroup, isDeploymentScopedDataExchangeReadModel, readModelProcessingGroupFor} = require('./axon-processing');
 const {contextPackage} = require('../../common/util/value-types');
 const {writeOperationAudit} = require('./operation-audit-writer');
 const {eventPaths} = require('../../common/core/event-references');
 const {_commandTitle, _eventTitle, _readmodelTitle, _sliceTitle} = require('../../common/util/naming');
 const {tenantScoped} = require('./tenant-support');
 const {projectionExtension} = require('./projection-extensions');
-
-function deploymentName(generator) {
-    return kebab(generator.currentDeployment?.name ?? generator.model.deployment ?? generator.modulePrefix ?? 'application');
-}
-
-function deploymentScopedProcessingGroup(generator, processingGroup) {
-    const [kind, ...rest] = processingGroup.split('-');
-    return `${kind}-${deploymentName(generator)}-${rest.join('-')}`;
-}
-
-function isDeploymentScopedDataExchangeReadModel(context, readmodel) {
-    const name = kebab(readmodel.name ?? readmodel.title);
-    return context === 'dataexchange' && (name === 'data-export-job-catalog' || name === 'data-import-job-catalog');
-}
-
-function readModelProcessingGroupFor(generator, context, readmodel) {
-    const group = readModelProcessingGroup(readmodel);
-    return hasBuiltinCapability(generator.model, 'DataExchange') && isDeploymentScopedDataExchangeReadModel(context, readmodel)
-        ? deploymentScopedProcessingGroup(generator, group)
-        : group;
-}
 
 function interactionPlan(model, slice, readmodel, idFields) {
     const policy = readModelAccessPolicyFor(model, readmodel);
@@ -3036,12 +3015,7 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
             .filter(Boolean), (value) => value)
             .join('\n');
         const updaterHandlers = events.map((event) => {
-            const eventFields = new Map((event.fields ?? []).map(field => [field.name, field]));
-            const explicit = new Set(readmodel.fields.filter(field => field.source?.kind === 'direct' && field.source.from?.length));
-            const direct = readmodel.fields.map(field => ({
-                field,
-                source: explicit.has(field) ? projectionSource(field, event) : eventFields.get(field.name)
-            })).filter(({source}) => source);
+            const {direct, explicit, keySource, keyValue} = projectionWrites(readmodel, event);
             const directFieldNames = new Set([...explicit, ...direct.map(({field}) => field)].map(field => field.name));
             const derivedAssignments = this._readModelDerivedAssignments(readmodel, event, directFieldNames);
             const conventionalAssignments = this._readModelConventionalAssignments(
@@ -3056,8 +3030,6 @@ ${hasDataAccess ? `        accessPolicyFilter.requireUnrestricted("${sourceConte
             ]
                 .join('\n');
             const saveAssignments = [assignments, metadataAssignments].filter(Boolean).join('\n');
-            const keySource = field => direct.find(entry => entry.field.name === field.name)?.source;
-            const keyValue = field => readModelStorageExpression(field, `event.${keySource(field).name}`);
             const availableIds = idFields.filter(keySource);
             const appendOutbox = (keyExpression, indent = '        ') => syncSource
                 ? `
@@ -3082,6 +3054,7 @@ ${indent})`
                     ? `        val key = ${rawKeyExpression} ?: return\n`
                     : '';
                 const keyExpression = singleKeyEventField?.optional ? 'key' : rawKeyExpression;
+                checkProjectionKey(readmodel, event, idFields, keyExpression);
                 const initializeIds = idFields
                     .map((field) => `                this.${field.name} = ${singleKeyEventField?.optional && field.name === idFields[0].name ? 'key' : keyValue(field)}`)
                     .join('\n');
@@ -3497,6 +3470,31 @@ function matchesLookupEvent(lookup, event, mappings = []) {
     return candidates.includes(String(sourceEvent).toLowerCase());
 }
 
+// Both preflight and the Kotlin writer must use the same resolved assignment
+// and storage conversion, including any optional access or value unwrapping.
+function projectionWrites(readmodel, event) {
+    const eventFields = new Map((event.fields ?? []).map(field => [field.name, field]));
+    const explicit = new Set(readmodel.fields.filter(field => field.source?.kind === 'direct' && field.source.from?.length));
+    const direct = readmodel.fields.map(field => ({
+        field,
+        source: explicit.has(field) ? projectionSource(field, event) : eventFields.get(field.name)
+    })).filter(({source}) => source);
+    const keySource = field => direct.find(entry => entry.field.name === field.name)?.source;
+    const keyValue = field => readModelStorageExpression(field, `event.${keySource(field).name}`);
+    return {direct, explicit, keySource, keyValue};
+}
+
+function checkProjectionKey(readmodel, event, idFields, expression) {
+    const policy = readmodel.sequencing;
+    if (policy?.mode !== 'KEYED') return;
+    const binding = policy.bindings.find(b => b.eventId === event.id);
+    const expected = binding && 'event.' + binding.path[0];
+    if (!binding || idFields.length !== 1 || idFields[0].name !== policy.target.field ||
+        idFields[0].type !== binding.type || expression !== expected) {
+        throw new Error(`Sequencing mismatch for ${readmodel.modelContext}.${readmodel.name} on ${event.modelContext}.${event.name}: projection writes ${expression}, expected ${expected}`);
+    }
+}
+
 function projectionSource(field, event) {
     const paths = eventPaths(field.source, event);
     const parts = paths ? paths[0] : (field.source.from ?? []).map(path => {
@@ -3626,4 +3624,4 @@ function syncOptionalValueExpression(field, valueExpression) {
     }
 }
 
-module.exports = {readModelWriterMethods, isCriteriaField, criteriaFilterType};
+module.exports = {projectionWrites, checkProjectionKey, readModelWriterMethods, isCriteriaField, criteriaFilterType};

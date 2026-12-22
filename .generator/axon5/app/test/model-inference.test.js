@@ -80,7 +80,11 @@ test('execution is a shared runtime, independent of model imports and optional p
     assert.match(queue, /InferenceQueueStore[\s\S]*WorkAvailable\(it\)[\s\S]*tiered = false/);
     assert.match(worker, /engine\.process/);
     assert.doesNotMatch(queue, /medol_inference_work/);
-    assert.doesNotMatch(worker, /applyReceipt|queue\.begin/);
+    // Admission stays in the engine. The queue decorator only records its latency.
+    const observedAdmission = /override fun begin\([^)]*\) =\s*timed\(w, "admit"\) \{ queue\.begin\(w, timeout, limits\) \}/;
+    assert.match(worker, observedAdmission);
+    assert.match(worker, /InferenceEngine\(observedQueue, schedule\)/);
+    assert.doesNotMatch(worker.replace(observedAdmission, ''), /applyReceipt|queue\.begin/);
     assert.doesNotMatch(queue, /provider\.submit|provider\.cancel/);
 });
 

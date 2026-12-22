@@ -90,6 +90,20 @@ function isDataExportExecutionAutomation(processor) {
         && emits.includes('faildataexport');
 }
 
+function processorRoute(generator, processor, inbound) {
+    if (!inbound || processor.metadata?.onKind === 'todo' || isDataExportExecutionAutomation(processor)) return;
+    const outbound = dependency(processor, 'OUTBOUND', 'COMMAND');
+    if (!outbound) return;
+    const eventRef = findEvent(generator, inbound.id);
+    const commandRef = findCommand(generator, outbound.id);
+    if (!eventRef || !commandRef) return;
+    const local = new Set((generator.model.contexts ?? []).map(c => c.name));
+    if (!local.has(eventRef.slice.context)) return;
+    if (local.has(commandRef.slice.context)) return {eventRef, commandRef};
+    const targetDeployment = deploymentForContext(generator, commandRef.slice.context);
+    if (targetDeployment) return {eventRef, commandRef, targetDeployment};
+}
+
 function dependency(processor, direction, elementType) {
     return (processor.dependencies ?? []).find((candidate) =>
         candidate.direction === direction && candidate.elementType === elementType
@@ -480,16 +494,9 @@ class ${className}(
             }
             return;
         }
-        const inbound = triggers[0];
-        const outbound = dependency(processor, 'OUTBOUND', 'COMMAND');
-        if (!inbound || !outbound) return;
-        const eventRef = findEvent(this, inbound.id);
-        const commandRef = findCommand(this, outbound.id);
-        if (!eventRef || !commandRef) return;
-
-        const localContextNames = new Set((this.model.contexts ?? []).map((context) => context.name));
-        if (!localContextNames.has(eventRef.slice.context)) return;
-        const isLocalCommand = localContextNames.has(commandRef.slice.context);
+        const route = processorRoute(this, processor, triggers[0]);
+        if (!route) return;
+        const {eventRef, commandRef, targetDeployment} = route;
         const context = contextPackage(slice.context);
         const slicePackage = _sliceTitle(slice.title);
         const packageName = `${this.model.rootPackage}.${context}.${slicePackage}`;
@@ -497,11 +504,9 @@ class ${className}(
         const eventClass = _eventTitle(eventRef.event.title);
         const eventImport = `${this.model.rootPackage}.${contextPackage(eventRef.slice.context)}.events.${eventClass}`;
 
-        if (isLocalCommand) {
+        if (!targetDeployment) {
             this._writeLocalCommandProcessor(packageName, context, slicePackage, processorClass, eventImport, commandRef, eventRef, processor, slice);
         } else {
-            const targetDeployment = deploymentForContext(this, commandRef.slice.context);
-            if (!targetDeployment) return;
             const clientClass = this._integrationClientClass(targetDeployment.name);
             this._writeIntegrationClient(targetDeployment);
             this._writeRemoteCommandProcessor(packageName, context, slicePackage, processorClass, eventImport, clientClass, commandRef, eventRef, slice);
@@ -725,4 +730,4 @@ function eventClassName(importPath) {
     return importPath.split('.').pop();
 }
 
-module.exports = {processorWriterMethods};
+module.exports = {processorWriterMethods, processorRoute};

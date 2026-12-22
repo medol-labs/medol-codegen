@@ -12,6 +12,7 @@ const {applicationWriterMethods} = require('./application-writer');
 const {domainWriterMethods} = require('./domain-writer');
 const {sliceWriterMethods} = require('./slice-writer');
 const {cleanupRelocatedContexts} = require('./context-cleanup');
+const {checkDeployments, hasSequencing} = require('./sequencing');
 const {captureJourneyInterface} = require('./journey-interface');
 
 function listOption(value) {
@@ -97,7 +98,8 @@ class Axon5Generator extends Generator {
             this.destinationRoot(this.destinationPath(outputRoot));
         }
         this.model = loadCodegenModel(this.env.cwd, this.opts);
-        this.fullModel = this.model.tenancy ? loadCodegenModel(this.env.cwd, {...this.opts, fullModel: true}) : this.model;
+        const needFullModel = this.model.tenancy || (this.model.deployment && hasSequencing(this.model));
+        this.fullModel = needFullModel ? loadCodegenModel(this.env.cwd, {...this.opts, fullModel: true}) : this.model;
         this.modulePrefix = '';
         this.currentDeployment = null;
         this.currentDeploymentIndex = 0;
@@ -172,6 +174,7 @@ class Axon5Generator extends Generator {
     }
 
     writing() {
+        checkDeployments(this);
         const type = String(this.answers.generatorType ?? '').toLowerCase();
         if (this._isMonoMode() && (type === 'slices' || type === 'all')) {
             cleanupRelocatedContexts(this);

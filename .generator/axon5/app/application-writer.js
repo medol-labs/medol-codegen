@@ -24,7 +24,9 @@ const {
     automationProcessingGroup,
     beanNameForProcessingGroup,
     integrationProcessingGroup,
-    readModelProcessingGroup
+    isDataExchangeExecutionProcessor,
+    readModelProcessingGroupFor,
+    deploymentScopedProcessingGroup
 } = require('./axon-processing');
 
 const SHARED_KERNEL_MODULE = 'shared-kernel';
@@ -49,37 +51,6 @@ function processorDependency(processor, direction, elementType) {
     return (processor.dependencies ?? []).find((candidate) =>
         candidate.direction === direction && candidate.elementType === elementType
     );
-}
-
-function deploymentName(generator) {
-    return kebab(generator.currentDeployment?.name ?? generator.model.deployment ?? generator.modulePrefix ?? 'application');
-}
-
-function deploymentScopedProcessingGroup(generator, processingGroup) {
-    const [kind, ...rest] = processingGroup.split('-');
-    return `${kind}-${deploymentName(generator)}-${rest.join('-')}`;
-}
-
-function isDeploymentScopedDataExchangeReadModel(context, readmodel) {
-    const name = kebab(readmodel.name ?? readmodel.title);
-    return context === 'dataexchange' && (name === 'data-export-job-catalog' || name === 'data-import-job-catalog');
-}
-
-function readModelProcessingGroupFor(generator, context, readmodel) {
-    const group = readModelProcessingGroup(readmodel);
-    return hasBuiltinCapability(generator.model, 'DataExchange') && isDeploymentScopedDataExchangeReadModel(context, readmodel)
-        ? deploymentScopedProcessingGroup(generator, group)
-        : group;
-}
-
-function isDataExchangeExecutionProcessor(processor) {
-    const metadata = processor.metadata ?? {};
-    const uses = String(metadata.uses ?? '').toLowerCase();
-    return (metadata.on === 'DataExportRequested' || metadata.on === 'DataImportRequested')
-        && (uses === 'platformdataexchange.export'
-            || uses === 'platformdataexchange.import'
-            || uses.endsWith('dataexchange.export')
-            || uses.endsWith('dataexchange.import'));
 }
 
 const applicationWriterMethods = {

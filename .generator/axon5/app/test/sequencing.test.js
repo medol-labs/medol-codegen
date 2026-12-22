@@ -1,0 +1,162 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {fromCodegenModel} = require('../../../common/core/codegen-model');
+const {loadCodegenModel} = require('../../../common/core/codegen-model-loader');
+const {filterModelByDeployment} = require('../model-helpers');
+const {planSequencing, checkDeployments} = require('../sequencing');
+const {readModelWriterMethods} = require('../read-model-writer');
+const {processorWriterMethods} = require('../processor-writer');
+
+const serial = () => ({version: 1, mode: 'SERIAL', origin: 'EXPLICIT'});
+const field = name => ({name, type: 'UUID', cardinality: 'Single', optional: false});
+const target = (name, context = 'Orders') => ({context, name, field: 'rowId'});
+const source = event => ({path: event.name + '.itemId', id: event.id, name: event.name, context: 'Orders', members: ['itemId']});
+const binding = e => ({eventId: e.id, event: e.name, context: 'Orders', path: ['itemId'], type: 'UUID'});
+const inbound = e => ({id: e.id, name: e.name, context: 'Orders', elementType: 'EVENT', direction: 'INBOUND'});
+const keyed = (name, events) => ({version: 1, mode: 'KEYED', origin: 'EXPLICIT', target: target(name), bindings: events.map(binding)});
+
+function fixture() {
+    const element = (type, name) => ({id: name, type, name, title: name, modelContext: 'Orders', dependencies: [], fields: []});
+    const events = ['Created', 'Changed'].map(name => ({...element('EVENT', name), fields: [field('itemId'), field('other')]}));
+    const id = () => ({...field('rowId'), idAttribute: true, source: {
+        kind: 'direct', from: events.map(e => source(e).path), eventRefs: events.map(source)
+    }});
+    const command = {...element('COMMAND', 'Apply'), fields: [id()]};
+    const processors = events.map(e => ({...element('PROCESSOR', 'On' + e.name), sequencing: keyed('Apply', [e]),
+        dependencies: [inbound(e), {id: command.id, elementType: 'COMMAND', direction: 'OUTBOUND'}]}));
+    const view = {...element('READMODEL', 'View'), dependencies: events.map(inbound), fields: [id()],
+        sequencing: {...keyed('View', events), origin: 'PROJECTION_ID'}};
+    const slice = {id: 'record', name: 'Record', context: 'Orders', title: 'Record', commands: [command],
+        events, processors, readmodels: [view], concepts: [], tags: []};
+    const model = {rootPackage: 'example', contexts: [{name: 'Orders'}], slices: [slice]};
+    return {model, slice, events, processors, command, view};
+}
+
+test('both CodegenModel entry points preserve v1 and reject invalid input before deployment filtering', t => {
+    const {model, view} = fixture();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sequencing-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const write = () => fs.writeFileSync(path.join(dir, 'codegen-model.json'), JSON.stringify(model));
+    write();
+    for (const loaded of [fromCodegenModel(model), loadCodegenModel(dir)]) {
+        assert.deepEqual(loaded.slices[0].readmodels[0].sequencing, view.sequencing);
+    }
+    view.sequencing.version = 2;
+    model.deployments = [{name: 'Other', contexts: [{name: 'Elsewhere'}]}];
+    model.contexts.push({name: 'Elsewhere'});
+    write();
+    const old = process.env.CODEGEN_DEPLOYMENT;
+    try {
+        process.env.CODEGEN_DEPLOYMENT = 'Other';
+        assert.throws(() => loadCodegenModel(dir), /Orders.View.*version/);
+        assert.throws(() => fromCodegenModel(model), /Orders.View.*version/);
+    } finally {
+        if (old === undefined) delete process.env.CODEGEN_DEPLOYMENT;
+        else process.env.CODEGEN_DEPLOYMENT = old;
+    }
+});
+
+test('rejects forged identity, missing/duplicate/extra bindings, unsafe sources and unsupported declarations', () => {
+    for (const change of [
+        f => f.view.sequencing.bindings.pop(),
+        f => f.view.sequencing.bindings.push(binding(f.events[0])),
+        f => f.view.sequencing.bindings[1] = binding(f.events[0]),
+        f => f.view.sequencing.bindings[0].context = 'Unknown',
+        f => f.view.sequencing.bindings[0].type = 'Long',
+        f => f.view.sequencing.bindings[0].path = ['other'],
+        f => f.view.sequencing.bindings[0].path = ['itemId','nested'],
+        f => f.view.sequencing.target.name = 'Other',
+        f => f.view.sequencing.origin = 'GUESSED',
+        f => f.view.sequencing.mode = 'OTHER',
+        f => f.events[0].fields[0].optional = true,
+        f => f.events[0].fields[0].cardinality = 'Multiple',
+        f => f.view.fields[0].source.eventRefs.pop(),
+        f => f.view.fields[0].generated = true,
+        f => f.view.sync = true,
+        f => f.command.sequencing = serial(),
+        f => f.processors[0].metadata = {fanOutSource: 'Created.items'},
+        f => f.processors[0].sequencing.origin = 'PROJECTION_ID',
+        f => f.processors[0].sequencing.mode = 'SERIAL',
+        f => f.processors[0].sequencing.target.field = 'other'
+    ]) {
+        const f = fixture();
+        change(f);
+        assert.throws(() => fromCodegenModel(f.model), /sequencing/, String(change));
+    }
+});
+
+test('a shared namespace requires complete policy coverage, compatible modes, type and target', () => {
+    const {model, processors} = fixture();
+    const groups = planSequencing({model});
+    assert.equal(groups.get('automation-orders-record').length, 2);
+    assert(!groups.has('integration-orders-record'));
+    const [a,b] = processors;
+    b.sequencing.bindings[0].type = 'Long';
+    assert.throws(() => planSequencing({model}), /incompatible target/);
+    b.sequencing.bindings[0].type = 'UUID';
+    b.sequencing.target.name = 'Other';
+    assert.throws(() => planSequencing({model}), /incompatible target/);
+    b.sequencing = serial();
+    assert.throws(() => planSequencing({model}), /mixed SERIAL/);
+    a.sequencing = serial();
+    assert.doesNotThrow(() => planSequencing({model}));
+    delete b.sequencing;
+    assert.throws(() => planSequencing({model}), /partial coverage/);
+    delete a.sequencing;
+    assert.doesNotThrow(() => planSequencing({model}));
+});
+
+test('one event cannot select two paths inside one group', () => {
+    const {model, processors} = fixture();
+    const other = structuredClone(processors[0]);
+    other.name = 'Other';
+    other.sequencing.bindings[0].path = ['other'];
+    processors.push(other);
+    assert.throws(() => planSequencing({model}), /conflicting paths/);
+});
+
+test('preflight and emitted Kotlin use the same projection key even when the field was renamed', () => {
+    const {model, slice, view} = fixture();
+    let text;
+    const writer = {...readModelWriterMethods, model, _kotlinPath: p => p, fs: {write: (_, t) => {text = t;}}};
+    const write = () => writer._writeReadModelProjector('example.orders', 'orders', 'record', slice, view, 'View', view.fields);
+    write();
+    assert.equal(text.match(/findProjectionById\(event.itemId\)/g).length, 2);
+    view.fields[0].source.eventRefs[0].members = ['other'];
+    assert.throws(write, /projection writes event.other, expected event.itemId/);
+    assert.throws(() => planSequencing(writer), /projection writes event.other/);
+});
+
+test('deployment-local commands and remote calls use separate generated namespaces', () => {
+    const {model, slice, processors, command} = fixture();
+    const remote = {name: 'Remote', contexts: [{name: 'Warehouse'}]};
+    const local = {name: 'Local', contexts: model.contexts};
+    const other = {...command, id: 'send', modelContext: 'Warehouse', name: 'Send'};
+    const fullModel = {...model, deployments: [local, remote], slices: [...model.slices,
+        {context: 'Warehouse', commands: [other], events: [], readmodels: [], processors: []}]};
+    processors[1].dependencies[1].id = other.id;
+    processors[1].sequencing = serial();
+    const generator = {model: filterModelByDeployment(fullModel, local), fullModel};
+    const routes = [];
+    const writer = {...processorWriterMethods, ...generator,
+        _writeLocalCommandProcessor: () => routes.push('local'), _writeRemoteCommandProcessor: () => routes.push('remote'),
+        _writeIntegrationClient() {}, _integrationClientClass() {return 'Client';}};
+    writer._writeProcessors(slice);
+    assert.deepEqual(routes, ['local','remote']);
+    const groups = planSequencing(generator);
+    assert.equal(groups.get('automation-orders-record')[0].policy.mode, 'KEYED');
+    assert.equal(groups.get('integration-orders-record')[0].policy.mode, 'SERIAL');
+    assert.doesNotThrow(() => checkDeployments({...generator, model: fullModel, _isMonoMode: () => true,
+        _withDeployment(deployment, run) {this.model = filterModelByDeployment(fullModel, deployment); run();}}));
+});
+
+test('missing handlers fail closed, legacy models without a contract skip preflight', () => {
+    const {model, processors, view} = fixture();
+    processors[0].dependencies.pop();
+    assert.throws(() => planSequencing({model}), /no command handler/);
+    for (const item of [...processors, view]) delete item.sequencing;
+    assert.doesNotThrow(() => checkDeployments({model}));
+});

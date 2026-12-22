@@ -160,3 +160,81 @@ test('missing handlers fail closed, legacy models without a contract skip prefli
     for (const item of [...processors, view]) delete item.sequencing;
     assert.doesNotThrow(() => checkDeployments({model}));
 });
+
+const {sequencingCatalog, writeSequencing} = require('../sequencing-writer');
+const ejs = require('ejs');
+
+function render(model, namespaces = []) {
+    const writes = new Map();
+    writeSequencing({model, _destPath: p => p, _rootKotlinPath: p => p,
+        templatePath: p => path.join(__dirname, '../templates', p),
+        fs: {write: (p, text) => writes.set(p, text),
+            copyTpl: (src, p, data) => writes.set(p, ejs.render(fs.readFileSync(src, 'utf8'), data))}}, namespaces);
+    return {catalog: JSON.parse(writes.get('src/main/resources/medol/axon-sequencing.json')),
+        kotlin: writes.get('shared/infrastructure/sequencing/EventSequencing.kt')};
+}
+
+test('generated candidates stay inactive and distinguish reserved groups from mapped methods', () => {
+    const {model, processors} = fixture();
+    processors.forEach(p => p.sequencing = serial());
+    const {catalog, kotlin} = render(model, ['model-inference-queue', 'integration-orders-record']);
+    assert.equal(catalog.version, 1);
+    assert(catalog.groups.every(g => g.effective === 'LEGACY'));
+    assert.deepEqual(catalog.groups.map(g => g.candidate), ['SERIAL', 'LEGACY', 'LEGACY', 'KEYED']);
+    assert.equal(catalog.groups[2].coverage, 'UNVERIFIED');
+    assert.equal(catalog.groups[3].methods.length, 2);
+    assert.equal(catalog.groups[3].methods[0].origin, 'PROJECTION_ID');
+    assert.match(kotlin, /effective: Mode get\(\) = Mode.LEGACY/);
+    assert.match(kotlin, /Any = "medol:serial:v1"/);
+    assert.match(kotlin, /is example.orders.events.CreatedEvent -> event.`itemId`/);
+    assert.doesNotMatch(kotlin, /@Bean|@Component|@SequencingPolicy|ThreadLocal|Optional.empty|hashCode\(\) %/);
+    for (const g of catalog.groups.filter(g => g.className)) {
+        assert(kotlin.includes('class ' + g.className + ' : SequencingPolicy<EventMessage>'));
+        assert(kotlin.includes(g.digest));
+    }
+});
+
+test('semantic digests ignore export IDs and ordering but change with deployment, key path, type and tenant composition', () => {
+    const {model, processors, events, slice} = fixture();
+    const digest = () => sequencingCatalog({model}, []).groups[0].digest;
+    const initial = digest();
+    assert.match(initial, /^[0-9a-f]{64}$/);
+    processors.reverse();
+    events.reverse();
+    assert.equal(digest(), initial);
+    const oldId = events[0].id;
+    const changed = JSON.parse(JSON.stringify(model, (key, value) =>
+        (key === 'id' || key === 'eventId') && value === oldId ? 'new-id' : value));
+    assert.equal(sequencingCatalog({model: changed}, []).groups[0].digest, initial);
+    model.deployment = 'Other';
+    assert.notEqual(digest(), initial);
+    delete model.deployment;
+    processors[0].sequencing.bindings[0].path = ['other'];
+    assert.notEqual(digest(), initial);
+    processors[0].sequencing.bindings[0].path = ['itemId'];
+    for (const p of processors) p.sequencing.bindings[0].type = 'String';
+    assert.notEqual(digest(), initial);
+    slice.readmodels = [];
+    assert.match(render(model).kotlin, /!key.isNullOrBlank\(\)/);
+    for (const p of processors) p.sequencing.bindings[0].type = 'UUID';
+    model.tenancy = {enabled: true, managementContexts: ['Admin'],
+        directory: {context:'Admin', readModel:'Directory', mappings:{id:'id', state:'state'}},
+        memberships: {context:'Admin', readModel:'Memberships', mappings:{id:'id', tenant:'tenant', user:'user', state:'state'}}};
+    assert.notEqual(digest(), initial);
+    const {catalog, kotlin} = render(model);
+    assert.equal(catalog.groups[0].encoding, 'TENANT_PAIR_V1');
+    assert.match(kotlin, /message.metadata\(\)\["tenantId"\]/);
+    assert.match(kotlin, /event.medolTenantScope == tenant/);
+    assert.match(kotlin, /return TenantKey\(tenant, key\)/);
+});
+
+test('legacy and empty catalogs emit no policy, duplicate Kotlin event types are rejected', () => {
+    const {model, processors, view, events} = fixture();
+    events[1].title = events[0].title;
+    assert.throws(() => render(model), /Ambiguous Kotlin event class/);
+    for (const item of [...processors, view]) delete item.sequencing;
+    const legacy = render(model);
+    assert(legacy.catalog.groups.every(g => !g.digest && !g.className && g.coverage === 'UNDECLARED'));
+    assert.doesNotMatch(legacy.kotlin, /class Candidate/);
+    assert.deepEqual(render({...model, slices: []}).catalog.groups, []);
+});

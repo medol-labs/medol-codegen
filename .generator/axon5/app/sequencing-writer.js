@@ -1,0 +1,82 @@
+const {createHash} = require('node:crypto');
+const {pascal, kebab} = require('./model-helpers');
+const {hasBuiltinCapability} = require('../../common/core/builtin-capabilities');
+const {planSequencing} = require('./sequencing');
+
+const sha256 = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const serialKey = 'medol:serial:v1';
+
+function describe(namespace, handlers, deployment, rootPackage) {
+    const policy = handlers[0]?.policy;
+    const candidate = policy?.mode ?? 'LEGACY';
+    const keyed = candidate === 'KEYED';
+    const methods = handlers.map(h => {
+        const binding = keyed && h.policy.bindings.find(b => b.eventId === h.eventId);
+        return {
+            handler: h.handler, event: h.event, eventId: h.eventId, eventClass: rootPackage + '.' + h.eventClass,
+            ...(policy && {origin: h.policy.origin}),
+            ...(binding && {path: binding.path, type: binding.type})
+        };
+    }).sort((a,b) => compare(a.handler,b.handler) || compare(a.event,b.event));
+    const coverage = policy ? 'MAPPED' : methods.length ? 'UNDECLARED' : 'UNVERIFIED';
+    const summary = {namespace, effective: 'LEGACY', candidate, coverage, methods};
+    if (!policy) return summary;
+
+    const encoding = keyed ? (handlers[0].tenant ? 'TENANT_PAIR_V1' : 'NATIVE_V1') : 'CONSTANT_V1';
+    // Only semantic identities participate. Export IDs, display names, source
+    // order and the distinction between explicit and inferred are not routing inputs.
+    const target = keyed && {context: policy.target.context, name: policy.target.name, field: policy.target.field};
+    const rule = {version: 1, deployment, namespace, candidate, encoding,
+        ...(keyed ? {target, ...(handlers[0].tenant && {tenantMetadata: 'tenantId', tenantField: 'medolTenantScope'})} : {serialKey})};
+    const digest = sha256({...rule, methods: methods.map(({handler, event, path, type}) => ({handler, event, path, type}))});
+    const className = 'Candidate' + pascal(namespace) + '_' + sha256(namespace).slice(0, 12);
+    const classes = new Map();
+    for (const method of methods) {
+        const previous = classes.get(method.eventClass);
+        if (previous && previous !== method.eventId) throw new Error(`Ambiguous Kotlin event class in ${namespace}: ${method.eventClass}`);
+        classes.set(method.eventClass, method.eventId);
+        if (keyed && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(method.path[0])) throw new Error('Invalid Kotlin sequencing field in ' + namespace);
+    }
+    return {...summary, ...rule, digest, className};
+}
+
+function sequencingCatalog(generator, namespaces) {
+    const {model, currentDeployment} = generator;
+    const deployment = currentDeployment?.name ?? model.deployment ??
+        (model.deployments?.length === 1 ? model.deployments[0].name : undefined) ?? 'application';
+    const planned = planSequencing(generator);
+    const names = new Set([...namespaces, ...planned.keys()]);
+    // These notification handlers rely on automatic discovery rather than
+    // explicitly declared EventProcessorDefinition beans.
+    if (hasBuiltinCapability(model, 'SystemNotification') && model.slices.some(s => s.context === 'SystemNotification' &&
+        s.commands.some(c => c.name === 'PublishSystemNotification'))) {
+        for (const s of model.slices) {
+            if (s.events.some(e => e.notifiable)) names.add('system-notification-' + kebab(s.context) + '-' + kebab(s.name));
+        }
+    }
+    const groups = [...names].sort().map(name => describe(name, planned.get(name) ?? [], deployment, model.rootPackage));
+    return {version: 1, deployment, groups};
+}
+
+function templateData(model, catalog) {
+    const candidates = catalog.groups.filter(g => g.className).map(g => ({
+        ...g, branches: [...new Map(g.methods.map(m => [m.eventClass, m])).values()]
+    }));
+    // Bound the bytecode size of each initializer for large processor catalogs.
+    const chunks = [];
+    for (let i = 0; i < catalog.groups.length; i += 64) chunks.push(catalog.groups.slice(i, i + 64));
+    return {rootPackage: model.rootPackage, deployment: catalog.deployment, candidates, chunks,
+        literal: value => JSON.stringify(value).replaceAll('$', '\\$')};
+}
+
+function writeSequencing(generator, namespaces) {
+    const catalog = sequencingCatalog(generator, namespaces);
+    generator.fs.write(generator._destPath('src/main/resources/medol/axon-sequencing.json'),
+        JSON.stringify(catalog, null, 2) + '\n');
+    generator.fs.copyTpl(generator.templatePath('sequencing/EventSequencing.kt.tpl'),
+        generator._rootKotlinPath('shared/infrastructure/sequencing/EventSequencing.kt'),
+        templateData(generator.model, catalog));
+}
+
+module.exports = {sequencingCatalog, writeSequencing};

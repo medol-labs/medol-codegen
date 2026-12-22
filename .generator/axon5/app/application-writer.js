@@ -97,6 +97,9 @@ const applicationWriterMethods = {
     _writeMonoSlices() {
         for (const deployment of this.model.deployments ?? []) {
             this._withDeployment(deployment, () => {
+                if (this.answers.generatorType.toLowerCase() === 'slices') {
+                    require('./sequencing-writer').writeSequencing(this, this._eventProcessorNamespaces());
+                }
                 const selected = this.answers.sliceNames ?? this.model.slices.map((slice) => slice.title);
                 const selectedSlices = this.model.slices.filter((slice) => selected.includes(slice.title));
                 captureJourneyInterface(this, selectedSlices, () => {
@@ -299,6 +302,7 @@ const applicationWriterMethods = {
     _writeEventProcessorConfiguration() {
         cleanupOperationAudit(this);
         const namespaces = this._eventProcessorNamespaces();
+        require('./sequencing-writer').writeSequencing(this, namespaces);
         const usedBeanNames = new Set();
         const beanMethods = namespaces
             .map((namespace) => {

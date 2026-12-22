@@ -362,3 +362,28 @@ CodegenModel 的事件消费者可以携带 `sequencing.version = 1`。生成器
 - 没有契约的组沿用既有策略。当前检查范围为生成器可识别的事件方法，不覆盖额外注册的手写 Spring 处理器。通过检查不会启用新的 Axon 顺序策略，也不会迁移 Token。切换前仍需核对运行时注册目录和历史进度。
 
 在 `.generator` 下运行 `node --test axon5/app/test/sequencing.test.js` 可验证契约、分组和投影写入键检查。
+
+## R5-F2-B2 顺序策略候选目录
+
+Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都会更新目录。目录以部署内的完整模型为准，首次编译按键策略前应生成其依赖的所有事件类。
+
+- `src/main/kotlin/<根包>/shared/infrastructure/sequencing/EventSequencing.kt` 包含按命名空间索引的 `EventSequencing.groups`、无参策略类和强类型提取方法。
+- `src/main/resources/medol/axon-sequencing.json` 包含部署、命名空间、消费方法、事件 ID、事件类型、字段路径、目标身份和策略摘要。查看 `groups[].candidate` 可以区分 KEYED、SERIAL 和 LEGACY。
+
+所有条目的 `effective` 均为 LEGACY。生成器保留现有的处理器定义与方法注解。目录中的候选类没有注册为 Spring Bean，也没有切换配置。离线检查可通过 `group.policy?.getDeclaredConstructor()?.newInstance()` 构造候选类，向 `sequenceIdentifierFor` 传入带已反序列化载荷的 EventMessage。
+
+| coverage | 含义 |
+|---|---|
+| MAPPED | 在生成模型中已覆盖的候选组，仍需运行时验证 |
+| UNDECLARED | 生成方法没有顺序契约 |
+| UNVERIFIED | 仅发现命名空间，例如预留组、内置队列或特殊处理器 |
+
+候选摘要按部署、组、策略版本、编码、业务身份及排序后的方法与事件来源计算 SHA-256。展示标题、导出 ID、声明顺序和显式或推导来源不影响摘要。摘要用于离线比较，不能充当集群生效凭证。
+
+| 编码 | 取值 |
+|---|---|
+| NATIVE_V1 | 保留 UUID、Long 或非空白 String 的类型和原值 |
+| TENANT_PAIR_V1 | 按租户、业务键的顺序组合，要求消息元数据 tenantId 非空白且与事件 medolTenantScope 相同 |
+| CONSTANT_V1 | 整组使用固定字符串 `medol:serial:v1`，跨租户也不拆分 |
+
+按键提取遇到无法识别的载荷、缺键、空白键或租户冲突时抛出异常。异常信息不包含实际键值。切换前仍需验证历史事件反序列化、过滤失败时的 Token 行为、手写方法覆盖和集群切换边界。内置推理队列保持 LEGACY。

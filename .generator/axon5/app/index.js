@@ -190,6 +190,7 @@ class Axon5Generator extends Generator {
             if (this._isMonoMode()) {
                 this._writeMonoSlices();
             } else {
+                if (type === 'slices') require('./sequencing-writer').writeSequencing(this, this._eventProcessorNamespaces());
                 const selected = this.answers.sliceNames ?? this.model.slices.map((slice) => slice.title);
                 const selectedSlices = this.model.slices.filter((slice) => selected.includes(slice.title));
                 captureJourneyInterface(this, selectedSlices, () => {

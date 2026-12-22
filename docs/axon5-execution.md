@@ -95,6 +95,33 @@ capacity.publish(AxonCapacitySnapshot(3L, mapOf("readmodel-example" to 4)))
 - 回调读取内存快照。Axon Coordinator 在原生领取周期中释放超额分段、重新领取可用 Token。该过程异步完成，可能需要多个检查周期。通过 `processingStatus()` 以及 Token Store 的实际所有者确认。容量控制不指定分段编号，不重置 Token，不调整分段拓扑。
 - 所有实例的可用容量之和不足时，会有分段暂停消费。计划交接应先为目标实例留出容量，再降低源实例上限。此组件不提供节点发现、集群分配算法、持久计划或外部管理接口。涉及外部副作用的处理器仍需要幂等写入和重试保护。
 
+## Axon 消费节点注册与启动资格（R5-B）
+
+使用生成的 PostgreSQL 迁移和 JPA Token Store 时，可启用以下配置。默认关闭，关闭时沿用原有 Token Store，不启动心跳线程。
+
+```yaml
+medol:
+  axon:
+    cluster:
+      enabled: true
+      cluster-id: production
+      application-id: example
+      node-id: consumer-0
+      roles: [consumer]
+      weight: 100
+      heartbeat-interval: 5s
+      membership-timeout: 20s
+      auto-ready: true
+```
+
+共享同一组 Token 的实例应使用相同的集群和应用标识，各自使用独立的逻辑节点名。注册范围仅影响发现，不隔离 Token 表。节点、集群、应用和角色标识限 1 到 128 个英文字母、数字或 `_.:-`。超时至少覆盖三个心跳周期，最长一天。
+
+1. 启动时向 `medol_axon_node` 注册 `STARTING`。有效同名进程会阻止启动。已停止或过期的记录可原子接管，代次递增。每次进程启动生成 UUID，JPA Token 所有者为 `axon-<UUID>`。
+2. 启动期间允许初始化无主分段，禁止领取。Spring 发布 `ApplicationReadyEvent` 后登记处理器名称集合的摘要并默认进入 `READY`。设置 `auto-ready: false` 时，应用可在启动完成且容量快照已安装后调用 `AxonNodeLifecycle.markReady()`。
+3. `AxonNodeRegistry.members()` 按数据库时间计算有效状态，`readyMembers()` 仅返回就绪节点。角色、权重和目录摘要供分配策略使用，当前不会自动修改领取上限。
+4. 每个进程使用一个心跳线程。续租同时核对逻辑身份、代次、UUID、状态和有效期。数据库异常时只保留最近确认的本地单调时钟截止时间。续租遭拒或超过截止时间后进入终态 `EXPIRED`，停止新领取、处理器入口、续租及 Token 写入，恢复需重启进程。
+5. 调用 `drain()` 或关闭上下文时进入 `DRAINING`，拒绝新领取，让 Axon 按零容量释放已有分段。正常销毁登记 `STOPPED`。异常退出后仍需等待原生 Token 释放或超时。已进入处理器的外部副作用仍需业务幂等保护。
+
 ## 配置推理执行
 
 在应用的外部 Spring 配置文件添加以下配置。配置按后端实例生效。

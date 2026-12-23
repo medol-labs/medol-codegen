@@ -22,6 +22,22 @@ for (const kind of ['Import', 'Export']) {
 const {stateWriterMethods} = require('../state-writer');
 const {transitionForCommand} = require('../model-helpers');
 
+test('only an exact composite unique key requires all selection tags together', () => {
+    const fields = ['groupId', 'itemId'].map(name => ({name, alias: name, type: 'UUID', tag: {name}}));
+    const slice = {name: 'Add', context: 'Jobs', concepts: ['Entry'], commands: [{name: 'Add', fields}]};
+    let code;
+    const writer = {...stateWriterMethods, model: {rootPackage: 'example', concepts: [], slices: [slice]},
+        fs: {write: (_, text) => { code = text; }}, _kotlinPath: path => path};
+    const generate = () => writer._writeState('example.jobs.entry', 'jobs', 'entry', slice, {name: 'EntrySelection', fields}, []);
+    generate();
+    assert.match(code, /EventCriteria\.either\(/);
+    slice.specifications = [{validates: ['unique (Entry.itemId, Entry.groupId)']}];
+    generate();
+    assert.doesNotMatch(code, /EventCriteria\.either\(/);
+    assert.equal(code.match(/EventCriteria\.havingTags\(/g).length, 1);
+    assert.match(code, /selection\.groupId[\s\S]*selection\.itemId/);
+});
+
 test('partial generation retains all event handlers of the selected concept', () => {
     const slice = (name, context = 'Jobs') => ({name, title: name, context, concepts: ['Work'],
         commands: [{name, fields: [], dependencies: []}], events: [{id: context + name, name: name + 'Done', fields: []}], tags: []});

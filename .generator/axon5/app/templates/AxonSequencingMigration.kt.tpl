@@ -7,28 +7,35 @@ import org.axonframework.messaging.eventhandling.processing.streaming.token.Glob
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor
 import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.core.env.StandardEnvironment
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import <%= rootPackage %>.infra.umadb.GrpcUmaDbClient
 import <%= rootPackage %>.infra.umadb.UmaDbClient
 import <%= rootPackage %>.infra.umadb.UmaDbEventStorageProperties
 import <%= rootPackage %>.shared.infrastructure.sequencing.EventSequencing
 import java.security.MessageDigest
 import java.sql.Connection
-import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.time.Duration
 import java.util.HexFormat
 
-/** Offline control-plane change. Never create a Spring context, claim a segment or rewrite a Token. */
+/** Offline entry point. Only the explicit drain path runs native Axon consumers. */
 object AxonSequencingMigration {
     private val mapper = ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-    private fun hash(value: Any): String = HexFormat.of().formatHex(
+    internal fun hash(value: Any): String = HexFormat.of().formatHex(
         MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(value)))
 
     fun run(args: List<String>) {
         val options = args.associate { it.substringBefore('=') to it.substringAfter('=', "") }
         val approval = options["--apply"]
-        require(args.size == options.size && args.all {
+        val drain = options["--drain"]
+        if (drain != null) {
+            require(args.size == options.size && args.all {
+                it == "--offline" || it.matches(Regex("--drain=[A-Za-z0-9_.:-]+(,[A-Za-z0-9_.:-]+)*|--timeout=[1-9][0-9]{0,3}|--apply=[a-f0-9]{64}"))
+            } && ("--offline" in options) == (approval != null)) {
+                "axon-sequencing --drain=NAME[,NAME...] [--timeout=SECONDS] [--offline --apply=PLAN]"
+            }
+        } else require(args.size == options.size && args.all {
             it == "--offline" || it.matches(Regex("--processor=.+|--target=(KEYED|SERIAL)|--(apply|rollback)=[a-f0-9]{64}"))
         } && "--processor" in options && (("--target" in options) xor ("--rollback" in options)) &&
             (("--offline" in options) == (approval != null))) {
@@ -48,10 +55,16 @@ object AxonSequencingMigration {
         val props = UmaDbEventStorageProperties(target, env.getProperty("medol.axon.umadb.plaintext", "true").toBooleanStrict(),
             env.getProperty("medol.axon.umadb.api-key", ""), 1,
             Duration.parse(env.getProperty("medol.axon.umadb.request-timeout", "PT10S")))
-        val name = options.getValue("--processor")
         GrpcUmaDbClient(props).use { client ->
-            DriverManager.getConnection(url, env.getRequiredProperty("spring.datasource.username"),
-                env.getRequiredProperty("spring.datasource.password")).use { db ->
+            val datasource = DriverManagerDataSource(url, env.getRequiredProperty("spring.datasource.username"),
+                env.getRequiredProperty("spring.datasource.password"))
+            datasource.connection.use { db ->
+                if (drain != null) {
+                    AxonSequencingDrain.execute(datasource, db, cluster, segments, client, props, drain.split(','),
+                        options["--timeout"]?.toInt() ?: 120, approval)
+                    return
+                }
+                val name = options.getValue("--processor")
                 execute(db, cluster, name, segments.count(name), options["--target"], options["--rollback"], approval) {
                     boundary(client, target, it)
                 }
@@ -61,10 +74,13 @@ object AxonSequencingMigration {
 
     internal data class Boundary(val position: Long, val source: String)
 
-    internal fun boundary(client: UmaDbClient, endpoint: String, at: Long? = null): Boundary {
-        val head = if (at == null) client.head().join().position() else Math.subtractExact(at, 1L)
+    internal fun boundary(client: UmaDbClient, endpoint: String, at: Long? = null, deadline: Long? = null): Boundary {
+        fun <T> await(request: java.util.concurrent.CompletableFuture<T>): T =
+            if (deadline == null) request.join()
+            else request.get(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)
+        val head = if (at == null) await(client.head()).position() else Math.subtractExact(at, 1L)
         check(head > 0) { "Cannot prove a boundary for an empty UmaDB source" }
-        val last = client.read(UmaDbClient.ReadRequest(head, 1, 1, emptyList())).join().events().single()
+        val last = await(client.read(UmaDbClient.ReadRequest(head, 1, 1, emptyList()))).events().single()
         check(last.position() == head && last.event().eventIdentifier().isNotBlank()) { "Unverifiable UmaDB head" }
         // Same convention as UmaDbEventStorageEngine.trackedContext and latestToken.
         return Boundary(Math.addExact(head, 1L), hash(listOf(endpoint, last.event().eventIdentifier())))
@@ -77,7 +93,9 @@ object AxonSequencingMigration {
         tokens(db, name, cutover.segments, Boundary(cutover.position, cutover.source), timeout)
     }
 
-    private fun tokens(db: Connection, name: String, count: Int, boundary: Boundary, resumeTimeout: Int? = null): String {
+    internal fun tokens(db: Connection, name: String, count: Int, boundary: Boundary,
+                        resumeTimeout: Int? = null, drainPositions: MutableList<Long>? = null): String {
+        require(resumeTimeout == null || drainPositions == null)
         AxonSegmentPolicy.validateCount(count)
         val proof = mutableListOf<List<Any>>()
         db.bind("""
@@ -92,19 +110,31 @@ object AxonSequencingMigration {
                         "Invalid segment topology for $name"
                     }
                     check(resumeTimeout != null || row.getString(3) == null) { "Claimed segment $name/$id" }
-                    check(row.getString(4) == GlobalSequenceTrackingToken::class.java.name) {
-                        "Unsupported, replaying or missing Token at $name/$id"
-                    }
                     val bytes = checkNotNull(row.getBytes(6)) { "Missing Token at $name/$id" }
                     val tree = mapper.readTree(bytes)
-                    val index = tree.path("globalIndex")
-                    check(tree.isObject && tree.size() == 1 && index.isIntegralNumber && index.canConvertToLong()) {
-                        "Invalid global Token at $name/$id"
+                    val global = GlobalSequenceTrackingToken::class.java.name
+                    val type = row.getString(4)
+                    // Only a virgin empty-store replay marker can enter a drain, never a reset in progress.
+                    val position = if (drainPositions != null && type == global.substringBeforeLast('.') + ".ReplayToken") {
+                        check(tree == mapper.readTree("""{"tokenAtReset":{"@class":"$global","globalIndex":-1},"currentToken":null,"resetContext":""}""")) {
+                            "Active or unsupported replay at $name/$id"
+                        }
+                        -1L
+                    } else {
+                        check(type == global) { "Unsupported, replaying or missing Token at $name/$id" }
+                        val index = tree.path("globalIndex")
+                        check(tree.isObject && tree.size() == 1 && index.isIntegralNumber && index.canConvertToLong()) {
+                            "Invalid global Token at $name/$id"
+                        }
+                        index.longValue()
                     }
-                    val position = index.longValue()
-                    // Running peers may already have advanced after the offline switch.
-                    check(if (resumeTimeout == null) position == boundary.position else position >= boundary.position) {
-                        "Unsafe Token at $name/$id, boundary ${boundary.position}"
+                    when {
+                        drainPositions != null -> {
+                            check(position == -1L || position in 1..boundary.position) { "Unsafe drain position at $name/$id" }
+                            drainPositions.add(position)
+                        }
+                        resumeTimeout != null -> check(position >= boundary.position) { "Rewound Token at $name/$id" }
+                        else -> check(position == boundary.position) { "Unsafe Token at $name/$id, boundary ${boundary.position}" }
                     }
                     proof.add(listOf(id, count - 1, row.getString(5), hash(bytes), row.getString(7), row.getString(8)))
                 }

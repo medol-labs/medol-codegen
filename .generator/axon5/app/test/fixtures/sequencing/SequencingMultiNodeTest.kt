@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import tech.medo.infra.umadb.*
 import tech.medo.orders.events.OrderRecordedEvent
+import tech.medo.orders.events.OrderDispatchedEvent
 import tech.medo.orders.events.OrderAmendedEvent
 
 /** Only the generated application JVMs write projections, processor leases and Tokens. */
@@ -126,13 +127,17 @@ class SequencingMultiNodeTest {
         val order = OrderRecordedEvent(UUID(0, key), label)
         // Each trigger type exercises both hash segments.
         val payload = if (events.size % 4 < 2) order else OrderAmendedEvent(order.orderId, label)
+        store(payload)
+        events.add(order)
+    }
+
+    private fun store(payload: Any) {
         val message = GenericEventMessage(resolver.resolve(payload.javaClass).orElseThrow(), payload)
         @Suppress("UNCHECKED_CAST")
         val tx = engine.appendEvents(AppendCondition.none(), null, listOf(GenericTaggedEventMessage(message, emptySet())))
             .join() as EventStorageEngine.AppendTransaction<Any>
         tx.afterCommit(tx.commit().join()).join()
         payloads.add(payload)
-        events.add(order)
     }
 
     private fun installAudit() {
@@ -155,7 +160,7 @@ class SequencingMultiNodeTest {
     private fun verify() {
         val persisted = client.read(UmaDbClient.ReadRequest(0, null, 64, emptyList())).join().events()
         assertEquals(payloads, persisted.map { it.event().payload() })
-        assertEquals(events.indices.map { it + 1L }, persisted.map { it.position() })
+        assertEquals(payloads.indices.map { it + 1L }, persisted.map { it.position() })
         for (table in listOf("order_progress", "serial_progress")) {
             val writes = db.query("select order_id,label from c4_writes where projection=? order by seq",
                 { row,_ -> OrderRecordedEvent(row.getObject(1, UUID::class.java), row.getString(2)) }, table)
@@ -247,7 +252,20 @@ class SequencingMultiNodeTest {
 
     private fun offline(rollback: Boolean) {
         drain()
+        // This event belongs to none of the three subscriptions. No handler may run to bridge it.
+        store(OrderDispatchedEvent(UUID.randomUUID()))
+        val stale = tokens()
+        val writes = db.queryForList("select * from c4_writes order by seq")
+        val names = groups.keys.toList()
+        fun bridge(approval: String?) = source.connection.use {
+            AxonSequencingDrain.execute(source, it, settings, AxonSegmentPolicy(), client, props, names, 30, approval)
+        }
+        val plan = bridge(null)
+        assertEquals(stale, tokens())
+        assertEquals(plan, bridge(plan))
+        assertEquals(writes, db.queryForList("select * from c4_writes order by seq"))
         val before = tokens()
+        check(before.all { it["pos"] == (payloads.size + 1).toString() && it["owner"] == null })
         // Plan IDs include physical Token row identity as well as application progress.
         val physical = db.queryForList("select xmin::text, timestamp from token_entry order by processor_name, segment")
         for ((name, mode) in groups) {
@@ -319,7 +337,7 @@ class SequencingMultiNodeTest {
             start("stale", oldPlans)
             phase("rollback")
             drain()
-            assertEquals(listOf(9L,9L,9L,27L,27L,27L), db.queryForList(
+            assertEquals(listOf(10L,10L,10L,29L,29L,29L), db.queryForList(
                 "select token_position from medol_axon_sequencing_history order by next_epoch", Long::class.java))
             assertEquals(groups.size, db.queryForObject("""select count(*) from medol_axon_sequencing_history r
                 join medol_axon_sequencing_history f on f.plan_id=r.rollback_of

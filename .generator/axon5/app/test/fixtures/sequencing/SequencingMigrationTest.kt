@@ -193,6 +193,7 @@ class SequencingMigrationTest {
             prepare()
             db.execute("update token_entry set $assignment where segment=1")
             assertThrows(IllegalStateException::class.java) { change() }
+            assertThrows(IllegalStateException::class.java) { drain() }
         }
         db.execute("delete from token_entry where segment=1")
         assertThrows(IllegalStateException::class.java) { change() }
@@ -247,8 +248,84 @@ class SequencingMigrationTest {
     @Test fun liveRegistrationOrWrongCatalogBlocksPlan() {
         registry.register(UUID.randomUUID())
         assertThrows(IllegalStateException::class.java) { change() }
+        assertThrows(IllegalStateException::class.java) { drain() }
         db.execute("truncate medol_axon_node,medol_axon_sequencing")
         db.update("insert into medol_axon_sequencing values ('lab','orders',?,'LEGACY',?,1,false)", name, "a".repeat(64))
         assertThrows(IllegalStateException::class.java) { change() }
+    }
+
+    private fun drain(approval: String? = null, names: List<String> = listOf(name),
+                      reader: UmaDbClient = client, timeout: Int = 20) = source.connection.use {
+        AxonSequencingDrain.execute(source, it, cluster, AxonSegmentPolicy(), reader,
+            UmaDbEventStorageProperties(endpoint, true, "", 16, Duration.ofSeconds(5)), names, timeout, approval)
+    }
+
+    @Test fun rejectsUnresponsiveSourceWithoutClaims() {
+        val before = snapshot()
+        val stalled = object : UmaDbClient by client {
+            override fun read(request: UmaDbClient.ReadRequest) =
+                java.util.concurrent.CompletableFuture<UmaDbClient.ReadResult>()
+        }
+        assertThrows(java.util.concurrent.TimeoutException::class.java) { drain(reader = stalled, timeout = 1) }
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun drainsOnlyUnrelatedTailAndReleasesClaimsBeforeSwitch() {
+        val tail = List(130) { StoredEvent(UUID.randomUUID().toString(), "TestBoundary", Instant.now(),
+            emptyMap(), mapOf("n" to it), emptyList()) }
+        client.append(UmaDbClient.AppendRequest(tail, null)).join()
+        val before = snapshot()
+        assertThrows(IllegalStateException::class.java) { change() }
+        val plan = drain()
+        assertEquals(before, snapshot())
+        append()
+        assertThrows(IllegalStateException::class.java) { drain(plan) }
+        assertEquals(before, snapshot())
+        val approved = drain()
+        assertEquals(approved, drain(approved))
+        val after = snapshot()
+        assertNotEquals(before, after)
+        assertEquals(0, db.queryForObject("select count(*) from token_entry where owner is not null", Int::class.java))
+        assertEquals(0, db.queryForObject("select count(*) from $history", Int::class.java))
+        drain(drain())
+        assertEquals(after, snapshot())
+        change(change())
+    }
+
+    @Test fun refusesPendingBusinessEventsAndMissingHistory() {
+        val before = snapshot()
+        val payload = tech.medo.orders.events.OrderRecordedEvent(UUID.randomUUID(), "pending")
+        val type = org.axonframework.messaging.core.annotation.AnnotationMessageTypeResolver()
+            .resolve(payload.javaClass).orElseThrow()
+        val event = StoredEvent(UUID.randomUUID().toString(), type.name(), Instant.now(),
+            mapOf("axon_payload_type" to payload.javaClass.name), payload, emptyList())
+        client.append(UmaDbClient.AppendRequest(listOf(event), null)).join()
+        append()
+        val pending = assertThrows(IllegalStateException::class.java) { drain() }
+        assertTrue(pending.message.orEmpty().contains("Pending business event"))
+        val hole = object : UmaDbClient by client {
+            override fun read(request: UmaDbClient.ReadRequest) = client.read(request).thenApply {
+                if (request.limit() == 1) it else UmaDbClient.ReadResult(it.events().drop(1))
+            }
+        }
+        assertThrows(IllegalStateException::class.java) { drain(reader = hole) }
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun rejectsCompetingMaintenanceAndStaleSnapshots() {
+        append()
+        val plan = drain()
+        source.connection.use { lock ->
+            lock.autoCommit = false
+            lock.createStatement().execute("lock table medol_axon_node in share row exclusive mode")
+            assertThrows(java.sql.SQLException::class.java) { drain(plan) }
+            lock.rollback()
+        }
+        db.update("update token_entry set timestamp='renewed'")
+        assertThrows(IllegalStateException::class.java) { drain(plan) }
+        assertThrows(IllegalArgumentException::class.java) { drain(names = listOf(name, name)) }
+        assertThrows(IllegalArgumentException::class.java) { drain(names = listOf(name, "unknown")) }
+        db.update("update token_entry set token=lo_from_bytea(0,?) where segment=0", payload(boundary().position + 1))
+        assertThrows(IllegalStateException::class.java) { drain() }
     }
 }

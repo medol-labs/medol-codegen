@@ -4,6 +4,11 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+const cluster = process.argv.includes('--cluster');
+const fixtures = cluster ? ['SequencingMultiNodeTest'] : [
+    'SequencingRuntimeTest', 'SequencingGuardTest', 'SequencingClusterTest', 'SequencingMigrationTest'
+];
+const suites = cluster ? fixtures : [...fixtures, 'AxonNodeLifecycleTest', 'AxonNodeAllocationTest', 'AxonNodeBalanceTest'];
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../../..');
 const medol = process.env.MEDOL_SOURCE_ROOT ?? path.resolve(repo, '../medol');
@@ -40,9 +45,9 @@ const annotated = source.slice(0, source.indexOf('interface ')) + source.slice(s
     .replace('@EventHandler', '@EventHandler\n    ' + annotation);
 const tests = path.join(root, 'src/test/kotlin');
 mkdirSync(tests, {recursive: true});
-writeFileSync(path.join(tests, 'ProbeProjector.kt'), annotated);
-for (const name of ['SequencingRuntimeTest.kt', 'SequencingGuardTest.kt', 'SequencingClusterTest.kt', 'SequencingMigrationTest.kt']) {
-    copyFileSync(path.join(fixture, name), path.join(tests, name));
+if (!cluster) writeFileSync(path.join(tests, 'ProbeProjector.kt'), annotated);
+for (const name of fixtures) {
+    copyFileSync(path.join(fixture, `${name}.kt`), path.join(tests, `${name}.kt`));
 }
 
 const docker = (...args) => execFileSync('docker', args, {encoding: 'utf8'}).trim();
@@ -56,7 +61,7 @@ try {
     docker('exec', postgres, 'sh', '-c', 'for i in $(seq 1 60); do pg_isready -h 127.0.0.1 -U postgres && exit 0; sleep 1; done; exit 1');
     const target = docker('port', container, '50051/tcp');
     if (!/^127\.0\.0\.1:\d+$/.test(target)) throw new Error('Expected a loopback-only UmaDB fixture');
-    execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', '-Dtest=SequencingRuntimeTest,SequencingGuardTest,SequencingClusterTest,SequencingMigrationTest,AxonNodeLifecycleTest,AxonNodeAllocationTest,AxonNodeBalanceTest',
+    execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', `-Dtest=${suites.join(',')}`,
         `-Dc1.database=jdbc:postgresql://${database}/postgres`,
         '-Dkotlin.compiler.daemon=false', `-Db3.target=${target}`, 'test'], {cwd: root, stdio: 'inherit', timeout: 300000});
 } finally {

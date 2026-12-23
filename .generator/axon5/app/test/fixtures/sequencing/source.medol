@@ -14,11 +14,13 @@ context Orders {
       subscribe OrderRecorded
       sequence serial
       orderId: UUID id from OrderRecorded.orderId
+      correlation: String from OrderRecorded.correlation
     }
     readmodel OrderProgress[] {
       subscribe OrderRecorded
       sequence by orderId
       orderId: UUID id from OrderRecorded.orderId
+      correlation: String from OrderRecorded.correlation
     }
   }
 }

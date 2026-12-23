@@ -248,6 +248,8 @@ test('compiled catalog pins generated handler names, including split automation 
     processors[0].dependencies.push(inbound(events[1]));
     processors[0].sequencing = keyed('Apply', events);
     const {catalog, kotlin} = render(model);
+    assert.equal(catalog.groups.find(g => g.namespace.startsWith('automation-')).componentRouting, 'SHARED_POLICY_V1');
+    assert.equal(catalog.groups.find(g => g.namespace.startsWith('readmodel-')).componentRouting, undefined);
     const methods = catalog.groups.flatMap(g => g.methods);
     assert.deepEqual(methods.map(m => m.handlerClass), [
         'example.orders.record.OnCreatedOnOrdersChangedProcessor',

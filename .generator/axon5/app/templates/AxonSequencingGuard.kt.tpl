@@ -6,6 +6,9 @@ import java.util.Optional
 import org.axonframework.messaging.core.annotation.HandlerEnhancerDefinition
 import org.axonframework.messaging.core.annotation.MessageHandlingMember
 import org.axonframework.messaging.core.annotation.WrappedMessageHandlingMember
+import org.axonframework.messaging.eventhandling.EventHandlingComponent
+import org.axonframework.messaging.eventhandling.processing.streaming.pooled.PooledStreamingEventProcessorConfiguration
+import org.axonframework.messaging.eventhandling.processing.streaming.segmenting.SequenceOverridingEventHandlingComponent
 import org.axonframework.messaging.eventhandling.EventMessage
 import org.axonframework.messaging.eventhandling.annotation.MethodSequencingPolicyEventHandlerDefinition
 import java.util.HexFormat
@@ -121,9 +124,7 @@ class AxonSequencingGuard(
     @Volatile private var registrations = emptyList<Registration>()
     internal val plans = settings.plans.toMap()
     init { require(plans.isEmpty() || clustered) { "Sequencing plans require cluster admission" } }
-    fun snapshot() = registrations.map {
-        it.copy(propagating = it.namespace in checked, bound = it.plan != null && bindings.complete(it.actual))
-    }
+    private val routed = ConcurrentHashMap<String, MutableSet<String>>()
 
     internal val expected = run {
         val bytes = checkNotNull(javaClass.getResourceAsStream("/medol/axon-sequencing.json")) {
@@ -148,6 +149,37 @@ class AxonSequencingGuard(
     }
 
     internal val bindings = AxonMethodBindings(plans, expected)
+
+    private val multiComponent = plans.keys.associateWith { name ->
+        expected.getValue(name).map { it.substringBefore('#') }.distinct().size
+    }.filterValues { it > 1 }
+    private val sharedPolicies = multiComponent.keys.associateWith { name ->
+        requireNotNull(EventSequencing.groups.getValue(name).policy).getDeclaredConstructor().newInstance()
+    }
+
+    fun snapshot() = registrations.map { entry ->
+        val count = multiComponent[entry.namespace]
+        val complete = count == null || routed[entry.namespace]?.size == count
+        entry.copy(propagating = entry.namespace in checked,
+            bound = entry.plan != null && complete && bindings.complete(entry.actual))
+    }
+
+    // Axon 5.1 collects identifiers from every component, even those without a
+    // matching method. A sibling's fallback key would also admit the default segment.
+    // Use the same generated extractor on all components in the local processor module.
+    internal fun bindComponents(module: PooledStreamingEventProcessorModule) {
+        if (sharedPolicies.isEmpty()) return
+        module.componentRegistry { registry ->
+            registry.registerDecorator(EventHandlingComponent::class.java, Int.MAX_VALUE) { config, id, component ->
+                val name = config.getComponent(PooledStreamingEventProcessorConfiguration::class.java).processorName()
+                val policy = sharedPolicies[name] ?: return@registerDecorator component
+                val wrapped = SequenceOverridingEventHandlingComponent(policy, component)
+                val ids = routed.computeIfAbsent(name) { ConcurrentHashMap.newKeySet() }
+                check(ids.add(requireNotNull(id))) { "Duplicate Axon component $id in $name" }
+                wrapped
+            }
+        }
+    }
 
     // Append privately after ALL Spring customizations, even those ordered LOWEST_PRECEDENCE.
     internal val finalCheck = PooledStreamingEventProcessorModule.Customization { _, processor ->
@@ -254,6 +286,7 @@ class AxonSequencingConfiguration {
                 "Expected one guarded pooled streaming processor per registered Axon namespace"
             }
             guard.verify(routes)
+            modules.forEach { guard.bindComponents(it as PooledStreamingEventProcessorModule) }
             modules
         }
     }

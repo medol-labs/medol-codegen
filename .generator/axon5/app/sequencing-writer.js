@@ -30,7 +30,11 @@ function describe(namespace, handlers, deployment, rootPackage) {
     const target = keyed && {context: policy.target.context, name: policy.target.name, field: policy.target.field};
     // The generated @Event payloads currently use Axon's default 0.0.1.
     // A future payload revision requires an explicit conversion/compatibility decision.
+    // A component-wide override changes which segments can accept an event. Old
+    // method-only consumers must not join this group under the same bound plan.
+    const multiComponent = new Set(methods.map(m => m.handlerClass)).size > 1;
     const rule = {version: 1, eventVersion: '0.0.1', deployment, namespace, candidate, encoding,
+        ...(multiComponent && {componentRouting: 'SHARED_POLICY_V1'}),
         ...(keyed ? {target, ...(handlers[0].tenant && {tenantMetadata: 'tenantId', tenantField: 'medolTenantScope'})} : {serialKey})};
     const digest = sha256({...rule, methods: methods.map(({handler, event, path, type}) => ({handler, event, path, type}))});
     const className = 'Candidate' + pascal(namespace) + '_' + sha256(namespace).slice(0, 12);

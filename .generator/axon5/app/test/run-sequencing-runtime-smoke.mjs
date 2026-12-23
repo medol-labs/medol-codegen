@@ -16,7 +16,7 @@ const workspace = mkdtempSync(path.join(tmpdir(), 'medol-axon-sequencing-'));
 console.log('Sequencing test workspace', workspace);
 const fixture = path.join(here, 'fixtures/sequencing');
 const json = execFileSync(process.execPath, ['--import', path.join(medol, 'node_modules/tsx/dist/loader.mjs'),
-    path.join(medol, 'src/lib/dslToCodegenModelCli.ts'), path.join(fixture, 'source.medol')], {encoding: 'utf8'});
+    path.join(medol, 'src/lib/dslToCodegenModelCli.ts'), path.join(fixture, cluster ? 'cluster.medol' : 'source.medol')], {encoding: 'utf8'});
 writeFileSync(path.join(workspace, 'codegen-model.json'), json);
 execFileSync(process.execPath, [path.join(repo, 'gen.sh'), path.join(repo, '.generator/axon5/app'),
     '--generator-type', 'all', '--output-root', 'axon5', '--force', '--skip-install'], {
@@ -30,10 +30,18 @@ const candidate = catalog.groups.find(g => g.namespace === 'readmodel-order-prog
 if (candidate?.effective !== 'LEGACY' || candidate.candidate !== 'KEYED' || !candidate.className) {
     throw new Error('Expected an inactive generated KEYED policy');
 }
+if (cluster) {
+    const dispatch = catalog.groups.find(g => g.namespace === 'automation-orders-dispatch-order');
+    if (dispatch?.candidate !== 'KEYED' || new Set(dispatch.methods.map(m => m.handlerClass)).size !== 2) {
+        throw new Error('Expected two distinct generated processors sharing one KEYED group');
+    }
+    copyFileSync(path.join(fixture, 'DispatchOrderCommandHandler.kt'),
+        path.join(root, 'src/main/kotlin/tech/medo/context/orders/dispatchorder/DispatchOrderCommandHandler.kt'));
+}
 const projector = path.join(root, 'src/main/kotlin/tech/medo/context/orders/progress/OrderProgressReadModelProjector.kt');
 const source = readFileSync(projector, 'utf8');
-if (source.includes('SequencingPolicy') || source.match(/@EventHandler\b/g)?.length !== 1) {
-    throw new Error('Expected exactly one unmodified generated event handler');
+if (source.includes('SequencingPolicy') || source.match(/@EventHandler\b/g)?.length !== (cluster ? 2 : 1)) {
+    throw new Error('Unexpected generated event handlers');
 }
 const annotation = '@org.axonframework.messaging.core.annotation.SequencingPolicy' +
     `(type = tech.medo.shared.infrastructure.sequencing.${candidate.className}::class)`;

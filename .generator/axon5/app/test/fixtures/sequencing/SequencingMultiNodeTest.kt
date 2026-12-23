@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import tech.medo.infra.umadb.*
 import tech.medo.orders.events.OrderRecordedEvent
+import tech.medo.orders.events.OrderAmendedEvent
 
 /** Only the generated application JVMs write projections, processor leases and Tokens. */
 class SequencingMultiNodeTest {
@@ -25,8 +26,10 @@ class SequencingMultiNodeTest {
     private val props = UmaDbEventStorageProperties(target, true, "", 16, Duration.ofSeconds(5))
     private val client = GrpcUmaDbClient(props)
     private val engine = UmaDbEventStorageEngine(props, client)
-    private val type = AnnotationMessageTypeResolver().resolve(OrderRecordedEvent::class.java).orElseThrow()
-    private val groups = linkedMapOf("readmodel-order-progress" to "KEYED", "readmodel-serial-progress" to "SERIAL")
+    private val resolver = AnnotationMessageTypeResolver()
+    private val payloads = mutableListOf<Any>()
+    private val groups = linkedMapOf("readmodel-order-progress" to "KEYED", "readmodel-serial-progress" to "SERIAL",
+        "automation-orders-dispatch-order" to "KEYED")
     private val settings = AxonNodeSettings(true, "test", "orders", "maintenance")
     private val registry = AxonNodeRegistry(source, settings)
     private val workers = mutableMapOf<String, Process>()
@@ -100,7 +103,7 @@ class SequencingMultiNodeTest {
             val members = registry.readyMembers()
             val owners = members.map { "axon-${it.incarnationId}" }.toSet()
             val rows = tokens()
-            members.size == 2 && rows.size == 4 && groups.keys.all { group ->
+            members.size == 2 && rows.size == groups.size * 2 && groups.keys.all { group ->
                 rows.filter { it["processor_name"] == group }.map { it["owner"] }.toSet() == owners
             }
         }
@@ -120,13 +123,16 @@ class SequencingMultiNodeTest {
     }
 
     private fun append(key: Long, label: String) {
-        val payload = OrderRecordedEvent(UUID(0, key), label)
-        val message = GenericEventMessage(type, payload)
+        val order = OrderRecordedEvent(UUID(0, key), label)
+        // Each trigger type exercises both hash segments.
+        val payload = if (events.size % 4 < 2) order else OrderAmendedEvent(order.orderId, label)
+        val message = GenericEventMessage(resolver.resolve(payload.javaClass).orElseThrow(), payload)
         @Suppress("UNCHECKED_CAST")
         val tx = engine.appendEvents(AppendCondition.none(), null, listOf(GenericTaggedEventMessage(message, emptySet())))
             .join() as EventStorageEngine.AppendTransaction<Any>
         tx.afterCommit(tx.commit().join()).join()
-        events.add(payload)
+        payloads.add(payload)
+        events.add(order)
     }
 
     private fun installAudit() {
@@ -148,7 +154,7 @@ class SequencingMultiNodeTest {
 
     private fun verify() {
         val persisted = client.read(UmaDbClient.ReadRequest(0, null, 64, emptyList())).join().events()
-        assertEquals(events, persisted.map { it.event().payload() })
+        assertEquals(payloads, persisted.map { it.event().payload() })
         assertEquals(events.indices.map { it + 1L }, persisted.map { it.position() })
         for (table in listOf("order_progress", "serial_progress")) {
             val writes = db.query("select order_id,label from c4_writes where projection=? order by seq",
@@ -166,13 +172,20 @@ class SequencingMultiNodeTest {
     }
 
     private fun checkpoint(label: String) {
-        await("projection $label") { db.queryForObject("select count(*) from c4_writes", Int::class.java)!! >= 2 * events.size }
-        verify()
+        await("projection $label") { db.queryForObject("select count(*) from c4_writes", Int::class.java)!! >= groups.size * events.size }
         val head = AxonSequencingMigration.boundary(client, target)
         await("durable boundary $label at $head", 12) {
             val rows = tokens()
-            rows.size == 4 && rows.all { it["pos"] == head.position.toString() }
+            rows.size == groups.size * 2 && rows.all { it["pos"] == head.position.toString() }
         }
+        verify()
+        // Crash recovery may redeliver an in-flight command. Check exact counts in stable phases.
+        val expected = events.filterNot { it.correlation in setOf("crash", "after-crash") }
+        val dispatched = db.query("""select order_id,label from c4_writes where projection='dispatch_order' order by seq""",
+            { row,_ -> OrderRecordedEvent(row.getObject(1, UUID::class.java), row.getString(2)) })
+        assertEquals(events.toSet(), dispatched.toSet(), "missing or unexpected commands")
+        val stable = dispatched.filterNot { it.correlation in setOf("crash", "after-crash") }
+        assertEquals(expected.groupBy { it.orderId }, stable.groupBy { it.orderId }, "command deliveries")
         println("C4 $label events=${events.size} position=${head.position}")
     }
 
@@ -186,7 +199,7 @@ class SequencingMultiNodeTest {
         val owners = registry.readyMembers().associate { "axon-${it.incarnationId}" to it.nodeId }
         val rows = tokens()
         for ((group, mode) in groups) {
-            val projection = group.removePrefix("readmodel-").replace('-', '_')
+            val projection = group.removePrefix("readmodel-").removePrefix("automation-orders-").replace('-', '_')
             val commits = db.queryForList("""select worker,label from c4_writes
                 where projection=? and label like ? order by seq""", projection, "$label-%")
             val phaseEvents = events.filter { it.correlation.startsWith("$label-") }
@@ -201,7 +214,7 @@ class SequencingMultiNodeTest {
             }
             val distribution = commits.groupingBy { it["worker"] }.eachCount()
             assertEquals(if (mode == "KEYED") 2 else 1, distribution.size)
-            println("C4 $label $mode committed=$distribution")
+            println("C4 $label $group $mode committed=$distribution")
         }
     }
 
@@ -306,14 +319,14 @@ class SequencingMultiNodeTest {
             start("stale", oldPlans)
             phase("rollback")
             drain()
-            assertEquals(listOf(9L,9L,27L,27L), db.queryForList(
+            assertEquals(listOf(9L,9L,9L,27L,27L,27L), db.queryForList(
                 "select token_position from medol_axon_sequencing_history order by next_epoch", Long::class.java))
-            assertEquals(2, db.queryForObject("""select count(*) from medol_axon_sequencing_history r
+            assertEquals(groups.size, db.queryForObject("""select count(*) from medol_axon_sequencing_history r
                 join medol_axon_sequencing_history f on f.plan_id=r.rollback_of
                 where f.processor_name=r.processor_name and r.previous_digest=f.next_digest
                 and r.next_digest=f.previous_digest and r.next_epoch=3""", Int::class.java))
-            println("C4 verified ${events.size} events, ${2 * events.size} projection commits and two rollback links")
-            assertEquals(4, db.queryForObject("select count(*) from medol_axon_sequencing_history", Int::class.java))
+            println("C4 verified ${events.size} events, ${2 * events.size} projection commits and three rollback links")
+            assertEquals(2 * groups.size, db.queryForObject("select count(*) from medol_axon_sequencing_history", Int::class.java))
         } finally {
             workers.values.forEach { it.destroyForcibly() }
             workers.values.forEach { it.waitFor(10, TimeUnit.SECONDS) }

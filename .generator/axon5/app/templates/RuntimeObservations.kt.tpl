@@ -1,6 +1,8 @@
 package <%= rootPackage %>.shared.infrastructure.configuration
 
 import io.micrometer.core.instrument.MeterRegistry
+import org.axonframework.messaging.commandhandling.CommandMessage
+import org.axonframework.messaging.core.MessageDispatchInterceptor
 import org.axonframework.messaging.core.MessageHandlerInterceptor
 import org.axonframework.messaging.core.MessageStream
 import org.axonframework.messaging.eventhandling.EventMessage
@@ -15,13 +17,21 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Only opaque identifiers may cross the sampling boundary. Never used as meter tags. */
+data class FlowKey(val request: UUID? = null, val task: UUID? = null, val attempt: UUID? = null)
+
+fun interface FlowKeyResolver {
+    fun resolve(payload: Any): FlowKey?
+}
+
 /** Local meters only. No payloads, business identifiers or exception text in tags. */
 @Component
 class RuntimeObservations(
     private val registry: MeterRegistry?,
     @param:Value("\${medol.axon.cluster.node-id:local}") node: String,
     @param:Value("\${medol.observability.runtime.enabled:true}") enabled: Boolean = true,
-    @param:Value("\${medol.observability.runtime.attempt-sample-rate:0}") private val sampleRate: Double = 0.0
+    @param:Value("\${medol.observability.runtime.attempt-sample-rate:0}") private val sampleRate: Double = 0.0,
+    private val resolver: FlowKeyResolver? = null
 ) {
     private val node = node.ifBlank { "local" }
     private val log = LoggerFactory.getLogger(javaClass)
@@ -42,24 +52,87 @@ class RuntimeObservations(
         if (active) config.withInterceptor(interceptor(config.processorName())) else config
     }
 
+    /** Stage and operation must be constants from the application, never request values. */
+    fun <T> timed(key: FlowKey, stage: String, operation: String, block: () -> T): T {
+        if (!active) return block()
+        val start = System.currentTimeMillis()
+        val tick = System.nanoTime()
+        var result = "error"
+        try {
+            val value = block()
+            result = "success"
+            return value
+        } finally {
+            record(key, stage, operation, result, start, System.nanoTime() - tick)
+        }
+    }
+
+    private fun record(key: FlowKey, stage: String, operation: String, result: String, start: Long,
+                       nanos: Long, processor: String = "-", segment: String = "-") = safely {
+        registry!!.timer("medol.flow.duration", "node", node, "stage", stage, "operation", operation,
+            "processor", processor, "result", result).record(nanos, TimeUnit.NANOSECONDS)
+        val id = key.request ?: key.task ?: key.attempt ?: return@safely
+        if (sampled(id)) log.info(
+            "Flow timing node={} request={} task={} attempt={} stage={} operation={} processor={} segment={} result={} startMs={} nanos={}",
+            node, key.request ?: "-", key.task ?: "-", key.attempt ?: "-", stage, operation, processor, segment, result, start, nanos)
+    }
+
+    private fun flow(message: org.axonframework.messaging.core.Message): Pair<FlowKey, String>? {
+        if (!active || resolver == null) return null
+        var resolved: Pair<FlowKey, String>? = null
+        safely {
+            val payload = message.payload() ?: return@safely
+            resolver.resolve(payload)?.let { resolved = it to payload.javaClass.simpleName }
+        }
+        return resolved
+    }
+
+    @Bean
+    fun commandDispatchObservations() = MessageDispatchInterceptor<CommandMessage> { message, context, chain ->
+        command(message, "command.send") { chain.proceed(message, context) }
+    }
+
+    @Bean
+    fun commandObservations() = MessageHandlerInterceptor<CommandMessage> { message, context, chain ->
+        command(message, "command.handle") { chain.proceed(message, context) }
+    }
+
+    private fun command(message: CommandMessage, stage: String, proceed: () -> MessageStream<*>): MessageStream<*> {
+        val flow = flow(message) ?: return proceed()
+        val start = System.currentTimeMillis()
+        return observe(proceed) { result, nanos -> record(flow.first, stage, flow.second, result, start, nanos) }
+    }
+
     internal fun interceptor(processor: String) = MessageHandlerInterceptor<EventMessage> { message, context, chain ->
+        val start = System.currentTimeMillis()
         val segment = context.getResource(Segment.RESOURCE_KEY)?.segmentId?.toString() ?: "unknown"
+        val flow = flow(message)
         safely {
             val tags = arrayOf("node", node, "processor", processor, "segment", segment)
             registry!!.counter("medol.axon.event.hits", *tags).increment()
-            val age = System.currentTimeMillis() - message.timestamp().toEpochMilli()
-            if (age >= 0) registry.timer("medol.axon.event.age", *tags).record(age, TimeUnit.MILLISECONDS)
+            val created = message.timestamp().toEpochMilli()
+            val age = start - created
+            if (age >= 0) {
+                registry.timer("medol.axon.event.age", *tags).record(age, TimeUnit.MILLISECONDS)
+                if (flow != null) record(flow.first, "event.wait", flow.second, "observed", created,
+                    TimeUnit.MILLISECONDS.toNanos(age), processor, segment)
+            }
         }
+        observe({ chain.proceed(message, context) }) { result, nanos ->
+            if (flow != null) record(flow.first, "event.handle", flow.second, result, start, nanos, processor, segment)
+            registry!!.timer("medol.axon.event.handle", "node", node, "processor", processor,
+                "segment", segment, "result", result).record(nanos, TimeUnit.NANOSECONDS)
+        }
+    }
+
+    private fun observe(proceed: () -> MessageStream<*>, write: (String, Long) -> Unit): MessageStream<*> {
         val started = System.nanoTime()
         val finished = AtomicBoolean()
         fun finish(result: String) {
-            if (finished.compareAndSet(false, true)) safely {
-                registry!!.timer("medol.axon.event.handle", "node", node, "processor", processor,
-                    "segment", segment, "result", result).record(System.nanoTime() - started, TimeUnit.NANOSECONDS)
-            }
+            if (finished.compareAndSet(false, true)) safely { write(result, System.nanoTime() - started) }
         }
-        try {
-            chain.proceed(message, context).onComplete { finish("success") }.onErrorContinue {
+        return try {
+            proceed().onComplete { finish("success") }.onErrorContinue {
                 finish("error")
                 MessageStream.failed(it)
             }
@@ -125,8 +198,10 @@ class RuntimeObservations(
     }
 
     // Stable sampling across processes, without storing per-attempt state.
+    private fun sampled(id: UUID) = sampleRate > 0 && id.hashCode().toUInt().toLong() < sampleRate * 4294967296.0
+
     private fun trace(attempt: UUID, stage: String, result: String, nanos: Long) {
-        if (sampleRate > 0 && attempt.hashCode().toUInt().toLong() < sampleRate * 4294967296.0)
+        if (sampled(attempt))
             log.info("Inference timing node={} attempt={} stage={} result={} nanos={}", node, attempt, stage, result, nanos)
     }
 }

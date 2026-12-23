@@ -1,6 +1,7 @@
 package <%= rootPackage %>.shared.infrastructure.configuration
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import org.axonframework.messaging.commandhandling.CommandMessage
 import org.axonframework.messaging.core.MessageStream
 import org.axonframework.messaging.core.unitofwork.ProcessingContext
 import org.axonframework.messaging.eventhandling.EventMessage
@@ -68,5 +69,40 @@ class RuntimeObservationsTest {
         val disabled = RuntimeObservations(meters, "worker", false)
         assertTrue(disabled.stage("inspect", "BATCH", attempt) { true })
         assertEquals(4, meters.meters.size)
+    }
+
+    @Test fun flowBoundariesPreserveAsyncAndBusinessFailures() {
+        val key = FlowKey(attempt)
+        val timings = RuntimeObservations(meters, "worker", resolver = FlowKeyResolver { key })
+        val context = Mockito.mock(ProcessingContext::class.java)
+        val command = Mockito.mock(CommandMessage::class.java)
+        Mockito.`when`(command.payload()).thenReturn(attempt)
+        val future = CompletableFuture<CommandMessage>()
+        val result = timings.commandObservations().interceptOnHandle(command, context) { _, _ ->
+            MessageStream.fromFuture(future)
+        }.reduce(0) { n, _ -> n }
+        val metric = "medol.flow.duration"
+        assertNull(meters.find(metric).timer())
+        val error = IllegalStateException("private")
+        future.completeExceptionally(error)
+        assertSame(error, assertThrows(CompletionException::class.java) { result.join() }.cause)
+        assertEquals(1L, meters.get(metric).tags("stage", "command.handle", "result", "error").timer().count())
+        val event = Mockito.mock(EventMessage::class.java)
+        Mockito.`when`(event.payload()).thenReturn(attempt)
+        Mockito.`when`(event.timestamp()).thenReturn(Instant.now().minusSeconds(1))
+        timings.interceptor("projection").interceptOnHandle(event, context) { _, _ ->
+            MessageStream.fromFuture(CompletableFuture.completedFuture(event))
+        }.reduce(0) { n, _ -> n }.join()
+        for (stage in listOf("event.wait", "event.handle"))
+            assertEquals(1L, meters.get(metric).tags("stage", stage, "processor", "projection").timer().count())
+        assertSame(error, assertThrows(IllegalStateException::class.java) {
+            timings.timed(key, "file.read", "input") { throw error }
+        })
+        repeat(10) { assertEquals(it, timings.timed(FlowKey(UUID.randomUUID()), "file.read", "input") { it }) }
+        assertEquals(5, meters.find(metric).timers().size)
+        assertTrue(meters.meters.none { it.id.toString().contains(attempt.toString()) })
+        val disabled = RuntimeObservations(meters, "worker", false)
+        assertTrue(disabled.timed(key, "file.write", "mask") { true })
+        assertNull(meters.find(metric).tag("stage", "file.write").timer())
     }
 }

@@ -633,3 +633,13 @@ UmaDB 0.7.8 的带 limit 读取可能只返回最后一个匹配位置。此类�
 实时订阅完成或超时后，支持 StreamingHistory 的客户端复用一条有限快照流追赶。读取端先等待队列空间，按批交付。正常读到末尾后可以使用快照末位重连，避免再次扫描过滤掉的尾部。中途超时只从已接收的最后位置恢复，未发布的半批由下次订阅读取。该游标仅在当前读取器内有效。持久 Token 仍由 Axon 按真实事件提交，离线排空继续通过 F2 的受限适配器逐页核验。
 
 执行 `npm run test:sequencing-runtime` 时会将 UmaDB Java 测试放入一次性工程的 Maven 测试源码目录，检查 Surefire 报告已生成。测试覆盖按需读取和取消、快照漂移、并发追加、稀疏尾部、半批超时、慢消费者和原有 Token 语义。运行 `npm run test:sequencing-cluster` 验证跨节点切换和回滚。
+
+## R5-F3-C1 业务链路计时
+
+应用可提供一个无状态的 `FlowKeyResolver` Bean，按明确的命令和事件类型返回 `FlowKey(request, task, attempt)`。无法唯一确定目标时返回 null。解析器在消息热路径内运行，只读取已有字段，禁止查询、解析输入 JSON 或发起命令。未注册解析器时保留原来的事件与 Worker 指标。手写适配器可使用 `RuntimeObservations.timed(key, stage, operation) { ... }` 包裹同步调用。异步结果必须等待实际完成，不能只计创建 Future 的耗时。
+
+`medol.flow.duration` 为 Timer，标签为 node、stage、operation、processor 和 result。operation 来自解析器允许的消息类简单名称或调用方固定常量。processor 在事件阶段为实际处理组，其余阶段为 `-`。不可将业务 ID、路径、输入、版本或异常文本用作标签。
+
+- `event.wait` 从事件时间戳到处理入口，负值跳过。每个组独立记录，重放和积压会增加该值。
+- `event.handle`、`command.send`、`command.handle` 分别覆盖事件处理、命令派发和命令处理拦截器内的消息流。完成或异常只记录一次。正常返回不保证事务已经提交，也不表示业务一定接受。派发与处理可能嵌套。
+- `medol.observability.runtime.enabled=false` 关闭计时。沿用 attempt-sample-rate 控制 Flow timing 日志，默认 0。按第一个存在的 request、task、attempt UUID 稳定采样。仅携带任务标识的消息与按申请采样的消息可能分开命中。完整诊断窗口需临时使用 1。日志的 startMs 取系统时钟，执行耗时 nanos 取单调时钟。事件等待取两个系统时间戳之差，精度为毫秒。

@@ -41,7 +41,7 @@ class StreamControlRegistry(private val inspection: StreamingInspection, private
 <% for (const change of changes) { -%>
     @EventHandler fun changed(e: <%= change %>Event) { windows[e.sessionId]?.advance(e.controlRevision) }
 <% } -%>
-<% for (const change of ['StreamAllocationReleaseRequested','StreamAllocationExpired','StreamAllocationReleased','StreamAllocationReclaimed']) { -%>
+<% for (const change of losses) { -%>
     @EventHandler fun lost(e: <%= change %>Event) { invalidate(e.sessionId) }
 <% } -%>
     @EventHandler fun revoked(e: StreamingBindingRevokedEvent) {

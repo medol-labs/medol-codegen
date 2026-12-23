@@ -259,3 +259,28 @@ test('compiled catalog pins generated handler names, including split automation 
     const hash = require('node:crypto').createHash('sha256').update(JSON.stringify(catalog, null, 2) + '\n').digest('hex');
     assert(kotlin.includes('const val catalogHash = "' + hash + '"'));
 });
+
+test('runtime catalog follows local writer gates and preserves existing legacy namespaces', () => {
+    const model = {rootPackage: 'demo', slices: [], capabilityImports: []};
+    const groups = () => sequencingCatalog({model}, ['model-inference-queue']).groups;
+    assert.deepEqual(groups()[0].methods, []);
+    model.capabilityImports.push({name: 'ModelInference'}, {name: 'ModelStreamingInference'});
+    model.slices.push({readmodels: [], processors: [], context: 'ModelInference', name: 'CreateInferenceTask'});
+    const queue = groups()[0];
+    assert.equal(queue.coverage, 'RUNTIME');
+    assert.equal(queue.candidate, 'LEGACY');
+    assert.deepEqual(queue.methods.map(m => m.eventClass),
+        ['DispatchQueued', 'CancellationQueued', 'ScanQueued'].map(e => 'demo.modelinference.events.Inference' + e + 'Event'));
+    assert.ok(queue.methods.every(m => m.method === 'on' && m.handlerClass === 'demo.modelinference.runtime.InferenceQueue'));
+    model.slices.push({readmodels: [], processors: [], context: 'ModelStreamingInference', name: 'RequestStreamAllocation',
+        commands: [{name: 'DefineStreamingCapability'}],
+        events: [{name: 'StreamingInferenceSessionCreated', fields: [{name: 'sourceIdentity'}]}]});
+    assert.equal(groups().length, 1);
+    model.slices.push({readmodels: [], processors: [], context: 'ModelStreamingInference', name: 'SwitchStreamingBinding'});
+    const stream = groups().find(g => g.namespace === 'demo.modelstreaminginference.runtime');
+    assert.equal(stream.candidate, 'LEGACY');
+    assert.equal(stream.methods.length, 20);
+    assert.equal(new Set(stream.methods.map(m => m.eventClass)).size, 20);
+    assert.ok(stream.methods.every(m => m.handlerClass === stream.namespace + '.StreamControlRegistry'));
+    assert.equal(stream.methods.find(m => m.event.endsWith('.StreamingBindingRevoked')).method, 'revoked');
+});

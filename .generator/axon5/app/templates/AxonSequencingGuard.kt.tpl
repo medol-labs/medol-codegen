@@ -88,8 +88,23 @@ class AxonMethodBindings internal constructor(
     }
 }
 
+/** Declare the complete signatures of a hand-written LEGACY processor.
+ * Keep declarations independent from discovery so missing handlers are detectable. */
+class AxonLegacyGroup(val namespace: String, vararg handlers: Handler) {
+    data class Handler(val type: Class<*>, val method: String, val payload: Class<*>)
+    val methods = handlers.map { "${it.type.name}#${it.method}(${it.payload.name})" }.sorted()
+
+    init {
+        require(namespace.isNotBlank() && namespace == namespace.trim() && handlers.isNotEmpty() &&
+            handlers.all { it.method.isNotBlank() } && methods.distinct().size == methods.size) {
+            "Invalid LEGACY handler declarations for $namespace"
+        }
+    }
+}
+
 class AxonSequencingGuard(
-    private val settings: AxonSequencingSettings, private val clustered: Boolean = false
+    private val settings: AxonSequencingSettings, private val clustered: Boolean = false,
+    extensions: List<AxonLegacyGroup> = emptyList()
 ) {
     enum class Status { VERIFIED, MISSING, MISMATCH, RESERVED, UNMAPPED, UNKNOWN }
     data class Registration(
@@ -117,10 +132,18 @@ class AxonSequencingGuard(
         check(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)) == EventSequencing.catalogHash) {
             "Axon sequencing catalog does not match compiled deployment ${EventSequencing.deployment}"
         }
-        ObjectMapper().readTree(bytes)["groups"].associate { group ->
+        val generated = ObjectMapper().readTree(bytes)["groups"].associate { group ->
             group["namespace"].asText() to group["methods"].map {
                 it["handlerClass"].asText() + "#" + it["method"].asText() + "(" + it["eventClass"].asText() + ")"
             }.sorted()
+        }
+        buildMap {
+            putAll(generated)
+            for (extension in extensions) {
+                require(put(extension.namespace, extension.methods) == null) {
+                    "Duplicate Axon namespace ${extension.namespace}"
+                }
+            }
         }
     }
 
@@ -162,9 +185,9 @@ class AxonSequencingGuard(
             val planned = expected[name].orEmpty()
             val methods = actual[name].orEmpty()
             val status = when {
-                group == null -> Status.UNKNOWN
+                name !in expected -> Status.UNKNOWN
                 planned.isEmpty() && methods.isEmpty() -> Status.RESERVED
-                group.policy == null -> Status.UNMAPPED
+                planned.isEmpty() -> Status.UNKNOWN
                 methods.isEmpty() -> Status.MISSING
                 methods != planned -> Status.MISMATCH
                 else -> Status.VERIFIED
@@ -191,8 +214,9 @@ class AxonSequencingGuard(
 @EnableConfigurationProperties(AxonSequencingSettings::class)
 class AxonSequencingConfiguration {
     @Bean
-    fun axonSequencingGuard(settings: AxonSequencingSettings, environment: org.springframework.core.env.Environment) =
-        AxonSequencingGuard(settings, environment.getProperty("medol.axon.cluster.enabled", Boolean::class.java, false))
+    fun axonSequencingGuard(settings: AxonSequencingSettings, environment: org.springframework.core.env.Environment,
+                            extensions: List<AxonLegacyGroup>) =
+        AxonSequencingGuard(settings, environment.getProperty("medol.axon.cluster.enabled", Boolean::class.java, false), extensions)
 
     @Bean
     fun axonMethodBindings(guard: AxonSequencingGuard): AxonMethodBindings = guard.bindings

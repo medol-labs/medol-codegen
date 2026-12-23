@@ -58,7 +58,30 @@ function sequencingCatalog(generator, namespaces) {
             if (s.events.some(e => e.notifiable)) names.add('system-notification-' + kebab(s.context) + '-' + kebab(s.name));
         }
     }
-    const groups = [...names].sort().map(name => describe(name, planned.get(name) ?? [], deployment, model.rootPackage));
+    // Match the emission predicates of the runtime writers. Preserve Axon's
+    // implicit package namespace for existing StreamControlRegistry Tokens.
+    const runtime = new Map();
+    function register(namespace, context, handler, methods) {
+        if (planned.has(namespace) || runtime.has(namespace)) throw new Error('Duplicate runtime namespace ' + namespace);
+        names.add(namespace);
+        const pkg = model.rootPackage + '.' + context.toLowerCase();
+        runtime.set(namespace, {namespace, effective: 'LEGACY', candidate: 'LEGACY', coverage: 'RUNTIME',
+            methods: Object.entries(methods).flatMap(([method, events]) => events.map(event => ({
+                handlerClass: pkg + '.runtime.' + handler, method, handler: context + '.' + handler,
+                event: context + '.' + event, eventClass: pkg + '.events.' + event + 'Event'
+            })))});
+    }
+    if (require('./model-inference-writer').localInference(generator)) {
+        register('model-inference-queue', 'ModelInference', 'InferenceQueue',
+            {on: ['InferenceDispatchQueued', 'InferenceCancellationQueued', 'InferenceScanQueued']});
+    }
+    const streaming = require('./model-streaming-inference-writer');
+    if (streaming.managed(model)) {
+        register(model.rootPackage + '.modelstreaminginference.runtime', 'ModelStreamingInference', 'StreamControlRegistry',
+            {changed: streaming.changes, lost: streaming.losses, revoked: ['StreamingBindingRevoked']});
+    }
+    const groups = [...names].sort().map(name => runtime.get(name) ??
+        describe(name, planned.get(name) ?? [], deployment, model.rootPackage));
     return {version: 1, deployment, groups};
 }
 

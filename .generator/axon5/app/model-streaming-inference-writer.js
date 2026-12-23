@@ -23,6 +23,8 @@ const changes = [
     'StreamingSessionStopped','StreamingSessionFailed','StreamingSessionReleased'
 ];
 
+const losses = ['StreamAllocationReleaseRequested','StreamAllocationExpired','StreamAllocationReleased','StreamAllocationReclaimed'];
+
 function managed(model) {
     return supervised(model) && model.slices.some(s => s.context === context && s.name === 'SwitchStreamingBinding');
 }
@@ -30,7 +32,7 @@ function managed(model) {
 function writeRuntime(g) {
     const catalog = enabled(g.model);
     const sessions = catalog && g.model.slices.some(s => s.context === context && s.name === 'CreateStreamingInferenceSession');
-    const options = {changes, managed:managed(g.model), supervised:supervised(g.model), sessions, allocations:allocations(g.model), rootPackage:g.model.rootPackage, integrated:!!require('./model-integration-writer').local(g.model)?.streaming};
+    const options = {changes, losses, managed:managed(g.model), supervised:supervised(g.model), sessions, allocations:allocations(g.model), rootPackage:g.model.rootPackage, integrated:!!require('./model-integration-writer').local(g.model)?.streaming};
     options.executionLifecycle = ['StreamTerminationStatus','StreamExecutionReference'].every(name =>
         g.model.valueTypes?.some(t => t.name === name));
     options.servingIdentity = !!g.model.valueTypes?.some(t => t.name === 'StreamServingIdentity');
@@ -229,4 +231,4 @@ ${requirement}`};
     return base;
 }
 
-module.exports = {managed,supervised,enabled,writeRuntime,commandProperty,eventProperty,hooks};
+module.exports = {changes, losses, managed,supervised,enabled,writeRuntime,commandProperty,eventProperty,hooks};

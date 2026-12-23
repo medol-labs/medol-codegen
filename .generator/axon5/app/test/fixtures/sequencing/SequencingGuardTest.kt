@@ -162,6 +162,35 @@ class SequencingGuardTest {
         }
     }
 
+    class LocalHandler {
+        @org.axonframework.messaging.eventhandling.annotation.EventHandler
+        fun receive(event: String) = Unit
+    }
+
+    @Test fun legacyExtensionChecksExactSignatureAndCannotOverrideGeneratedGroups() {
+        val handler = AxonLegacyGroup.Handler(LocalHandler::class.java, "receive", String::class.java)
+        val group = AxonLegacyGroup("local", handler)
+        val settings = AxonSequencingSettings(AxonSequencingSettings.Mode.VERIFY)
+        val guard = AxonSequencingGuard(settings, extensions = listOf(group))
+        val generated = mapOf(bean() to name, bean(SerialProgressReadModelProjector::class.java) to "readmodel-serial-progress")
+        val local = bean(LocalHandler::class.java)
+        guard.verify(generated + (local to "local"))
+        val entry = guard.snapshot().single { it.namespace == "local" }
+        assertEquals(Status.VERIFIED, entry.status)
+        assertEquals(EventSequencing.Mode.LEGACY, entry.effective)
+        assertThrows(IllegalStateException::class.java) { guard.verify(generated) }
+        assertThrows(IllegalStateException::class.java) { guard.verify(generated + (local to "wrong")) }
+        val wrong = AxonLegacyGroup("local", handler.copy(method = "changed"))
+        assertThrows(IllegalStateException::class.java) {
+            AxonSequencingGuard(settings, extensions = listOf(wrong)).verify(generated + (local to "local"))
+        }
+        assertThrows(IllegalArgumentException::class.java) { AxonLegacyGroup("local", handler, handler) }
+        assertThrows(IllegalArgumentException::class.java) { AxonSequencingGuard(settings, extensions = listOf(group, group)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            AxonSequencingGuard(settings, extensions = listOf(AxonLegacyGroup(name, handler)))
+        }
+    }
+
     @Test fun registrationDrift() {
         for (mode in listOf(AxonSequencingSettings.Mode.LEGACY, AxonSequencingSettings.Mode.VERIFY)) {
             val guard = AxonSequencingGuard(AxonSequencingSettings(mode))

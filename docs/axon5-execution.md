@@ -376,7 +376,8 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 |---|---|
 | MAPPED | 在生成模型中已覆盖的候选组，仍需运行时验证 |
 | UNDECLARED | 生成方法没有顺序契约 |
-| UNVERIFIED | 仅发现命名空间，例如预留组、内置队列或特殊处理器 |
+| RUNTIME | 内置运行时的显式方法清单，候选与生效模式均为 LEGACY |
+| UNVERIFIED | 仅发现命名空间，例如预留组或尚未登记方法的特殊处理器 |
 
 候选摘要按部署、组、策略版本、编码、业务身份及排序后的方法与事件来源计算 SHA-256。展示标题、导出 ID、声明顺序和显式或推导来源不影响摘要。摘要用于离线比较，不能充当集群生效凭证。
 
@@ -418,7 +419,7 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 | 模式 | 目录漂移时的行为 | 实际选段 |
 |---|---|---|
 | LEGACY（默认） | 记录警告与快照 | LEGACY |
-| VERIFY | 缺失候选组、方法不匹配或未知组时终止装配 | LEGACY |
+| VERIFY | 缺失已登记组、方法不匹配或未知组时终止装配 | LEGACY |
 | BOUND（C3） | 拒绝指定方法缺失、多余、改派或未绑定的计划 | 计划覆盖的组使用经 C2 审批的候选，其他组保留 LEGACY |
 
 不接受 KEYED、SERIAL、ACTIVE 或额外的 enabled 开关。所有模式都要求 classpath 上的 `medol/axon-sequencing.json` 与生成 Kotlin 内嵌的文件 SHA-256 一致。文件校验用于发现混装，包含类名与导出 ID 等构建细节。候选路由摘要仍只包含选段语义。切换前仍需 R5-F2-C 的持久化生效摘要、代次、消费资格和离线 Token 边界核验。
@@ -427,11 +428,26 @@ Axon5 生成器为每个部署输出两个文件。Skeleton 和切片生成都�
 
 | 状态 | 含义 |
 |---|---|
-| VERIFIED | 候选组的方法完全匹配 |
-| MISSING / MISMATCH | 候选组未注册，或方法缺失、重复、增加、类型不同或无法识别 |
-| UNKNOWN | 运行时出现目录外的处理组 |
+| VERIFIED | 已登记的方法完全匹配，包括仅支持 LEGACY 的处理组 |
+| MISSING / MISMATCH | 已登记组未注册，或方法缺失、重复、增加、类型不同或无法识别 |
+| UNKNOWN | 运行时出现目录外的处理组，或仅预留组名却出现实际方法 |
 | RESERVED | 预留命名空间，目录与运行时均无方法 |
-| UNMAPPED | 已知组无候选策略，保持原有行为，不计入已核验覆盖 |
+
+### R5-F2-D1 内置与手写处理器登记
+
+生成器按当前部署的运行时生成条件，登记 InferenceQueue 的三个 on 方法和 StreamControlRegistry 的 changed、lost、revoked 方法。保留队列名称和流式控制器的包名。系统未启用这些运行时时不会要求注册对应方法。
+
+业务工程可在手写 infrastructure 配置中为每个独立的 LEGACY 处理组提供一个 `AxonLegacyGroup` Bean。以实际 Axon Namespace、处理类、方法名及首个事件参数的 JVM 类型声明完整清单。条件装配的处理器和清单应使用相同条件。不要通过扫描实际 Handler 来构建预期清单。
+
+```kotlin
+@Bean
+fun trackingGroup() = AxonLegacyGroup(
+    "order-tracking",
+    AxonLegacyGroup.Handler(TrackingHandler::class.java, "on", OrderCreatedEvent::class.java)
+)
+```
+
+清单在启动核验时与生成目录合并，拒绝空清单、重复签名、重名扩展和覆盖生成组。手写登记无法创建可绑定的策略。生成目录哈希覆盖生成资源，集群 LEGACY 摘要逐组覆盖实际方法签名。无候选的自动化也核对方法集合。VERIFY 发现漂移会拒绝装配，默认 LEGACY 对未知组仍记录告警。
 
 运行 `cd .generator && npm run test:sequencing-runtime`。B4 在 Spring ApplicationContextRunner 中加载 Axon 自动配置和真实模块构建器，以测试替身提供事件源、TokenStore 和工作单元。覆盖最终吞错扩展、非法配置、测试注解、重复工厂、重定向、默认分组、缺失和重复注册。B3 的带注解处理器只存在于临时工程测试源码，仍用独立的真实 UmaDB 和 JPA TokenStore 验证消费与恢复。两组测试均不改动现有部署和 Token。
 

@@ -20,6 +20,11 @@ import org.axonframework.messaging.eventhandling.processing.streaming.token.stor
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.DisposableBean
 import org.springframework.beans.factory.InitializingBean
+import org.springframework.boot.actuate.health.Health
+import org.springframework.boot.actuate.health.HealthIndicator
+import org.springframework.boot.availability.AvailabilityChangeEvent
+import org.springframework.boot.availability.LivenessState
+import org.springframework.boot.availability.ReadinessState
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.boot.context.properties.EnableConfigurationProperties
@@ -100,7 +105,8 @@ class AxonNodeLifecycle @JvmOverloads constructor(
     private val registry: AxonNodeRegistry,
     private val context: ApplicationContext,
     private val capacity: AxonSegmentCapacity = AxonSegmentCapacity(AxonCapacitySettings()),
-    private val guard: AxonSequencingGuard? = null
+    private val guard: AxonSequencingGuard? = null,
+    private val onLoss: () -> Unit = {}
 ) : InitializingBean, DisposableBean {
     val incarnationId: UUID = UUID.randomUUID()
     val tokenOwner = "axon-$incarnationId"
@@ -108,11 +114,16 @@ class AxonNodeLifecycle @JvmOverloads constructor(
         private set
     private val log = LoggerFactory.getLogger(javaClass)
     private val processors = ConcurrentSkipListSet<String>()
+    private val watchdog = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "axon-node-deadline").apply { isDaemon = true }
+    }
     private val scheduler = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "axon-node-heartbeat").apply { isDaemon = true }
     }
     private data class Lease(val state: AxonNodeState, val until: Long)
     @Volatile private var lease = Lease(AxonNodeState.STARTING, 0)
+    private val fence = Any()
+    @Volatile private var closing = false
     private var started = false
     private var catalog = ""
     @Volatile private var contracts = AxonConsumptionContracts.empty
@@ -157,6 +168,9 @@ class AxonNodeLifecycle @JvmOverloads constructor(
         check(state() == AxonNodeState.STARTING) { "Axon registration expired before acknowledgement" }
         val period = settings.heartbeatInterval.toMillis()
         scheduler.scheduleWithFixedDelay(::heartbeat, period, period, TimeUnit.MILLISECONDS)
+        // Do not queue expiry behind a stalled JDBC call or the lifecycle monitor.
+        val checkMs = minOf(period, 250L)
+        watchdog.scheduleWithFixedDelay({ expire(false) }, checkMs, checkMs, TimeUnit.MILLISECONDS)
     }
 
     @EventListener
@@ -208,39 +222,61 @@ class AxonNodeLifecycle @JvmOverloads constructor(
         val local = capacity.snapshot()
         val entries = if (allocation != null && target == AxonNodeState.READY && advertisedVersion != local.version)
             AxonProcessorCatalog.encode(contracts.names, settings, local) else null
-        if (state() == AxonNodeState.EXPIRED || !registry.renew(incarnationId, generation, target, catalog, entries, contracts, admission) ||
-            state() == AxonNodeState.EXPIRED || System.nanoTime() - until >= 0) {
-            lease = Lease(AxonNodeState.EXPIRED, 0)
-            allocation?.stop()
-            scheduler.shutdown()
-            log.error("Axon node {} generation {} lost its registration", settings.nodeId, generation)
-            return false
+        val accepted = state() != AxonNodeState.EXPIRED &&
+            registry.renew(incarnationId, generation, target, catalog, entries, contracts, admission)
+        synchronized(fence) {
+            if (accepted && state() != AxonNodeState.EXPIRED && System.nanoTime() - until < 0) {
+                if (entries != null) advertisedVersion = local.version
+                lease = Lease(target, until)
+                return true
+            }
         }
-        if (entries != null) advertisedVersion = local.version
-        lease = Lease(target, until)
-        return true
+        expire(true)
+        return false
+    }
+
+    private fun expire(rejected: Boolean) {
+        val previous = synchronized(fence) {
+            val current = lease.state
+            if (current == AxonNodeState.STOPPED || current == AxonNodeState.EXPIRED ||
+                (!rejected && state() != AxonNodeState.EXPIRED)) return
+            lease = Lease(AxonNodeState.EXPIRED, 0)
+            current
+        }
+        allocation?.stop()
+        scheduler.shutdown()
+        watchdog.shutdown()
+        log.error("Axon node {} generation {} lost registration (previous={}, rejected={})",
+            settings.nodeId, generation, previous, rejected)
+        if (!closing && previous != AxonNodeState.DRAINING) onLoss()
     }
 
     @Synchronized
     internal fun heartbeat() {
-        if (lease.state == AxonNodeState.STOPPED) return
+        if (lease.state == AxonNodeState.STOPPED || lease.state == AxonNodeState.EXPIRED) return
         try {
             transition(lease.state)
         } catch (failure: Exception) {
-            // Keep only the previously confirmed deadline. An unavailable registry cannot extend it.
+            // Retry on the next tick, without ever moving the last confirmed deadline.
             log.warn("Axon registration heartbeat failed for {}", settings.nodeId, failure)
+            expire(false)
         }
     }
 
     @EventListener
     fun closing(event: ContextClosedEvent) {
-        if (event.applicationContext === context) drain()
+        if (event.applicationContext === context) {
+            closing = true
+            drain()
+        }
     }
 
     @Synchronized
     fun drain() {
-        if (state() !in setOf(AxonNodeState.STARTING, AxonNodeState.READY)) return
-        lease = lease.copy(state = AxonNodeState.DRAINING)
+        synchronized(fence) {
+            if (state() !in setOf(AxonNodeState.STARTING, AxonNodeState.READY)) return
+            lease = lease.copy(state = AxonNodeState.DRAINING)
+        }
         allocation?.stop()
         runCatching { transition(AxonNodeState.DRAINING) }
             .onFailure { log.warn("Axon drain registration failed", it) }
@@ -248,10 +284,14 @@ class AxonNodeLifecycle @JvmOverloads constructor(
 
     @Synchronized
     override fun destroy() {
+        closing = true
         allocation?.stop()
         scheduler.shutdownNow()
-        if (generation == 0L || state() in setOf(AxonNodeState.EXPIRED, AxonNodeState.STOPPED)) return
-        lease = lease.copy(state = AxonNodeState.DRAINING)
+        watchdog.shutdownNow()
+        synchronized(fence) {
+            if (generation == 0L || state() in setOf(AxonNodeState.EXPIRED, AxonNodeState.STOPPED)) return
+            lease = lease.copy(state = AxonNodeState.DRAINING)
+        }
         runCatching { transition(AxonNodeState.STOPPED) }
             .onFailure { log.warn("Axon stop registration failed, awaiting expiry", it) }
     }
@@ -300,15 +340,40 @@ private fun AxonNodeLifecycle.canFinish(name: String): Boolean = name in effecti
 @ConditionalOnProperty(prefix = "medol.axon.cluster", name = ["enabled"], havingValue = "true")
 @EnableConfigurationProperties(AxonNodeSettings::class)
 class AxonNodeConfiguration {
-    @Bean
+    @Bean(destroyMethod = "close")
     @DependsOnDatabaseInitialization
-    fun axonNodeRegistry(source: DataSource, settings: AxonNodeSettings) = AxonNodeRegistry(source, settings)
+    fun axonLeaseConnections(source: DataSource, settings: AxonNodeSettings) = AxonLeaseConnections(source, settings)
+
+    @Bean
+    fun axonNodeRegistry(source: DataSource, settings: AxonNodeSettings, leases: AxonLeaseConnections) =
+        AxonNodeRegistry(source, settings, leases.pool)
+
+    @Bean
+    fun axonRegistrationHealthIndicator(node: AxonNodeLifecycle) = HealthIndicator {
+        val state = node.state()
+        when (state) {
+            AxonNodeState.READY -> Health.up()
+            AxonNodeState.EXPIRED -> Health.down()
+            else -> Health.outOfService()
+        }.withDetail("state", state).withDetail("generation", node.generation).build()
+    }
 
     @Bean
     fun axonNodeLifecycle(settings: AxonNodeSettings, registry: AxonNodeRegistry, context: ApplicationContext,
                           guard: AxonSequencingGuard, capacity: AxonSegmentCapacity,
                           metrics: org.springframework.beans.factory.ObjectProvider<AxonBalanceMetrics>) =
-        AxonNodeLifecycle(settings, registry, context, capacity, guard).also { node ->
+        AxonNodeLifecycle(settings, registry, context, capacity, guard) {
+            // JpaTokenStore binds its owner once. A new JVM must repeat the complete admission sequence.
+            // Run shutdown off the heartbeat thread so Spring destruction can acquire the lifecycle monitor.
+            Thread({
+                try {
+                    AvailabilityChangeEvent.publish(context, ReadinessState.REFUSING_TRAFFIC)
+                    AvailabilityChangeEvent.publish(context, LivenessState.BROKEN)
+                } finally {
+                    if (settings.restartOnExpiry) kotlin.system.exitProcess(75)
+                }
+            }, "axon-node-registration-loss").start()
+        }.also { node ->
             metrics.ifAvailable { it.node = node }
         }
 

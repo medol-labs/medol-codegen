@@ -23,6 +23,49 @@ class AxonNodeLifecycleTest {
     }
 
     @Test
+    fun deadlineFencesBlockedHeartbeatAndDiscardsLateSuccess() {
+        val settings = AxonNodeSettings(true, "test", "app", "node",
+            heartbeatInterval = Duration.ofMillis(200), membershipTimeout = Duration.ofMillis(1200))
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val lost = java.util.concurrent.CountDownLatch(1)
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val losses = java.util.concurrent.atomic.AtomicInteger()
+        val registry = mock(AxonNodeRegistry::class.java) { invocation ->
+            when (invocation.method.name.substringBefore('$')) {
+                "register" -> 1L
+                "renew" -> {
+                    if (attempts.incrementAndGet() == 1) throw java.sql.SQLTransientException("retry")
+                    entered.countDown()
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    true
+                }
+                else -> error(invocation.method.name)
+            }
+        }
+        val node = AxonNodeLifecycle(settings, registry, mock(ApplicationContext::class.java)) {
+            losses.incrementAndGet()
+            lost.countDown()
+        }
+        try {
+            node.afterPropertiesSet()
+            assertTrue(entered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(lost.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(AxonNodeState.EXPIRED, node.state())
+            release.countDown()
+            node.heartbeat()
+            assertEquals(AxonNodeState.EXPIRED, node.state())
+            assertEquals(2, attempts.get())
+            assertEquals(1, losses.get())
+            assertEquals("DOWN", AxonNodeConfiguration().axonRegistrationHealthIndicator(node).health().status.code)
+            assertThrows(IllegalStateException::class.java) { node.markReady() }
+        } finally {
+            release.countDown()
+            node.destroy()
+        }
+    }
+
+    @Test
     fun startingNodesCannotClaimOrRenewButCanRelease() {
         val settings = AxonNodeSettings(true, "test", "app", "node")
         val registry = AxonNodeRegistry(mock(javax.sql.DataSource::class.java), settings)

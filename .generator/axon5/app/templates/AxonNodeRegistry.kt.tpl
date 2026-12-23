@@ -1,5 +1,7 @@
 package <%= rootPackage %>.shared.infrastructure.configuration
 
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
 import org.springframework.boot.context.properties.ConfigurationProperties
 import java.time.Duration
 import java.time.Instant
@@ -26,7 +28,8 @@ data class AxonNodeSettings(
     val handoverInterval: Duration = Duration.ofSeconds(5),
     val handoverBatch: Int = 32,
     val maxPendingReleases: Int = 64,
-    val sequencingEpochs: Map<String, Long> = emptyMap()
+    val sequencingEpochs: Map<String, Long> = emptyMap(),
+    val restartOnExpiry: Boolean = false
 ) {
     fun role(name: String): String = requiredRoles[name] ?: when {
         name.startsWith("readmodel-") -> projectionRole
@@ -64,13 +67,37 @@ data class AxonMember(
     val startedAt: Instant, val heartbeatAt: Instant, val expiresAt: Instant
 )
 
+/** One reserved physical connection. Never expose it as a Spring DataSource or use it for discovery. */
+class AxonLeaseConnections(source: DataSource, settings: AxonNodeSettings) : AutoCloseable {
+    internal val pool: HikariDataSource
+
+    init {
+        val main = source.unwrap(HikariDataSource::class.java)
+        val config = HikariConfig()
+        main.copyStateTo(config)
+        config.poolName = main.poolName + "-axon-lease"
+        config.maximumPoolSize = 1
+        config.minimumIdle = 1
+        config.connectionTimeout = (settings.heartbeatInterval.toMillis() / 2).coerceIn(250L, 1000L)
+        config.validationTimeout = minOf(500L, config.connectionTimeout)
+        config.isAutoCommit = true
+        config.initializationFailTimeout = -1
+        pool = HikariDataSource(config)
+    }
+
+    override fun close() = pool.close()
+}
+
 /** Independent control transactions. Never join an event handler's transaction or modify the Token table. */
-class AxonNodeRegistry(private val dataSource: DataSource, private val settings: AxonNodeSettings) {
+class AxonNodeRegistry @JvmOverloads constructor(
+    private val dataSource: DataSource, private val settings: AxonNodeSettings,
+    private val leases: DataSource = dataSource
+) {
     private val timeout = settings.heartbeatInterval.seconds.coerceAtLeast(1).toInt()
     private val scope = listOf(settings.clusterId, settings.applicationId)
 
-    private fun <T> query(sql: String, args: List<Any?>, read: (java.sql.ResultSet) -> T): List<T> =
-        dataSource.connection.use { connection ->
+    private fun <T> query(sql: String, args: List<Any?>, pool: DataSource = dataSource, read: (java.sql.ResultSet) -> T): List<T> =
+        pool.connection.use { connection ->
             connection.autoCommit = true
             connection.prepareStatement(sql).use { statement ->
                 statement.queryTimeout = timeout
@@ -97,7 +124,7 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         """
         val ttl = settings.membershipTimeout.toMillis()
         return checkNotNull(query(sql, scope + listOf(settings.nodeId, id, settings.roles.sorted().joinToString(","),
-            settings.weight, ttl, ttl)) { it.getLong(1) }.singleOrNull()) {
+            settings.weight, ttl, ttl), leases) { it.getLong(1) }.singleOrNull()) {
             "Axon node ${settings.nodeId} already has a live process"
         }
     }
@@ -135,7 +162,9 @@ class AxonNodeRegistry(private val dataSource: DataSource, private val settings:
         require(state != AxonNodeState.EXPIRED && (!admission || state == AxonNodeState.READY))
         val gated = state == AxonNodeState.READY || state == AxonNodeState.DRAINING
         val ttl = if (state == AxonNodeState.STOPPED) 0L else settings.membershipTimeout.toMillis()
-        return dataSource.connection.use { connection ->
+        return leases.connection.use { connection ->
+            // Hikari restores the network timeout on return. Admission may verify multiple cutovers.
+            if (leases !== dataSource) connection.setNetworkTimeout(Runnable::run, (timeout + 1) * 1000)
             connection.autoCommit = false
             try {
                 if (admission) contracts.policies.forEach { (name, policy) ->

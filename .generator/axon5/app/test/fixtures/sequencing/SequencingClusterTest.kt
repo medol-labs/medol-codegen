@@ -56,6 +56,36 @@ class SequencingClusterTest {
         }
     }
 
+    @Test fun registrationAndLeaseRenewalDoNotWaitForBusinessOrDiscoveryConnections() {
+        val config = com.zaxxer.hikari.HikariConfig().apply {
+            jdbcUrl = source.url
+            username = source.username
+            password = source.password
+            maximumPoolSize = 1
+            connectionTimeout = 500
+        }
+        com.zaxxer.hikari.HikariDataSource(config).use { main ->
+            val leases = AxonLeaseConnections(main, settings)
+            leases.use {
+                val registry = AxonNodeRegistry(main, settings, leases.pool)
+                val id = java.util.UUID.randomUUID()
+                main.connection.use {
+                    val generation = registry.register(id)
+                    assertThrows(SQLException::class.java) { registry.members() }
+                    assertTrue(registry.renew(id, generation, AxonNodeState.READY, "catalog", null,
+                        AxonConsumptionContracts.empty, true))
+                    assertTrue(registry.renew(id, generation, AxonNodeState.READY, "catalog", null,
+                        AxonConsumptionContracts.empty, false))
+                    assertEquals(1, main.hikariPoolMXBean.activeConnections)
+                    assertEquals(0, leases.pool.hikariPoolMXBean.activeConnections)
+                }
+                assertEquals(id, registry.readyMembers().single().incarnationId)
+            }
+            assertTrue(leases.pool.isClosed)
+            assertFalse(main.isClosed)
+        }
+    }
+
     @Test fun concurrentBootstrapAndPartialConflictRollback() {
         val a = node()
         val b = node(settings.copy(nodeId = "b"), candidate = "different")

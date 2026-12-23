@@ -175,6 +175,153 @@ class UmaDbEventStorageEngineTest {
         assertEquals(10L, GlobalIndexConsistencyMarker.position(marker));
     }
 
+    private static umadb.v1.Umadb.ReadResponse response(long head, long... positions) {
+        var result = umadb.v1.Umadb.ReadResponse.newBuilder().setHead(head);
+        for (long pos : positions) {
+            result.addEvents(umadb.v1.Umadb.SequencedEvent.newBuilder().setPosition(pos)
+                    .setEvent(umadb.v1.Umadb.Event.newBuilder().setUuid("id-" + pos)
+                            .setEventType("java.lang.String").addTags("Order=order-1")
+                            .setData(com.google.protobuf.ByteString.copyFromUtf8("\"test\""))));
+        }
+        return result.build();
+    }
+
+    private static void withServer(umadb.v1.DCBGrpc.DCBImplBase service,
+                                   java.util.function.Consumer<UmaDbEventStorageEngine> check) throws Exception {
+        var server = io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder
+                .forAddress(new java.net.InetSocketAddress("127.0.0.1", 0)).addService(service).build().start();
+        var properties = new UmaDbEventStorageProperties("127.0.0.1:" + server.getPort(), true, "", 2,
+                Duration.ofSeconds(10), 2);
+        try (var client = new GrpcUmaDbClient(properties)) {
+            check.accept(new UmaDbEventStorageEngine(properties, client));
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
+    @Test
+    void historyUsesOneSnapshotAndCancelsEarlyClose() throws Exception {
+        var reads = new AtomicInteger();
+        var cancelled = new CountDownLatch(1);
+        withServer(new umadb.v1.DCBGrpc.DCBImplBase() {
+            public void read(umadb.v1.Umadb.ReadRequest request,
+                             io.grpc.stub.StreamObserver<umadb.v1.Umadb.ReadResponse> out) {
+                if (request.hasLimit() || !request.hasQuery()) {
+                    out.onError(Status.INVALID_ARGUMENT.asRuntimeException());
+                    return;
+                }
+                boolean partial = reads.incrementAndGet() == 2;
+                if (partial) ((io.grpc.stub.ServerCallStreamObserver<?>) out).setOnCancelHandler(cancelled::countDown);
+                out.onNext(response(15, 2, 5));
+                if (partial) return;
+                out.onNext(response(15, 8));
+                out.onCompleted();
+            }
+        }, engine -> {
+            var condition = SourcingCondition.conditionFor(EventCriteria.havingTags(Tag.of("Order", "order-1")));
+            var stream = engine.source(condition);
+            try {
+                for (long pos : List.of(2L, 5L, 8L)) {
+                    assertEquals("id-" + pos, stream.next().orElseThrow().message().identifier());
+                }
+                assertEquals(16, GlobalIndexConsistencyMarker.position(
+                        stream.next().orElseThrow().getResource(ConsistencyMarker.RESOURCE_KEY)));
+            } finally { stream.close(); }
+            var partial = engine.source(condition);
+            try { assertEquals("id-2", partial.next().orElseThrow().message().identifier()); }
+            finally { partial.close(); }
+        });
+        assertEquals(2, reads.get());
+        assertTrue(cancelled.await(3, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void sparseCatchUpUsesOneReadAndOnlyAdvancesReconnectCursorOnEof() throws Exception {
+        checkCatchUp(false);
+        checkCatchUp(true);
+    }
+
+    private void checkCatchUp(boolean interrupted) throws Exception {
+        var reads = new AtomicInteger();
+        var subscriptions = new CopyOnWriteArrayList<Long>();
+        withServer(new umadb.v1.DCBGrpc.DCBImplBase() {
+            public void subscribe(umadb.v1.Umadb.SubscribeRequest request,
+                                  io.grpc.stub.StreamObserver<umadb.v1.Umadb.SubscribeResponse> out) {
+                subscriptions.add(request.getAfter());
+                if (subscriptions.size() == 1) out.onCompleted();
+            }
+            public void read(umadb.v1.Umadb.ReadRequest request,
+                             io.grpc.stub.StreamObserver<umadb.v1.Umadb.ReadResponse> out) {
+                reads.incrementAndGet();
+                out.onNext(response(50, 4, 6));
+                out.onNext(response(50, 13, 17));
+                out.onNext(response(50, 25));
+                if (interrupted) out.onError(Status.DEADLINE_EXCEEDED.asRuntimeException());
+                else out.onCompleted();
+            }
+        }, engine -> {
+            var stream = engine.stream(StreamingCondition.conditionFor(new GlobalSequenceTrackingToken(4),
+                    EventCriteria.havingTags(Tag.of("Order", "order-1"))));
+            try {
+                for (long pos : interrupted ? List.of(4L, 6L, 13L, 17L) : List.of(4L, 6L, 13L, 17L, 25L)) {
+                    var event = awaitNext(stream);
+                    assertEquals("id-" + pos, event.message().identifier());
+                    assertEquals(pos + 1, TrackingToken.fromContext(event).orElseThrow().position().orElseThrow());
+                }
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (subscriptions.size() < 2 && System.nanoTime() < until) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(10000000);
+                }
+                assertTrue(stream.next().isEmpty());
+                assertEquals(List.of(3L, interrupted ? 17L : 50L), subscriptions);
+                assertEquals(1, reads.get());
+            } finally { stream.close(); }
+        });
+    }
+
+    @Test
+    void inconsistentSnapshotNeverYieldsTerminalMarker() throws Exception {
+        withServer(new umadb.v1.DCBGrpc.DCBImplBase() {
+            public void read(umadb.v1.Umadb.ReadRequest request,
+                             io.grpc.stub.StreamObserver<umadb.v1.Umadb.ReadResponse> out) {
+                out.onNext(response(15, 2, 5));
+                out.onNext(response(16, 8));
+                out.onCompleted();
+            }
+        }, engine -> {
+            var stream = engine.source(SourcingCondition.conditionFor(EventCriteria.havingTags(Tag.of("Order", "order-1"))));
+            try {
+                var failure = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> {
+                    var next = stream.next();
+                    while (next.isPresent()) {
+                        assertFalse(next.get().containsResource(ConsistencyMarker.RESOURCE_KEY));
+                        next = stream.next();
+                    }
+                    stream.error().ifPresent(error -> { throw new IllegalStateException(error); });
+                });
+                assertTrue(failure.toString().contains("history head changed"));
+            } finally { stream.close(); }
+        });
+    }
+
+    @Test
+    void legacyHistoryFencesConcurrentAppends() {
+        RecordingUmaDbClient client = new RecordingUmaDbClient() {
+            public CompletableFuture<HeadResult> head() {
+                return CompletableFuture.completedFuture(new HeadResult(4));
+            }
+        };
+        client.events.add(new UmaDbClient.SequencedStoredEvent(4, stored("before", "A", Map.of(), "Order", "1")));
+        client.events.add(new UmaDbClient.SequencedStoredEvent(5, stored("after", "A", Map.of(), "Order", "1")));
+        var stream = engine(client).source(SourcingCondition.conditionFor(EventCriteria.havingTags(Tag.of("Order", "1"))));
+        try {
+            assertEquals("before", stream.next().orElseThrow().message().identifier());
+            assertEquals(5, GlobalIndexConsistencyMarker.position(
+                    stream.next().orElseThrow().getResource(ConsistencyMarker.RESOURCE_KEY)));
+            assertTrue(stream.next().isEmpty());
+        } finally { stream.close(); }
+    }
+
     @Test
     void closingIdleStreamCancelsGrpcBeforeDeadline() throws Exception {
         var subscribed = new CountDownLatch(1);

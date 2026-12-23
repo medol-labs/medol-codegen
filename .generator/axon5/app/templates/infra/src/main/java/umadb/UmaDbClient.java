@@ -8,6 +8,22 @@ public interface UmaDbClient {
 
     CompletableFuture<ReadResult> read(ReadRequest request);
 
+    // A complete, forward-only query. A limited response head is NOT a consistency marker.
+    default History history(ReadRequest request) {
+        if (request.limit() != null) throw new IllegalArgumentException("History requires an unlimited query");
+        var fence = head().join().position();
+        return new History(fence, read(request).join().events().stream().takeWhile(e -> e.position() <= fence));
+    }
+
+    // Opt in explicitly. Maintenance adapters may intentionally cap or validate each readCatchUp.
+    interface StreamingHistory {
+        java.util.Optional<History> openSnapshot(ReadRequest request);
+    }
+
+    record History(long head, java.util.stream.Stream<SequencedStoredEvent> events) implements AutoCloseable {
+        public void close() { events.close(); }
+    }
+
     // Called by the virtual reader. Cancellation must also unblock a catch-up in progress.
     default ReadResult readCatchUp(ReadRequest request) throws InterruptedException {
         var pending = read(request);
@@ -75,9 +91,7 @@ public interface UmaDbClient {
         }
     }
 
-    record ReadResult(
-            List<SequencedStoredEvent> events
-    ) {
+    record ReadResult(List<SequencedStoredEvent> events) {
         public ReadResult {
             events = List.copyOf(events);
         }

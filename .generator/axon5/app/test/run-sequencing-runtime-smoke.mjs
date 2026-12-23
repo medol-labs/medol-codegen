@@ -8,7 +8,7 @@ const cluster = process.argv.includes('--cluster');
 const fixtures = cluster ? ['SequencingMultiNodeTest'] : [
     'SequencingRuntimeTest', 'SequencingGuardTest', 'SequencingClusterTest', 'SequencingMigrationTest'
 ];
-const suites = cluster ? fixtures : [...fixtures, 'AxonNodeLifecycleTest', 'AxonNodeAllocationTest', 'AxonNodeBalanceTest'];
+const suites = cluster ? fixtures : [...fixtures, 'UmaDbEventStorageEngineTest', 'AxonNodeLifecycleTest', 'AxonNodeAllocationTest', 'AxonNodeBalanceTest'];
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../../..');
 const medol = process.env.MEDOL_SOURCE_ROOT ?? path.resolve(repo, '../medol');
@@ -53,7 +53,14 @@ const annotated = source.slice(0, source.indexOf('interface ')) + source.slice(s
     .replace('@EventHandler', '@EventHandler\n    ' + annotation);
 const tests = path.join(root, 'src/test/kotlin');
 mkdirSync(tests, {recursive: true});
-if (!cluster) writeFileSync(path.join(tests, 'ProbeProjector.kt'), annotated);
+if (!cluster) {
+    writeFileSync(path.join(tests, 'ProbeProjector.kt'), annotated);
+    const test = 'UmaDbEventStorageEngineTest.java';
+    const java = path.join(tests, 'tech/medo/infra/umadb');
+    mkdirSync(java, {recursive: true});
+    writeFileSync(path.join(java, test), readFileSync(path.join(here, '../templates/infra/src/test/java/umadb', test),
+        'utf8').replaceAll('<%= rootPackage %>', 'tech.medo'));
+}
 for (const name of fixtures) {
     copyFileSync(path.join(fixture, `${name}.kt`), path.join(tests, `${name}.kt`));
 }
@@ -72,6 +79,7 @@ try {
     execFileSync(process.env.MAVEN_BIN ?? 'mvn', ['-q', `-Dtest=${suites.join(',')}`,
         `-Dc1.database=jdbc:postgresql://${database}/postgres`,
         '-Dkotlin.compiler.daemon=false', `-Db3.target=${target}`, 'test'], {cwd: root, stdio: 'inherit', timeout: 300000});
+    if (!cluster) readFileSync(path.join(root, "target/surefire-reports/tech.medo.infra.umadb.UmaDbEventStorageEngineTest.txt"));
 } finally {
     docker('rm', '-f', container, ...(postgres ? [postgres] : []));
 }

@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-public final class GrpcUmaDbClient implements UmaDbClient, AutoCloseable {
+public final class GrpcUmaDbClient implements UmaDbClient, UmaDbClient.StreamingHistory, AutoCloseable {
     private static final Metadata.Key<String> AUTHORIZATION =
             Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
     private static final String AXON_TIMESTAMP = "axon_timestamp";
@@ -84,7 +84,77 @@ public final class GrpcUmaDbClient implements UmaDbClient, AutoCloseable {
     }
 
     @Override
-    public UmaDbClient.ReadResult readCatchUp(UmaDbClient.ReadRequest request) {
+    public History history(ReadRequest request) {
+        // Older servers may not advertise a snapshot. Fence BEFORE rereading, never after.
+        return openSnapshot(request).orElseGet(() -> UmaDbClient.super.history(request));
+    }
+
+    @Override
+    public java.util.Optional<History> openSnapshot(ReadRequest request) {
+        if (request.limit() != null) throw new IllegalArgumentException("History requires an unlimited query");
+        return java.util.Optional.ofNullable(retryTransientRead(() -> openHistory(request)));
+    }
+
+    private History openHistory(ReadRequest request) {
+        var context = io.grpc.Context.current().withCancellation();
+        var previous = context.attach();
+        try {
+            var responses = deadlineBlockingStub().read(toReadRequest(request));
+            if (!responses.hasNext()) {
+                context.close();
+                return null;
+            }
+            var first = responses.next();
+            if (!first.hasHead()) {
+                context.close();
+                return null;
+            }
+            long fence = first.getHead();
+            if (fence < 0 || fence == Long.MAX_VALUE) throw new IllegalStateException("Invalid UmaDB history head");
+            // Hold at most the current response and gRPC's bounded lookahead. Do not retry an
+            // already exposed stream: the caller must discard partial state on any later failure.
+            var cursor = new java.util.Spliterators.AbstractSpliterator<SequencedStoredEvent>(
+                    Long.MAX_VALUE, java.util.Spliterator.ORDERED | java.util.Spliterator.NONNULL) {
+                private java.util.Iterator<Umadb.SequencedEvent> batch = first.getEventsList().iterator();
+                private long last = Math.max(0L, request.start()) - 1;
+                @Override
+                public boolean tryAdvance(java.util.function.Consumer<? super SequencedStoredEvent> action) {
+                    try {
+                        while (!batch.hasNext()) {
+                            if (!responses.hasNext()) {
+                                context.close();
+                                return false;
+                            }
+                            var next = responses.next();
+                            if (!next.hasHead() || next.getHead() != fence) {
+                                throw new IllegalStateException("UmaDB history head changed during read");
+                            }
+                            batch = next.getEventsList().iterator();
+                        }
+                        var raw = batch.next();
+                        if (raw.getPosition() <= last || raw.getPosition() > fence) {
+                            throw new IllegalStateException("UmaDB history outside snapshot or out of order");
+                        }
+                        last = raw.getPosition();
+                        action.accept(toSequencedStoredEvent(raw));
+                        return true;
+                    } catch (RuntimeException failure) {
+                        context.close();
+                        throw failure;
+                    }
+                }
+            };
+            return new History(fence, java.util.stream.StreamSupport.stream(cursor, false).onClose(context::close));
+        } catch (RuntimeException failure) {
+            context.close();
+            throw failure;
+        } finally {
+            context.detach(previous);
+        }
+    }
+
+    @Override
+    public UmaDbClient.ReadResult readCatchUp(ReadRequest request) {
         return retryTransientRead(() -> {
             var responseIterator = deadlineBlockingStub().read(toReadRequest(request));
             var events = new ArrayList<UmaDbClient.SequencedStoredEvent>();

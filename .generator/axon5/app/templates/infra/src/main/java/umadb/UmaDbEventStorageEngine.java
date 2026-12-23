@@ -93,32 +93,18 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
     @Override
     public MessageStream<EventMessage> source(SourcingCondition condition) {
         var start = sourceStart(condition);
-        var head = client.head().join().position();
-        var queryItems = queryItems(condition);
-        var request = new UmaDbClient.ReadRequest(start, null, properties.batchSize(), queryItems);
-        logger.debug("Reading UmaDB source. start={}, head={}, queryItems={}", start, head, queryItems);
-        var result = client.read(request).join();
-        if (logger.isDebugEnabled()) {
-            logger.debug(
-                    "Read UmaDB source result. start={}, head={}, queryItems={}, eventCount={}, events={}",
-                    start,
-                    head,
-                    queryItems,
-                    result.events().size(),
-                    result.events().stream()
-                            .map(event -> event.position() + ":" + event.event().eventType() + storedEventTags(event.event()))
-                            .toList()
-            );
-            logger.debug(
-                    "Read UmaDB source payload types. start={}, payloadTypes={}",
-                    start,
-                    result.events().stream()
-                            .map(event -> event.position() + ":" + event.event().payload().getClass().getName())
-                            .toList()
-            );
+        var request = new UmaDbClient.ReadRequest(start, null, properties.batchSize(), queryItems(condition));
+        var history = client.history(request);
+        try {
+            logger.debug("Reading UmaDB history. start={}, head={}, criteria={}", start, history.head(), request.queryItems().size());
+            return MessageStream.<UmaDbClient.SequencedStoredEvent, EventMessage>fromStream(
+                    history.events().filter(event -> matches(event, condition)),
+                    event -> toEventMessage(event.event()), UmaDbEventStorageEngine::trackedContext)
+                    .concatWith(terminalStream(history.head())).onClose(history::close);
+        } catch (RuntimeException failure) {
+            history.close();
+            throw failure;
         }
-        return eventStream(result.events(), condition)
-                .concatWith(terminalStream(head));
     }
 
     @Override
@@ -175,14 +161,6 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
                 metadata,
                 event.payload(),
                 tags
-        );
-    }
-
-    private MessageStream<EventMessage> eventStream(List<UmaDbClient.SequencedStoredEvent> events, EventsCondition condition) {
-        return MessageStream.fromStream(
-                events.stream().filter(event -> matches(event, condition)),
-                event -> toEventMessage(event.event()),
-                UmaDbEventStorageEngine::trackedContext
         );
     }
 
@@ -284,8 +262,15 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
                     // An empty stream or expired deadline may race a commit. Refill from the
                     // last accepted position, even when the consumer still has a backlog.
                     awaitSpace(batch);
-                    var request = new UmaDbClient.ReadRequest(Math.max(0, after + 1), batch, batch, query);
-                    var events = client.readCatchUp(request).events();
+                    var start = Math.max(0, after + 1);
+                    if (client instanceof UmaDbClient.StreamingHistory streaming) {
+                        var snapshot = streaming.openSnapshot(new UmaDbClient.ReadRequest(start, null, batch, query));
+                        if (snapshot.isPresent()) {
+                            catchUp(snapshot.get(), callback);
+                            continue;
+                        }
+                    }
+                    var events = client.readCatchUp(new UmaDbClient.ReadRequest(start, batch, batch, query)).events();
                     if (events.isEmpty()) Thread.sleep(25);
                     else publish(events, callback);
                 }
@@ -295,6 +280,32 @@ public final class UmaDbEventStorageEngine implements EventStorageEngine {
             } catch (RuntimeException failure) {
                 if (!closed) fail(failure, callback);
             }
+        }
+
+        private void catchUp(UmaDbClient.History history, Runnable callback) throws InterruptedException {
+            long before = after;
+            long count = 0;
+            try (history) {
+                var cursor = history.events().iterator();
+                var page = new ArrayList<UmaDbClient.SequencedStoredEvent>(batch);
+                while (!closed) {
+                    awaitSpace(batch);
+                    page.clear();
+                    while (page.size() < batch && cursor.hasNext()) page.add(cursor.next());
+                    publish(page, callback);
+                    count += page.size();
+                    if (page.size() < batch) {
+                        // EOF proves even a sparse tail was scanned. Never synthesize a durable Token.
+                        after = Math.max(after, history.head());
+                        break;
+                    }
+                }
+            } catch (RuntimeException failure) {
+                // A slow consumer may outlive this call. Reconnect only after the last accepted event.
+                if (!isDeadlineExceeded(failure)) throw failure;
+            }
+            logger.debug("UmaDB catch-up from={}, events={}, after={}", before, count, after);
+            if (count == 0) Thread.sleep(25);
         }
 
         private void fail(RuntimeException failure, Runnable callback) {

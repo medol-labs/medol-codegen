@@ -204,3 +204,21 @@ test('standalone inference shares one runtime dependency with an optional direct
     assert.doesNotMatch(render(false), /medol-ai-runtime/);
     assert.match(render(false, true), /medol-ai-runtime-core/);
 });
+
+test('queue guards derive dispatch and cancellation rounds exclusively from the built-in event stream', () => {
+    const {model} = fixture();
+    const slice = model.slices[0];
+    const events = ['InferenceDispatchQueued', 'InferenceCancellationQueued', 'InferenceCancellationRequested'].map(name => ({name}));
+    const changes = e => inference.queueAssignments(model, slice, e, events).join('');
+    assert.equal(inference.queueState(model, slice, events).length, 2);
+    assert.match(changes(events[0]), /dispatchedAttemptId = event.attemptId/);
+    assert.match(changes(events[1]), /cancellationQueued = true/);
+    assert.match(changes(events[2]), /cancellationQueued = false/);
+    assert.match(inference.hooks(model, slice, {name: 'DispatchInference'}).guards, /dispatchedAttemptId == command.attemptId/);
+    assert.match(inference.hooks(model, slice, {name: 'DispatchCancellation'}).guards, /state.cancellationQueued/);
+    assert.match(inference.queueArgument(model, slice, events[1], {name: 'queuedAt'}), /plusNanos/);
+    model.capabilityImports = [];
+    assert.deepEqual(inference.queueState(model, slice, events), []);
+    assert.equal(changes(events[1]), '');
+    assert.equal(inference.queueArgument(model, slice, events[1], {name: 'queuedAt'}), undefined);
+});

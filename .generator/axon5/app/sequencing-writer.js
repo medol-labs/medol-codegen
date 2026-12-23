@@ -44,6 +44,30 @@ function describe(namespace, handlers, deployment, rootPackage) {
     return {...summary, ...rule, digest, className};
 }
 
+// Keep the existing token namespace. Tiered scans only wake observers, whereas
+// the original scan updates every idle observation and requires group serialization.
+function queueCandidate(model, deployment, group) {
+    const events = model.slices.filter(s => s.context === 'ModelInference').flatMap(s => s.events ?? []);
+    const tiered = require('./model-inference-writer').tiered(model);
+    if (!events.length) return group;
+    const handlers = group.methods.map(method => {
+        const matches = events.filter(e => 'ModelInference.' + e.name === method.event);
+        if (matches.length !== 1) throw new Error('Missing or ambiguous queue event ' + method.event);
+        const event = matches[0];
+        const key = event.name === 'InferenceScanQueued' ? 'occurrenceId' : 'taskId';
+        const fields = event.fields.filter(f => f.name === key);
+        if (fields.length !== 1 || fields[0].type !== 'UUID' || fields[0].optional ||
+            fields[0].cardinality !== 'Single' || fields[0].typeRef)
+            throw new Error('Expected required scalar UUID for ' + method.event + '.' + key);
+        const policy = tiered ? {mode: 'KEYED', origin: 'RUNTIME',
+            target: {context: 'ModelInference', name: 'InferenceQueue', field: 'routingKey'},
+            bindings: [{eventId: event.id, path: [key], type: 'UUID'}]} : {mode: 'SERIAL', origin: 'RUNTIME'};
+        return {handler: method.handler, event: method.event, eventId: event.id, policy,
+            handlerClass: 'modelinference.runtime.InferenceQueue', eventClass: 'modelinference.events.' + event.name + 'Event'};
+    });
+    return {...describe(group.namespace, handlers, deployment, model.rootPackage), coverage: 'RUNTIME'};
+}
+
 function sequencingCatalog(generator, namespaces) {
     const {model, currentDeployment} = generator;
     const deployment = currentDeployment?.name ?? model.deployment ??
@@ -74,6 +98,8 @@ function sequencingCatalog(generator, namespaces) {
     if (require('./model-inference-writer').localInference(generator)) {
         register('model-inference-queue', 'ModelInference', 'InferenceQueue',
             {on: ['InferenceDispatchQueued', 'InferenceCancellationQueued', 'InferenceScanQueued']});
+        const queue = runtime.get('model-inference-queue');
+        runtime.set(queue.namespace, queueCandidate(model, deployment, queue));
     }
     const streaming = require('./model-streaming-inference-writer');
     if (streaming.managed(model)) {

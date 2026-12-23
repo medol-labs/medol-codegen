@@ -91,6 +91,7 @@ const {contextPackage} = require('../../common/util/value-types');
 const {_commandTitle, _eventTitle, _readmodelTitle, _sliceTitle} = require('../../common/util/naming');
 const {infrastructurePortForCommand} = require('./infrastructure-port-writer');
 const {tenantScoped} = require('./tenant-support');
+const inference = require('./model-inference-writer');
 const {renderCommandAssertions} = require('./command-assertions');
 
 function selectionTagValueExpression(field) {
@@ -238,6 +239,7 @@ ${properties}${require('./model-streaming-inference-writer').eventProperty(this.
         const stateEnumName = hasConceptState ? conceptStateEnumName(concept) : undefined;
         const routeType = events.map(event => require('./model-integration-writer').snapshot(this.model,slice,event)).find(Boolean);
         const stateFields = [
+            ...inference.queueState(this.model, slice, events),
             ...(routeType ? ['    var modelRoute: ' + this.model.rootPackage + '.modelintegration.domain.types.' + routeType + '? = null'] : []),
             ...(hasConceptState ? [`    var currentState: ${stateEnumName}? = null`] : []),
             ...fields.map((field) => `    var ${field.name}: ${stateFieldType(field)} = ${stateFieldDefault(field)}`),
@@ -247,6 +249,7 @@ ${properties}${require('./model-streaming-inference-writer').eventProperty(this.
             const transition = childTransitionByEventId.get(event.id);
             const stateTransition = transitionByEventId.get(event.id);
             const assignments = [
+                ...inference.queueAssignments(this.model, slice, event, events),
                 ...(require('./model-integration-writer').snapshot(this.model,slice,event) ? ['        modelRoute = event.modelRoute'] : []),
                 ...(hasConceptState && stateTransition && (!isSelfTransition(stateTransition) || this.model.scheduling?.context === slice.context) && !transition && conceptHasState(this.model, slice.context, concept, stateTransition.to) ? [`        currentState = ${stateEnumName}.${stateEnumEntry(stateTransition.to)}`] : []),
                 ...event.fields
@@ -373,7 +376,8 @@ ${eventExpressions.map((item) => item.kind === 'single'
                     const success = port.successEvent;
                     const failure = port.failureEvent;
                     const successFields = eventFieldsWithTags(success.fields ?? [], eventTagFieldsFor(slice, success, selection, true));
-                    const successArgs = successFields.map((field) => resultEventArgument(field, command, 'portResult', selection, readableStateFields, slice)).join(', ');
+                    const successArgs = successFields.map((field) => inference.queueArgument(this.model, slice, success, field) ??
+                        resultEventArgument(field, command, 'portResult', selection, readableStateFields, slice)).join(', ');
                     const successEvents = [
                         ...reservationEvents,
                         `            ${_eventTitle(success.title)}(${successArgs})`

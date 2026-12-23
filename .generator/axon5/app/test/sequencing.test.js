@@ -284,3 +284,32 @@ test('runtime catalog follows local writer gates and preserves existing legacy n
     assert.ok(stream.methods.every(m => m.handlerClass === stream.namespace + '.StreamControlRegistry'));
     assert.equal(stream.methods.find(m => m.event.endsWith('.StreamingBindingRevoked')).method, 'revoked');
 });
+
+test('inference queue binds tasks and wake-only scans in the existing namespace; mutating scans stay serial', () => {
+    const events = ['InferenceDispatchQueued', 'InferenceCancellationQueued', 'InferenceScanQueued'].map((name, i) =>
+        ({name, id: String(i), fields: [field(i === 2 ? 'occurrenceId' : 'taskId')]}));
+    const model = {rootPackage: 'demo', capabilityImports: [{name: 'ModelInference'}],
+        slices: [{context: 'ModelInference', name: 'Queue', events, processors: [], readmodels: []}]};
+    const queue = () => render(model).catalog.groups.find(g => g.namespace === 'model-inference-queue');
+    const legacy = queue();
+    assert.equal(legacy.candidate, 'SERIAL');
+    assert.equal(legacy.encoding, 'CONSTANT_V1');
+    events.push({name: 'InferenceTaskCreated', fields: [{name: 'serviceClass', type: 'InferenceServiceClass'}]});
+    const candidate = queue();
+    assert.equal(candidate.effective, 'LEGACY');
+    assert.equal(candidate.candidate, 'KEYED');
+    assert.equal(candidate.coverage, 'RUNTIME');
+    assert.notEqual(candidate.digest, legacy.digest);
+    assert.deepEqual(Object.fromEntries(candidate.methods.map(m => [m.event, m.path[0]])), {
+        'ModelInference.InferenceDispatchQueued': 'taskId', 'ModelInference.InferenceCancellationQueued': 'taskId',
+        'ModelInference.InferenceScanQueued': 'occurrenceId'
+    });
+    assert.match(render(model).kotlin, /InferenceScanQueuedEvent -> event.`occurrenceId`/);
+    events.reverse();
+    assert.equal(queue().digest, candidate.digest);
+    const scan = events.find(e => e.name === 'InferenceScanQueued');
+    scan.fields[0].optional = true;
+    assert.throws(queue, /required scalar UUID/);
+    events.splice(events.indexOf(scan), 1);
+    assert.throws(queue, /Missing or ambiguous queue event/);
+});

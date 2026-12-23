@@ -9,6 +9,41 @@ const ownerCommands = new Set(['RetryInference','CancelInference','CancelCreated
 const needsCatalog = name => ['CreateInferenceTask','ActivateBinding','DefineBinding','CompleteInference'].includes(name);
 const internal = (model, slice) => slice.commands.length > 0 && slice.commands.every(c => internalInferenceCommand(model, slice, c));
 
+// Both the SQL adapter and the sequencing catalog must agree on scan semantics.
+function tiered(model) {
+    return model.slices.some(s => enabled(model, s) &&
+        s.events?.some(e => e.name === 'InferenceTaskCreated' && e.fields?.some(f =>
+            f.name === 'serviceClass' && f.type === 'InferenceServiceClass')));
+}
+
+// Fold the existing events so historical tasks need no schema or stream migration.
+// A denied cancellation can be followed by another request on the same attempt.
+function queueState(model, slice, events) {
+    if (!enabled(model, slice)) return [];
+    return [
+        ...(events.some(e => e.name === 'InferenceDispatchQueued') ? ['    var dispatchedAttemptId: java.util.UUID? = null'] : []),
+        ...(events.some(e => e.name === 'InferenceCancellationQueued') ? ['    var cancellationQueued: Boolean = false'] : [])
+    ];
+}
+
+function queueAssignments(model, slice, event, events) {
+    if (!enabled(model, slice)) return [];
+    switch (event.name) {
+        case 'InferenceDispatchQueued': return ['        dispatchedAttemptId = event.attemptId'];
+        case 'InferenceCancellationQueued': return ['        cancellationQueued = true'];
+        case 'InferenceCancellationRequested':
+            return events.some(e => e.name === 'InferenceCancellationQueued') ? ['        cancellationQueued = false'] : [];
+        default: return [];
+    }
+}
+
+// cancel_at is an ordered ISO local timestamp. A later cancellation must fence
+// the prior one even after a clock regression or two identical clock ticks.
+function queueArgument(model, slice, event, field) {
+    if (enabled(model, slice) && event.name === 'InferenceCancellationQueued' && field.name === 'queuedAt')
+        return 'queuedAt = state.queuedAt?.let { maxOf(portResult.queuedAt, it.plusNanos(1)) } ?: portResult.queuedAt';
+}
+
 function writeRuntime(g) {
     const files = ['InferenceCatalog', 'InferencePorts', 'InferenceProvider', 'InferenceQueue', 'InferenceWorker'];
     const path = file => g._kotlinPath(`modelinference/runtime/${file}.kt`);
@@ -27,8 +62,7 @@ function writeRuntime(g) {
         return;
     }
     if (tenantScoped(g.model, context)) throw new Error('ModelInference currently requires a shared deployment with user UUID scope.');
-    const serviceClasses = g.model.slices.some(s => enabled(g.model, s) &&
-        s.events?.some(e => e.name === 'InferenceTaskCreated' && e.fields?.some(f => f.name === 'serviceClass' && f.type === 'InferenceServiceClass')));
+    const serviceClasses = tiered(g.model);
     const options = {rootPackage: g.model.rootPackage, serviceClasses, streamTypes: require('./model-integration-writer').supportsStreaming(g.model), integrated: !!require('./model-integration-writer').local(g.model)?.inference};
     for (const file of files) {
         g.fs.copyTpl(g.templatePath(`model-inference/${file}.kt.tpl`), path(file), options);
@@ -100,6 +134,8 @@ function inferenceHooks(model, slice, command) {
     if (name === 'DispatchInference' || name === 'DispatchCancellation') {
         guards.push(`if (state.attemptId != command.attemptId || state.currentState?.name != "${name === 'DispatchInference' ? 'Submitting' : 'Cancelling'}") return`);
     }
+    if (name === 'DispatchInference') guards.push('if (state.dispatchedAttemptId == command.attemptId) return');
+    if (name === 'DispatchCancellation') guards.push('if (state.cancellationQueued) return');
     return {
         params, guards: guards.map(line => '        ' + line + '\n').join(''),
         properties: inputs.map(([field,type]) => ',\n    val ' + field + ': ' + type).join(''),
@@ -107,4 +143,4 @@ function inferenceHooks(model, slice, command) {
         echo: name === 'CreateInferenceTask'
     };
 }
-module.exports = {localInference, writeRuntime, enabled, internal, hooks, commandProperty, eventProperty};
+module.exports = {tiered, queueState, queueAssignments, queueArgument, localInference, writeRuntime, enabled, internal, hooks, commandProperty, eventProperty};

@@ -91,7 +91,7 @@ class InferenceObservationHints(private val gateway: CommandGateway, private val
 <% } -%>
 
 @Component
-@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("\${medol.inference.worker-enabled:\${spring.flyway.enabled:true}}")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "medol.inference", name = ["worker-enabled"], havingValue = "true", matchIfMissing = false)
 class InferenceWorker(private val queue: InferenceQueue, private val gateway: CommandGateway,
                       private val providers: List<InferenceProvider>,
                       private val timings: RuntimeObservations,
@@ -112,6 +112,8 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
 <% } -%>
 ) : ExecutionSource {
     private val log = LoggerFactory.getLogger(javaClass)
+
+    init { log.info("ModelInference worker enabled") }
 
     private val schedule = InferenceSchedule(submit, control<% if (serviceClasses) { %>,
         InferencePool(batch, InferenceLimits(batchRate, batchCapacity), ObservationCadence(batchInitial, batchMax)),

@@ -96,6 +96,9 @@ services:
       SUPABASE_JWT_ISSUER_URI: ${SUPABASE_JWT_ISSUER_URI:-}
       SUPABASE_JWT_JWK_SET_URI: ${SUPABASE_JWT_JWK_SET_URI:-}
       MEDOL_AXON_EVENT_STORAGE: ${MEDOL_AXON_EVENT_STORAGE:-umadb}
+<% if (typeof modelInference !== 'undefined' && modelInference) { -%>
+      MEDOL_INFERENCE_WORKER_ENABLED: "${MEDOL_INFERENCE_WORKER_ENABLED:-true}"
+<% } -%>
       MEDOL_SYNC_SOURCE_BASE_URL: ${MEDOL_SYNC_SOURCE_BASE_URL:-}
 <% (syncSourceContexts ?? []).forEach((source) => { -%>
       <%= source.env %>: ${<%= source.env %>:-}

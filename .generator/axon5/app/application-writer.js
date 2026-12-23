@@ -548,6 +548,7 @@ ${beanMethods}
         const appPort = 8080 + index;
         return {
             appName,
+            modelInference: require('./model-inference-writer').localInference(this),
             aiIntegrationEnabled: hasBuiltinCapability(this.model, 'AiIntegration'),
             iamEnabled: this._shouldWriteIamIntoCurrentModule(),
             appPort,

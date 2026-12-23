@@ -62,14 +62,18 @@ medol:
       fast: { dispatch: IMMEDIATE, concurrency: 2 }
       control: { dispatch: IMMEDIATE, concurrency: 1 }
   inference:
+    worker-enabled: true
     execution: { submit: fast, control: control }
     poll-ms: 1000
 ```
 
 Concurrency is per application instance. Polling still recovers missed hints and
 expired leases. A profile's optional `poll-ms` overrides the worker interval.
-Set `medol.inference.worker-enabled=false` to pause consumers while retaining
-durable queue writes. Model SYNC/ASYNC and task deadlines are unchanged.
+ModelInference execution defaults to off independently of Flyway and Axon roles.
+Set `MEDOL_INFERENCE_WORKER_ENABLED=true` on at least one execution node
+(the generated combined Compose service opts in). Keep it false on API nodes.
+Restart to change roles. Disabled nodes retain durable queue writes and queries.
+This switch does not control streaming workers. Model SYNC/ASYNC and task deadlines are unchanged.
 
 For models with InferenceServiceClass, set `medol.inference.execution.interactive`
 and `medol.inference.execution.batch` to distinct profile names for isolation.

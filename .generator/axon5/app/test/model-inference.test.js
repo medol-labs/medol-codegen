@@ -76,7 +76,8 @@ test('execution is a shared runtime, independent of model imports and optional p
     assert.doesNotMatch(worker, /@Scheduled|inferenceScheduler/);
     assert.match(worker, /medol\.inference\.execution\.submit:default/);
     assert.match(worker, /medol\.inference\.execution\.control:default/);
-    assert.match(worker, /medol\.inference\.worker-enabled/);
+    assert.match(worker, /ConditionalOnProperty\(prefix = "medol\.inference", name = \["worker-enabled"\], havingValue = "true", matchIfMissing = false\)\s+class InferenceWorker/);
+    assert.doesNotMatch(worker, /flyway/i);
     assert.match(queue, /InferenceQueueStore[\s\S]*WorkAvailable\(it\)[\s\S]*tiered = false/);
     assert.match(worker, /engine\.process/);
     assert.doesNotMatch(queue, /medol_inference_work/);
@@ -221,4 +222,20 @@ test('queue guards derive dispatch and cancellation rounds exclusively from the 
     assert.deepEqual(inference.queueState(model, slice, events), []);
     assert.equal(changes(events[1]), '');
     assert.equal(inference.queueArgument(model, slice, events[1], {name: 'queuedAt'}), undefined);
+});
+
+test('only deployments hosting ModelInference opt into execution in combined Compose', () => {
+    const g = fixture();
+    for (const local of [true, false]) {
+        if (!local) g.model.slices = [];
+        const render = name => ejs.render(fs.readFileSync(g.templatePath(name), 'utf8'), {
+            modelInference: inference.localInference(g), appName: 'example', appPort: 8080,
+            dbName: 'example', dbPort: 5432, umadbPort: 50051, envFile: '.env', moduleEnvFile: '.env',
+            hasInfra: false, rootPackage: 'example', composeFile: 'docker-compose.yml',
+            dockerComposeEnabled: 'false', migrationTable: 'history', deploymentFrontends: [],
+            externalSystems: [], integrationClients: [], syncSourceContexts: []
+        });
+        assert.equal(render('application.yml').includes('  inference:\n    worker-enabled: ${MEDOL_INFERENCE_WORKER_ENABLED:false}'), local);
+        assert.equal(render('docker-compose.yml').includes('MEDOL_INFERENCE_WORKER_ENABLED: "${MEDOL_INFERENCE_WORKER_ENABLED:-true}"'), local);
+    }
 });

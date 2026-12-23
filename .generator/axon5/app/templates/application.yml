@@ -60,6 +60,10 @@ axon:
       enabled: ${AXON_SERVER_EVENT_STORE_ENABLED:true}
 
 medol:
+<% if (typeof modelInference !== 'undefined' && modelInference) { -%>
+  inference:
+    worker-enabled: ${MEDOL_INFERENCE_WORKER_ENABLED:false}
+<% } -%>
 <% if (typeof modelDirectory !== 'undefined' && modelDirectory) { -%>
   # Deny outbound calls until a deployment authorizes exact base URLs.
   # model-integration:

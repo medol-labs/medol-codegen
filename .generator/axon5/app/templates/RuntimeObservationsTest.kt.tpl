@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import java.time.Instant
 import java.util.UUID
+import <%= rootPackage %>.shared.infrastructure.execution.*
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 
@@ -104,5 +105,22 @@ class RuntimeObservationsTest {
         val disabled = RuntimeObservations(meters, "worker", false)
         assertTrue(disabled.timed(key, "file.write", "mask") { true })
         assertNull(meters.find(metric).tag("stage", "file.write").timer())
+    }
+
+    @Test fun capacityAndCompetitionUseBoundedLabels() {
+        val meters = SimpleMeterRegistry()
+        val timing = RuntimeObservations(meters, "a", true, 1.0)
+        val id = UUID.randomUUID()
+        val hint = WorkAvailable("test", WakeOrigin.REMOTE, id)
+        timing.capacity("SEND", "INTERACTIVE", id, id, 30, 2, 123, 456)
+        for (index in 1..2) timing.competition("INTERACTIVE", "FULL", 42, null,
+            ExecutionScan(91, index, ExecutionTrigger.SIGNAL, hint, System.nanoTime(), 123))
+        assertEquals(1.0, meters.get("medol.inference.batch").counter().count())
+        assertEquals(1L, meters.get("medol.inference.wake.delay").timer().count())
+        assertEquals(2L, meters.get("medol.inference.admission.lock").timer().count())
+        assertEquals(1L, meters.get("medol.inference.notification").timer().count())
+        for (path in listOf("REMOTE", "INLINE"))
+            assertEquals(1.0, meters.get("medol.inference.competition").tag("path", path).counter().count())
+        assertTrue(meters.meters.flatMap { it.id.tags }.none { it.value == id.toString() || it.value == "91" })
     }
 }

@@ -279,7 +279,7 @@ test('only directory deployments depend on the runtime and regeneration removes 
         rootPackage:'example.app', appName:'example', appPort:8080, hasInfra:false, hasSharedKernel:false,
         modelIntegration:true, modelInference:true, streamWorker:true
     });
-    assert.equal(managed.match(/<artifactId>medol-ai-runtime-(?:worker|core)<\/artifactId>\s*<version>0\.2\.1<\/version>/g)?.length, 2);
+    assert.equal(managed.match(/<artifactId>medol-ai-runtime-(?:worker|core)<\/artifactId>\s*<version>0\.3\.9<\/version>/g)?.length, 2);
     assert.equal(managed.match(/<artifactId>medol-ai-runtime-worker<\/artifactId>/g)?.length, 1);
     directory.writeRuntime(g);
     const runtime = name => g.files.get('modelintegration/runtime/' + name + '.kt');

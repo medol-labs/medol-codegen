@@ -217,10 +217,19 @@ medol:
 | `medol.execution.profiles.<name>.poll-ms` | 可选正整数，覆盖该配置下消费者的扫描间隔，单位毫秒 |
 | medol.inference.execution.submit | 默认 default，领取尚未提交的工作 |
 | medol.inference.execution.control | 默认 default，负责取消、观察、已记录发送意图的恢复与回执处理 |
-| medol.inference.poll-ms | 默认 1000，每个扫描线程完成一轮后再等待该毫秒数。每轮最多 16 项 |
-| medol.inference.worker-enabled | 默认跟随 spring.flyway.enabled，未配置时启用。关闭后仍持久化工作，不注册推理消费者 |
+| medol.inference.poll-ms | 默认 1000，每个扫描线程完成一轮后再等待该毫秒数。每轮默认最多 16 项 |
+| medol.inference.execution.interactive-batch-size | 分级模型的 INTERACTIVE 每批最多处理的任务数，默认 16，必须为正整数 |
+| medol.inference.worker-enabled | 仅显式启用时执行推理。关闭后仍持久化工作，不注册推理消费者 |
 
 有任务等级的模型分别领取 BATCH、INTERACTIVE 和控制工作。未指定 batch 或 interactive 时回退到 submit。不同等级可共享 profile，隔离线程时应使用不同名称。上例的限额仅用于演示。per-second 和 max-in-flight 默认均为 0，表示不限制。共享同一工作表的实例应保持限额一致。控制工作不消耗提交配额。
+
+INTERACTIVE 批次大小按通道生效，即使共用 profile，BATCH 和 CONTROL 仍使用默认值 16。未分级模型不读取该参数。大小为 1 时，每完成一项就结束当前批次。IMMEDIATE 可把续批请求放回执行器队列，QUEUED 等待下一次周期扫描。批次大小不改变单次模型输入、在途限额或业务顺序，也不保证下一项由其他节点领取。
+
+从 runtime 0.3.6 起，只要等级开启任一限额，领取时就用有效的 submit 租约预留容量。四个线程争抢两个名额时最多两个任务进入 inspect。begin 在相同等级锁下再次核验发送资格。申请与发送为两个短事务，二者之间的聚合读取和准备工作不持有等级锁。更新共享队列的全部消费者时，先排空旧 Worker 再统一启动，不要求新增 Flyway 迁移。
+
+0.3.7 的 InferenceQueueStore 实现 AutoCloseable。Spring 销毁队列时归还本实例尚未提交的租约。进程失联时其他实例按数据库时间接管。自定义 AttemptQueue 实现须提供 owns，并在写操作中同时核对租约标识和有效期。已提交工作只允许控制通道接管。生成的 InferenceRuntimeTest 覆盖关闭 Spring 上下文后由其他实例继续领取的场景。
+
+0.3.8 为分级队列生成 InferenceCapacitySignals，仅在 worker-enabled=true 的节点装配。本地通知和满载退避自动生效。跨节点提示通过 medol.inference.capacity-notifications-enabled=true 开启，需要 Hikari 的 PostgreSQL JDBC URL，每个 Worker 额外使用一个独立数据库会话。数据库代理需要支持会话级 LISTEN。禁用跨节点通知时仍保留本地唤醒和定时补偿。IMMEDIATE 收到提示后尝试运行，QUEUED 保持周期领取，提示只清除其退避。
 
 旧版无等级模型的提交和控制使用同一配置时合并为一条领取路径。不同配置按数据库 action 筛选，避免慢提交占满取消和核对线程。只设置 submit 时，control 仍使用 default。启动时拒绝未知配置引用、重复信号名、非正并发和非正扫描间隔。配置需在服务端指定，浏览器不传线程池或调度参数。
 
@@ -262,7 +271,7 @@ class ExportSource(private val store: ExportStore, private val handler: ExportHa
 
 ## AI 运行时依赖
 
-Axon5 为本部署启用模型目录、任务推理或流式推理的应用模块生成 `tech.medo:medol-ai-runtime-core:0.2.1` 依赖。可直接使用固定版 Maven 发行包。从源码联调时在 medol-ai-runtime 根目录执行 `./scripts/verify.sh`。CI 和容器使用独立 Maven 仓库时须先在对应环境安装，或从内部制品库提供父 POM、api 和 core，托管流式推理还需要同版 worker。生成器镜像本身无需加载 JAR。
+Axon5 为本部署启用模型目录、任务推理或流式推理的应用模块生成 `tech.medo:medol-ai-runtime-core:0.3.9` 依赖。可直接使用固定版 Maven 发行包。从源码联调时在 medol-ai-runtime 根目录执行 `./scripts/verify.sh`。CI 和容器使用独立 Maven 仓库时须先在对应环境安装，或从内部制品库提供父 POM、api 和 core，托管流式推理还需要同版 worker。生成器镜像本身无需加载 JAR。
 
 R4 流式部署的升级及验证见 [Streaming runtime](streaming-runtime.md)。
 
@@ -643,3 +652,18 @@ UmaDB 0.7.8 的带 limit 读取可能只返回最后一个匹配位置。此类�
 - `event.wait` 从事件时间戳到处理入口，负值跳过。每个组独立记录，重放和积压会增加该值。
 - `event.handle`、`command.send`、`command.handle` 分别覆盖事件处理、命令派发和命令处理拦截器内的消息流。完成或异常只记录一次。正常返回不保证事务已经提交，也不表示业务一定接受。派发与处理可能嵌套。
 - `medol.observability.runtime.enabled=false` 关闭计时。沿用 attempt-sample-rate 控制 Flow timing 日志，默认 0。按第一个存在的 request、task、attempt UUID 稳定采样。仅携带任务标识的消息与按申请采样的消息可能分开命中。完整诊断窗口需临时使用 1。日志的 startMs 取系统时钟，执行耗时 nanos 取单调时钟。事件等待取两个系统时间戳之差，精度为毫秒。
+
+### 推理领取与批次观测（运行时 0.3.9）
+
+保留原 claim 计时的 trigger 和 result。ExecutionLane 在一次 drain 内生成进程内递增 batch 和从 1 开始的 ordinal，仅在 claim 作用域提供 ExecutionScan。finally 恢复调用前的线程上下文。批内续领保留起始 trigger 和 origin，单独记为 INLINE。默认批大小仍为 16。
+
+| 新指标 | 除 node 以外的标签 | 口径 |
+|---|---|---|
+| medol.inference.capacity | tier, stage | 释放、待发、合并、发送、接收、重试等事件数 |
+| medol.inference.notification | tier, stage | SEND 记录待发耗时，SENT、FAILED 记录发送调用耗时 |
+| medol.inference.batch | lane, origin | 批次首次扫描数，包括未领取到任务的批次 |
+| medol.inference.wake.delay | lane, origin | 本地 WorkAvailable 创建至批次首次扫描，含提交与线程等待 |
+| medol.inference.competition | lane, path, decision | 每次扫描的来源及最终判断 |
+| medol.inference.admission.lock | lane | 每次扫描累计的等级行锁查询耗时，含 JDBC 往返 |
+
+路径 WORK 表示普通工作提示，LOCAL、REMOTE、BACKOFF 分别表示本地释放、对端提示和退避到期。POLL、DEADLINE、CONTINUATION 沿用执行器触发类型。指标不含业务 ID、通知 ID、批次号或线程名。日志由原有 attempt-sample-rate 控制。采样开启时通知增加关联载荷，全量记录空扫描会产生额外日志，宜在短时隔离窗口使用。

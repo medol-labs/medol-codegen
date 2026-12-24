@@ -77,7 +77,10 @@ This switch does not control streaming workers. Model SYNC/ASYNC and task deadli
 
 For models with InferenceServiceClass, set `medol.inference.execution.interactive`
 and `medol.inference.execution.batch` to distinct profile names for isolation.
-Each falls back to `submit`. Use a separate control profile for observations,
+Each falls back to `submit`. Set `medol.inference.execution.interactive-batch-size`
+to a positive integer (default 16) to limit consecutive INTERACTIVE claims per
+execution batch. A value of 1 ends the batch after each task. IMMEDIATE profiles
+can still continue on the same worker. BATCH and CONTROL retain their own defaults. Use a separate control profile for observations,
 cancellations and recovery. Set `per-second` and `max-in-flight` under each
 `medol.inference.limits.interactive` and `medol.inference.limits.batch` section.
 Zero disables the corresponding limit. All workers sharing a database must

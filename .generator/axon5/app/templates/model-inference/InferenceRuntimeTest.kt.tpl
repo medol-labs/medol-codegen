@@ -4,6 +4,10 @@ import <%= rootPackage %>.modelinference.events.*
 import <%= rootPackage %>.modelinference.createinferencetask.*
 import <%= rootPackage %>.modelinference.domain.types.InferenceExecutionMode
 <% if (serviceClasses) { -%>
+import <%= rootPackage %>.shared.infrastructure.configuration.RuntimeObservations
+import org.axonframework.messaging.commandhandling.gateway.CommandGateway
+import org.springframework.context.annotation.AnnotationConfigApplicationContext
+import org.springframework.test.context.support.TestPropertySourceUtils
 import <%= rootPackage %>.modelinference.domain.types.InferenceServiceClass
 import <%= rootPackage %>.modelinference.domain.states.InferenceTaskStateEnum
 import <%= rootPackage %>.modelinference.inferencetask.InferenceTaskState
@@ -93,6 +97,26 @@ class InferenceRuntimeTest {
     private fun migrate(ds: DriverManagerDataSource) =
         ResourceDatabasePopulator(ClassPathResource("db/migration/V2026121602__inference_admission.sql"),
             ClassPathResource("db/migration/V2026121603__inference_observation.sql")).execute(ds)
+
+    @Test fun interactiveBatchSizeOnlyChangesInteractiveEvenWithSharedProfile() {
+        val ds = queueDatabase()
+        fun sizes(value: String? = null) = AnnotationConfigApplicationContext().use { context ->
+            val properties = mutableListOf("medol.inference.worker-enabled=true")
+            if (value != null) properties.add("medol.inference.execution.interactive-batch-size=$value")
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, *properties.toTypedArray())
+            context.beanFactory.registerSingleton("queue", InferenceQueue(JdbcTemplate(ds)) {})
+            context.beanFactory.registerSingleton("gateway", org.mockito.Mockito.mock(CommandGateway::class.java))
+            context.beanFactory.registerSingleton("timings", RuntimeObservations(null, "test"))
+            context.register(InferenceWorker::class.java)
+            context.refresh()
+            context.getBean(InferenceWorker::class.java).lanes().associate { it.signals.single() to it.batchSize }
+        }
+        val defaults = mapOf(INTERACTIVE_SIGNAL to 16, BATCH_SIGNAL to 16, CONTROL_SIGNAL to 16)
+        assertEquals(defaults, sizes())
+        for (size in listOf(1, 4, 32)) assertEquals(defaults + (INTERACTIVE_SIGNAL to size), sizes(size.toString()))
+        for (invalid in listOf("0", "-1", "bad"))
+            assertThrows(org.springframework.beans.BeansException::class.java) { sizes(invalid) }
+    }
 
     @Test fun observationCadence() {
         val fast = ObservationCadence(100, 1000)
@@ -185,6 +209,7 @@ class InferenceRuntimeTest {
         val limits = InferenceLimits(perSecond = 1)
         val first = requireNotNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
         assertEquals(batch.taskId, first.task)
+        assertNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
         assertTrue(q.begin(first, 30, limits))
         q.release(first, "done")
         assertNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
@@ -207,27 +232,49 @@ class InferenceRuntimeTest {
         val limits = InferenceLimits(maxInFlight = 1)
         val workers = List(2) { InferenceQueue(JdbcTemplate(ds)) {} }
         val jobs = workers.map { q ->
-            q.on(InferenceDispatchQueuedEvent(task, UUID.randomUUID(), inferenceNow()))
-            requireNotNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
+            UUID.randomUUID().also { q.on(InferenceDispatchQueuedEvent(task, it, inferenceNow())) }
         }
         val gate = java.util.concurrent.CyclicBarrier(2)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
         try {
-            val winners = workers.mapIndexed { i, q ->
-                pool.submit<Boolean> {
+            val claims = workers.map { q ->
+                pool.submit<InferenceWork?> {
                     gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
-                    q.begin(jobs[i], 30, limits)
+                    q.claim(lane = InferenceLane.BATCH, limits = limits)
                 }
             }.map { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
-            val winner = winners.indices.single { winners[it] }
+            val winner = claims.indices.single { claims[it] != null }
+            val pending = requireNotNull(claims[winner])
             val q = workers[winner]
-            q.release(jobs[winner], "observe")
-            assertNull(q.claim(lane = InferenceLane.BATCH, limits = limits))
-            val active = requireNotNull(q.claim(lane = InferenceLane.CONTROL))
-            assertEquals(jobs[winner].attempt, active.attempt)
-            q.release(active, "done")
-            assertEquals(jobs[1 - winner].attempt, q.claim(lane = InferenceLane.BATCH, limits = limits)?.attempt)
+            val peer = workers[1 - winner]
+            assertNull(peer.claim(lane = InferenceLane.BATCH, limits = limits))
+            assertTrue(q.begin(pending, 30, limits))
+            q.release(pending, "observe")
+            assertNull(peer.claim(lane = InferenceLane.BATCH, limits = limits))
+            val active = requireNotNull(peer.claim(lane = InferenceLane.CONTROL))
+            assertEquals(pending.attempt, active.attempt)
+            peer.release(active, "done")
+            assertEquals(jobs.single { it != pending.attempt }, peer.claim(lane = InferenceLane.BATCH, limits = limits)?.attempt)
         } finally { pool.shutdownNow() }
+    }
+
+    @Test fun closingWorkerContextHandsOffPendingSubmit() {
+        val ds = queueDatabase()
+        migrate(ds)
+        val limits = InferenceLimits(maxInFlight = 1)
+        val peer = InferenceQueue(JdbcTemplate(ds)) {}
+        val old = org.springframework.context.support.GenericApplicationContext().use { context ->
+            context.registerBean(InferenceQueue::class.java, java.util.function.Supplier { InferenceQueue(JdbcTemplate(ds)) {} })
+            context.refresh()
+            val worker = context.getBean(InferenceQueue::class.java)
+            worker.on(InferenceDispatchQueuedEvent(task, attempt, inferenceNow()))
+            requireNotNull(worker.claim(lane = InferenceLane.BATCH, limits = limits))
+        }
+        val next = requireNotNull(peer.claim(lane = InferenceLane.BATCH, limits = limits))
+        assertEquals(old.attempt, next.attempt)
+        assertNotEquals(old.lease, next.lease)
+        assertFalse(peer.begin(old, 30, limits))
+        assertTrue(peer.begin(next, 30, limits))
     }
 
     @Test fun historicalProjectionsDefaultToBatch() {

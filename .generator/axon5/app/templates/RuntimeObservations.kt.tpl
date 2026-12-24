@@ -142,6 +142,42 @@ class RuntimeObservations(
         }
     }
 
+    val observing get() = active
+    val tracing get() = active && sampleRate > 0
+
+    fun capacity(stage: String, tier: String, notification: UUID?, attempt: UUID?, nanos: Long,
+                 count: Long, wallMs: Long, tick: Long) = safely {
+        val tags = arrayOf("node", node, "tier", tier, "stage", stage)
+        registry!!.counter("medol.inference.capacity", *tags).increment()
+        if (stage in setOf("SEND", "SENT", "FAILED"))
+            registry.timer("medol.inference.notification", *tags).record(nanos, TimeUnit.NANOSECONDS)
+        if (sampleRate == 1.0 || notification?.let(::sampled) == true || attempt?.let(::sampled) == true)
+            log.info("Capacity timing node={} tier={} stage={} notification={} attempt={} count={} wallMs={} tick={} nanos={}",
+                node, tier, stage, notification ?: "-", attempt ?: "-", count, wallMs, tick, nanos)
+    }
+
+    fun competition(lane: String, decision: String, lockNanos: Long, attempt: UUID?,
+                    scan: <%= rootPackage %>.shared.infrastructure.execution.ExecutionScan?) = safely {
+        if (scan == null) return@safely
+        val hint = scan.hint
+        val origin = hint?.origin?.name ?: scan.trigger.name
+        val path = if (scan.ordinal == 1) origin else "INLINE"
+        val tags = arrayOf("node", node, "lane", lane)
+        registry!!.counter("medol.inference.competition", *tags, "path", path, "decision", decision).increment()
+        if (lockNanos > 0) registry.timer("medol.inference.admission.lock", *tags).record(lockNanos, TimeUnit.NANOSECONDS)
+        if (scan.ordinal == 1) {
+            registry.counter("medol.inference.batch", *tags, "origin", origin).increment()
+            if (hint != null) registry.timer("medol.inference.wake.delay", *tags, "origin", origin)
+                .record(scan.started - hint.publishedAtNanos, TimeUnit.NANOSECONDS)
+        }
+        if (sampleRate == 1.0 || attempt?.let(::sampled) == true || hint?.correlation?.let(::sampled) == true ||
+            (sampleRate > 0 && attempt == null && hint?.correlation == null &&
+                java.util.concurrent.ThreadLocalRandom.current().nextDouble() < sampleRate))
+            log.info("Execution scan node={} lane={} batch={} ordinal={} trigger={} origin={} path={} correlation={} attempt={} decision={} wallMs={} tick={} lockNanos={} thread={}",
+                node, lane, scan.batch, scan.ordinal, scan.trigger, origin, path, hint?.correlation ?: "-",
+                attempt ?: "-", decision, scan.wallMs, scan.started, lockNanos, Thread.currentThread().name)
+    }
+
     fun signal(lane: String, publishedAt: Long) = safely {
         registry!!.timer("medol.inference.signal", "node", node, "lane", lane)
             .record(System.nanoTime() - publishedAt, TimeUnit.NANOSECONDS)

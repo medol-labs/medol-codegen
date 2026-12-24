@@ -78,6 +78,7 @@ test('execution is a shared runtime, independent of model imports and optional p
     assert.match(worker, /medol\.inference\.execution\.control:default/);
     assert.match(worker, /ConditionalOnProperty\(prefix = "medol\.inference", name = \["worker-enabled"\], havingValue = "true", matchIfMissing = false\)\s+class InferenceWorker/);
     assert.doesNotMatch(worker, /flyway/i);
+    assert.doesNotMatch(worker, /interactiveBatchSize|interactive-batch-size/);
     assert.match(queue, /InferenceQueueStore[\s\S]*WorkAvailable\(it\)[\s\S]*tiered = false/);
     assert.match(worker, /engine\.process/);
     assert.doesNotMatch(queue, /medol_inference_work/);
@@ -95,6 +96,7 @@ test('service class comes from the server only for models with the new creation 
     const migration = 'src/main/resources/db/migration/V2026121601__inference_service_class.sql';
     inference.writeRuntime(g);
     assert.doesNotMatch(g.writes.get(ports), /InferenceServiceClass/);
+    assert.ok(!g.writes.has('modelinference/runtime/InferenceCapacitySignals.kt'));
     assert.ok(!g.writes.has(migration));
     g.model.slices[0].events = [{name:'InferenceTaskCreated', fields:[
         {name:'serviceClass', type:'InferenceServiceClass', portOutput:true}
@@ -105,11 +107,18 @@ test('service class comes from the server only for models with the new creation 
     const queue = g.writes.get('modelinference/runtime/InferenceQueue.kt');
     assert.match(queue, /Tier.valueOf\(e.serviceClass.name\)/);
     assert.match(queue, /tiered = true/);
+    const capacity = g.writes.get('modelinference/runtime/InferenceCapacitySignals.kt');
+    assert.match(capacity, /worker-enabled/);
+    assert.match(capacity, /PostgresCapacityChannel/);
+    assert.match(capacity, /TransactionSynchronization.STATUS_COMMITTED/);
+    assert.match(capacity, /config.maximumPoolSize = 1/);
     assert.match(queue, /ISOLATION_READ_COMMITTED/);
     assert.ok(g.writes.has('src/main/resources/db/migration/V2026121602__inference_admission.sql'));
     const worker = g.writes.get('modelinference/runtime/InferenceWorker.kt');
     assert.match(worker, /InferencePool\(batch, InferenceLimits\(batchRate, batchCapacity\)/);
     assert.match(worker, /InferencePool\(interactive, InferenceLimits\(interactiveRate, interactiveCapacity\)/);
+    assert.ok(worker.includes('medol.inference.execution.interactive-batch-size:'));
+    assert.ok(worker.includes('batchSize = if (spec.lane == InferenceLane.INTERACTIVE) interactiveBatchSize else ExecutionLane.DEFAULT_BATCH_SIZE'));
     assert.match(worker, /schedule.lanes\(\)/);
 });
 

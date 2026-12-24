@@ -101,6 +101,8 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
 <% if (serviceClasses) { -%>
                       @Value("\${medol.inference.execution.batch:}") batch: String,
                       @Value("\${medol.inference.execution.interactive:}") interactive: String,
+                      @Value("\${medol.inference.execution.interactive-batch-size:${ExecutionLane.DEFAULT_BATCH_SIZE}}")
+                      private val interactiveBatchSize: Int,
                       @Value("\${medol.inference.limits.batch.per-second:0}") batchRate: Int,
                       @Value("\${medol.inference.limits.batch.max-in-flight:0}") batchCapacity: Int,
                       @Value("\${medol.inference.limits.interactive.per-second:0}") interactiveRate: Int,
@@ -113,7 +115,14 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
 ) : ExecutionSource {
     private val log = LoggerFactory.getLogger(javaClass)
 
+<% if (serviceClasses) { -%>
+    init {
+        require(interactiveBatchSize > 0) { "medol.inference.execution.interactive-batch-size must be positive" }
+        log.info("ModelInference worker enabled interactiveBatchSize={}", interactiveBatchSize)
+    }
+<% } else { -%>
     init { log.info("ModelInference worker enabled") }
+<% } -%>
 
     private val schedule = InferenceSchedule(submit, control<% if (serviceClasses) { %>,
         InferencePool(batch, InferenceLimits(batchRate, batchCapacity), ObservationCadence(batchInitial, batchMax)),
@@ -142,7 +151,19 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
     override fun lanes() = schedule.lanes().map { spec ->
         ExecutionLane(spec.signals, spec.profile, pollMs,
             { trigger -> timings.claim(spec.lane.name, trigger.name, InferenceWork::attempt) {
-                queue.claim(lane = spec.lane, limits = spec.limits)
+                var decision = "ERROR"
+                var lockNanos = 0L
+                var claimed: InferenceWork? = null
+                try {
+                    claimed = queue.claim(lane = spec.lane, limits = spec.limits) { outcome, elapsed ->
+                        decision = outcome.name
+                        lockNanos = elapsed
+                    }
+                    claimed
+                } finally {
+                    timings.competition(spec.lane.name, decision, lockNanos, claimed?.attempt,
+                        <%= rootPackage %>.shared.infrastructure.execution.ExecutionScan.current())
+                }
             } },
             { work ->
                 val claimedAt = System.currentTimeMillis()
@@ -155,7 +176,9 @@ class InferenceWorker(private val queue: InferenceQueue, private val gateway: Co
                 log.warn("Inference work deferred task={} attempt={} lane={} error={}",
                     work.task, work.attempt, spec.lane, ex.javaClass.simpleName)
                 observedQueue.defer(work)
-            }<% if (serviceClasses) { %>, nextDueMs = if (spec.lane == InferenceLane.CONTROL) queue::nextObservationMs else null<% } %>)
+            }<% if (serviceClasses) { %>,
+            batchSize = if (spec.lane == InferenceLane.INTERACTIVE) interactiveBatchSize else ExecutionLane.DEFAULT_BATCH_SIZE,
+            nextDueMs = if (spec.lane == InferenceLane.CONTROL) queue::nextObservationMs else null<% } %>)
     }
 
     private fun inspect(work: InferenceWork, claimedAt: Long): AttemptAdapter? {

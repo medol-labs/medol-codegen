@@ -44,8 +44,18 @@ private class SpringInferenceSql(private val jdbc: JdbcTemplate) : InferenceSql 
 @Namespace("model-inference-queue")
 @DisallowReplay
 class InferenceQueue(jdbc: JdbcTemplate, private val timings: RuntimeObservations = RuntimeObservations(null, "local"),
-                     events: ApplicationEventPublisher) :
+                     private val events: ApplicationEventPublisher) :
     InferenceQueueStore(SpringInferenceSql(jdbc), { events.publishEvent(WorkAvailable(it)) }, tiered = <%= serviceClasses %>) {
+    internal val tracing get() = timings.tracing
+    internal val observer = if (!timings.observing) null else tech.medo.ai.runtime.core.inference.CapacityObserver {
+        timings.capacity(it.stage.name, it.tier.name, it.notification, it.attempt, it.nanos, it.count, it.wallMs, it.tick)
+    }
+
+    internal fun capacityHint(tier: Tier, source: tech.medo.ai.runtime.core.inference.CapacityWake, id: java.util.UUID?) {
+        events.publishEvent(WorkAvailable(tech.medo.ai.runtime.core.inference.signal(tier),
+            <%= rootPackage %>.shared.infrastructure.execution.WakeOrigin.valueOf(source.name), id))
+    }
+
     // The execution runtime receives the same local hint after commit, or immediately without a transaction.
     @TransactionalEventListener(fallbackExecution = true)
     fun observeSignal(event: WorkAvailable) {

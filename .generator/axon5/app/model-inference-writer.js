@@ -48,6 +48,8 @@ function writeRuntime(g) {
     const files = ['InferenceCatalog', 'InferencePorts', 'InferenceProvider', 'InferenceQueue', 'InferenceWorker'];
     const path = file => g._kotlinPath(`modelinference/runtime/${file}.kt`);
     // Both capability catalogs validate the same self-contained schema dialect.
+    const capacity = path('InferenceCapacitySignals');
+    if ((!localInference(g) || !tiered(g.model)) && g.fs.exists?.(capacity)) g.fs.delete(capacity);
     const json = path('InferenceJson');
     if (localInference(g) || require('./model-streaming-inference-writer').enabled(g.model)) {
         g.fs.copyTpl(g.templatePath('model-inference/InferenceJson.kt.tpl'), json, {rootPackage:g.model.rootPackage});
@@ -72,6 +74,7 @@ function writeRuntime(g) {
             g._testKotlinPath('modelinference/runtime/InferenceFlowTest.kt'), options);
     } else g.fs.delete(g._testKotlinPath('modelinference/runtime/InferenceFlowTest.kt'));
     if (serviceClasses) {
+        g.fs.copyTpl(g.templatePath('model-inference/InferenceCapacitySignals.kt.tpl'), capacity, options);
         for (const migration of ['V2026121601__inference_service_class.sql', 'V2026121602__inference_admission.sql', 'V2026121603__inference_observation.sql']) {
             g.fs.copy(g.templatePath('model-inference/' + migration), g._destPath('src/main/resources/db/migration/' + migration));
         }

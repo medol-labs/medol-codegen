@@ -26,8 +26,28 @@ data class ExecutionProfile(
 data class ExecutionProperties(var profiles: Map<String, ExecutionProfile> = emptyMap())
 
 // A hint only. Durable work and receipts stay in the source's store.
-data class WorkAvailable(val key: String) {
+enum class WakeOrigin { WORK, LOCAL, REMOTE, BACKOFF }
+
+data class WorkAvailable(val key: String, val origin: WakeOrigin = WakeOrigin.WORK,
+                         val correlation: java.util.UUID? = null) {
     val publishedAtNanos = System.nanoTime()
+}
+
+/** Scoped only to claim(), including nested drains. One trigger can start many claims. */
+data class ExecutionScan(val batch: Long, val ordinal: Int, val trigger: ExecutionTrigger,
+                         val hint: WorkAvailable?, val started: Long, val wallMs: Long) {
+    companion object {
+        internal val sequence = java.util.concurrent.atomic.AtomicLong()
+        private val current = ThreadLocal<ExecutionScan>()
+        fun current(): ExecutionScan? = current.get()
+        internal fun <T> within(scan: ExecutionScan, action: () -> T): T {
+            val previous = current.get()
+            current.set(scan)
+            return try { action() } finally {
+                if (previous == null) current.remove() else current.set(previous)
+            }
+        }
+    }
 }
 
 fun interface ExecutionSource {
@@ -41,10 +61,12 @@ class ExecutionLane<W : Any>(
     private val claim: (ExecutionTrigger) -> W?,
     private val process: (W) -> Unit,
     private val defer: (W, Exception) -> Unit,
-    private val batchSize: Int = 16,
+    val batchSize: Int = DEFAULT_BATCH_SIZE,
     // Optional durable deadline, in epoch milliseconds, for an immediate lane.
     val nextDueMs: (() -> Long?)? = null,
 ) {
+    companion object { const val DEFAULT_BATCH_SIZE = 16 }
+
     init {
         require(signals.isNotEmpty() && signals.none { it.isBlank() })
         require(profile.isNotBlank() && pollMs > 0 && batchSize > 0)
@@ -52,9 +74,11 @@ class ExecutionLane<W : Any>(
 
     // Both paths acquire a lease from the same store. The adapter decides
     // whether a recovered lease permits sending, reconciliation or receipt replay.
-    internal fun drain(trigger: ExecutionTrigger): Boolean {
+    internal fun drain(trigger: ExecutionTrigger, hint: WorkAvailable? = null): Boolean {
+        val batch = ExecutionScan.sequence.incrementAndGet()
         repeat(batchSize) {
-            val work = claim(trigger) ?: return false
+            val scan = ExecutionScan(batch, it + 1, trigger, hint, System.nanoTime(), System.currentTimeMillis())
+            val work = ExecutionScan.within(scan) { claim(trigger) } ?: return false
             try {
                 process(work)
             } catch (ex: Exception) {
@@ -110,7 +134,7 @@ class ExecutionRuntime(
     // Without a Spring transaction the source must have committed before publishing.
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     fun onAvailable(event: WorkAvailable) {
-        routes?.get(event.key)?.wake()
+        routes?.get(event.key)?.wake(hint = event)
     }
 
     @Synchronized
@@ -137,13 +161,13 @@ class ExecutionRuntime(
             }
         }
 
-        fun wake(trigger: ExecutionTrigger = ExecutionTrigger.SIGNAL) {
+        fun wake(trigger: ExecutionTrigger = ExecutionTrigger.SIGNAL, hint: WorkAvailable? = null) {
             if (profile.dispatch != DispatchMode.IMMEDIATE || pool.isShutdown) return
             val slot = pending.firstOrNull { it.compareAndSet(false, true) } ?: return
             try {
                 pool.execute {
                     slot.set(false)
-                    runBatch(trigger)
+                    runBatch(trigger, hint)
                 }
             } catch (_: RejectedExecutionException) {
                 slot.set(false) // Shutdown raced with commit. The next scan will recover the work.
@@ -169,10 +193,10 @@ class ExecutionRuntime(
             }, (at - System.currentTimeMillis()).coerceAtLeast(1L), TimeUnit.MILLISECONDS)
         }
 
-        private fun runBatch(trigger: ExecutionTrigger) {
+        private fun runBatch(trigger: ExecutionTrigger, hint: WorkAvailable? = null) {
             if (pool.isShutdown) return
             try {
-                if (lane.drain(trigger)) wake(ExecutionTrigger.CONTINUATION)
+                if (lane.drain(trigger, hint)) wake(ExecutionTrigger.CONTINUATION)
                 else if (profile.dispatch == DispatchMode.IMMEDIATE) lane.nextDueMs?.invoke()?.let { schedule(it) }
             } catch (ex: Exception) {
                 // Never cancel future fixed-delay scans on transient store failures.

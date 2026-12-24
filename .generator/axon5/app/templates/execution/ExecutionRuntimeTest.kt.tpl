@@ -26,6 +26,42 @@ class ExecutionRuntimeTest {
         .withPropertyValues("medol.execution.profiles.fast.dispatch=IMMEDIATE",
             "medol.execution.profiles.fast.concurrency=2")
 
+    @Test fun batchMetadataSeparatesInlineClaimsAndClearsAfterFailure() {
+        val scans = mutableListOf<ExecutionScan>()
+        val hint = WorkAvailable("example", WakeOrigin.REMOTE, java.util.UUID.randomUUID())
+        val lane = ExecutionLane<Int>(setOf("example"), "fast", 100, {
+            scans.add(requireNotNull(ExecutionScan.current()))
+            if (scans.size == 3) error("failed claim")
+            1
+        }, { assertNull(ExecutionScan.current()) }, { _, ex -> throw ex }, batchSize = 2)
+        assertTrue(lane.drain(ExecutionTrigger.SIGNAL, hint))
+        assertThrows(IllegalStateException::class.java) { lane.drain(ExecutionTrigger.POLL) }
+        assertNull(ExecutionScan.current())
+        assertEquals(listOf(1, 2, 1), scans.map { it.ordinal })
+        assertEquals(scans[0].batch, scans[1].batch)
+        assertNotEquals(scans[0].batch, scans[2].batch)
+        assertSame(hint, scans[0].hint)
+        assertNull(scans[2].hint)
+    }
+
+    @Test fun singleItemBatchesContinueWithoutInlineClaims() {
+        val scans = ConcurrentLinkedQueue<ExecutionScan>()
+        val done = CountDownLatch(1)
+        val lane = ExecutionLane<Int>(setOf("one"), "single", 60000, {
+            scans.add(requireNotNull(ExecutionScan.current()))
+            if (scans.size <= 3) 1 else { done.countDown(); null }
+        }, {}, { _, ex -> throw ex }, batchSize = 1)
+        val properties = ExecutionProperties(mapOf("single" to ExecutionProfile(DispatchMode.IMMEDIATE)))
+        val runtime = ExecutionRuntime(properties, listOf(ExecutionSource { listOf(lane) }))
+        try {
+            runtime.start()
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+        } finally { runtime.stop() }
+        assertEquals(4, scans.map { it.batch }.distinct().size)
+        assertTrue(scans.all { it.ordinal == 1 })
+        assertEquals(listOf(ExecutionTrigger.POLL) + List(3) { ExecutionTrigger.CONTINUATION }, scans.map { it.trigger })
+    }
+
     @Test fun idleAndInvalidRegistrations() {
         context.run { assertTrue(it.getBean(ExecutionRuntime::class.java).isRunning) }
         fun lane(name: String) = ExecutionLane<Int>(setOf("test"), name, 1000, { null }, {}, { _, _ -> })

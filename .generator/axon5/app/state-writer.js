@@ -267,15 +267,21 @@ ${properties}${require('./model-streaming-inference-writer').eventProperty(this.
         const entityAnnotation = singleTag
             ? `@EventSourced(idType = ${idType}::class, tagKey = ${tagOwner}Tags.${constant(selection.fields[0].tag.name)})`
             : `@EventSourced(idType = ${selection.name}::class)`;
-        const criteria = selection.fields
-            .map((field) => `EventCriteria.havingTags(Tag.of(${tagOwner}Tags.${constant(field.tag.name)}, ${selectionTagValueExpression(field)})${scoped ? ', Tag.of("__medol_tenant", selection.medolTenantScope)' : ''})`)
-            .join(',\n                ');
+        const tags = selection.fields.map(field =>
+            `Tag.of(${tagOwner}Tags.${constant(field.tag.name)}, ${selectionTagValueExpression(field)})`);
+        const tenant = scoped ? ', Tag.of("__medol_tenant", selection.medolTenantScope)' : '';
+        // A composite identity must not replay events sharing only part of the key.
+        const composite = tags.length > 1 && uniqueReservationsForSlice(slice, this.model)
+            .some(({selectionFields}) => selectionFields.length === tags.length &&
+                selectionFields.every(key => selection.fields.some(field => field.tag.name === key.tagName)));
+        const criteria = composite ? tags.join(',\n                ') + tenant
+            : tags.map(tag => `EventCriteria.havingTags(${tag}${tenant})`).join(',\n                ');
         const criteriaFunction = singleTag
             ? ''
             : `    companion object {
         @JvmStatic
         @EventCriteriaBuilder
-        fun resolveCriteria(selection: ${selection.name}): EventCriteria = EventCriteria.either(
+        fun resolveCriteria(selection: ${selection.name}): EventCriteria = EventCriteria.${composite ? 'havingTags' : 'either'}(
                 ${criteria}
         )
     }
